@@ -59,6 +59,9 @@ const INTENT_TTL_NANOS: i64 = 24 * 3600 * 1_000_000_000;
 /// Largest single PUT or part.
 pub const MAX_PUT: u64 = 5 * 1024 * 1024 * 1024;
 
+/// Longest wait of an upload for its turn.
+const UPLOAD_WAIT: Duration = Duration::from_secs(20);
+
 pub fn internal(e: impl std::fmt::Display) -> S3Error {
     tracing::error!(error = %e, "internal error in the object path");
     Code::InternalError.into()
@@ -812,9 +815,15 @@ async fn store(
     done.await.unwrap_or_else(|e| Err((internal(e), false)))
 }
 
-fn upload_slot(state: &AppState) -> Result<tokio::sync::OwnedSemaphorePermit, S3Error> {
-    let slots = state.uploads.clone();
-    slots.try_acquire_owned().map_err(|_| Code::SlowDown.into())
+/// Wait for permission to receive an upload. The body is not read meanwhile,
+/// so waiting clients cost next to no memory. They are served in order, and
+/// turned away only when the wait would exceed what clients accept.
+async fn upload_slot(state: &AppState) -> Result<tokio::sync::OwnedSemaphorePermit, S3Error> {
+    let slot = state.uploads.clone().acquire_owned();
+    match tokio::time::timeout(UPLOAD_WAIT, slot).await {
+        Ok(Ok(slot)) => Ok(slot),
+        _ => Err(Code::SlowDown.into()),
+    }
 }
 
 /// Intent → payload → `publish` command, with cleanup on failure.
@@ -826,7 +835,7 @@ async fn write_with_intent<T>(
     policy: DurabilityPolicy,
     publish: impl FnOnce(IntentId, Stored) -> (Command, T),
 ) -> Result<T, S3Error> {
-    let _slot = upload_slot(state)?;
+    let _slot = upload_slot(state).await?;
     let intent_id = IntentId::generate();
     let begin = Command::BeginIntent {
         intent_id,
@@ -955,7 +964,7 @@ async fn put_inline(
     condition: Option<WriteCondition>,
     source: Source,
 ) -> Result<Written, S3Error> {
-    let _slot = upload_slot(state)?;
+    let _slot = upload_slot(state).await?;
     let (payload, md5, checksum) = source.collect().await?;
     let size = payload.len() as u64;
     let chunk = ChunkRef {
@@ -1276,19 +1285,15 @@ fn read_piece(
 ) -> Result<Bytes, S3Error> {
     let id = p.chunk.chunk_id;
     loop {
-        let (disk, mut replica) = match cursor.open.take() {
+        let (disk, replica) = match cursor.open.take() {
             Some((c, d, r)) if c == id => (d, r),
             _ => open_replica(state, &p.chunk, &mut cursor.failed)?,
         };
-        let r = match &mut replica {
-            Replica::Here(r) => {
-                // A fresh buffer per attempt: a failed read may leave
-                // partial data.
-                let mut buf = Vec::with_capacity(usize::try_from(p.len).unwrap_or(BATCH));
-                r.read_range(p.offset, p.len, &mut buf)
-                    .map(|()| buf.into())
-                    .map_err(|e| e.to_string())
-            }
+        let r = match &replica {
+            Replica::Here(r) => r
+                .read(p.offset, p.len)
+                .map(Bytes::from)
+                .map_err(|e| e.to_string()),
             Replica::There(peer) => rt
                 .block_on(peer.read_chunk(disk, id, p.offset, p.len))
                 .map_err(|e| e.to_string()),

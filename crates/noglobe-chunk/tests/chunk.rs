@@ -269,6 +269,40 @@ fn range_reads_and_bounds() {
 }
 
 #[test]
+fn whole_and_partial_reads_agree() {
+    let d = tempfile::tempdir().unwrap();
+    let s = store(d.path());
+    let data = payload(300_000, 9);
+    let r = s.open(write_chunk(&s, &data, 7000).chunk_id).unwrap();
+    let block = u64::from(s.block_size());
+    let ends = [
+        0,
+        1,
+        block - 1,
+        block,
+        block + 1,
+        2 * block,
+        299_999,
+        300_000,
+    ];
+    for from in ends {
+        for to in ends.into_iter().filter(|t| *t >= from) {
+            assert_eq!(
+                r.read(from, to - from).unwrap(),
+                &data[from as usize..to as usize],
+                "{from}..{to}"
+            );
+        }
+    }
+    for (offset, len) in [(299_999, 2), (u64::MAX, 2)] {
+        assert!(matches!(
+            r.read(offset, len),
+            Err(ChunkError::RangeOutOfBounds { .. })
+        ));
+    }
+}
+
+#[test]
 fn missing_chunk_is_not_found() {
     let d = tempfile::tempdir().unwrap();
     let s = store(d.path());

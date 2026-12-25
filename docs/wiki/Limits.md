@@ -26,7 +26,7 @@ the hard way.
 | Multipart upload | 10,000 parts |
 | Key length | 1024 bytes |
 | Policy document | 64 KiB request size |
-| Simultaneous uploads per node | 256, then `503 SlowDown` |
+| Simultaneous uploads per node | 256; more wait for their turn, and get `503 SlowDown` after 20 seconds |
 | Connections per listener | 16,384 |
 
 **How well tested**

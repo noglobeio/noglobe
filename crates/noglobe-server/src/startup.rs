@@ -50,10 +50,27 @@ pub fn open_disks(config: &Config) -> anyhow::Result<Vec<Disk>> {
     Ok(disks)
 }
 
+/// Every connection needs an open file. Take as many as this process may have.
+fn raise_file_limit() {
+    use rustix::process::{Resource, Rlimit, getrlimit, setrlimit};
+    let now = getrlimit(Resource::Nofile);
+    let most = now.maximum.unwrap_or(1 << 20).min(1 << 20);
+    if now.current.is_some_and(|c| c < most) {
+        let wanted = Rlimit {
+            current: Some(most),
+            maximum: now.maximum,
+        };
+        if let Err(e) = setrlimit(Resource::Nofile, wanted) {
+            tracing::warn!(error = %e, "cannot raise the limit of open files");
+        }
+    }
+}
+
 /// Open disks as chunk stores and recover their staging areas. This is the
 /// server start path; `open_disks` alone is used by `--check-config`, which
 /// must not modify anything.
 pub fn open_stores(config: &Config) -> anyhow::Result<Vec<ChunkStore>> {
+    raise_file_limit();
     open_disks(config)?
         .into_iter()
         .map(|disk| {

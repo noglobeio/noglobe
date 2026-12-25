@@ -4,12 +4,17 @@
 
 mod common;
 
+use std::collections::BTreeMap;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::*;
 use noglobe_core::manifest::VersionBody;
-use noglobe_meta::network::LocalRouter;
-use noglobe_meta::{Command, CommandError, MetaError, Outcome, WriteCondition};
+use noglobe_meta::group::{Barrier, BoxFuture, Forward, Reply};
+use noglobe_meta::network::{LocalNetwork, LocalRouter};
+use noglobe_meta::{
+    Command, CommandError, CommandResult, MetaError, MetaGroup, Outcome, RaftNodeId, WriteCondition,
+};
 use openraft::async_runtime::WatchReceiver;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -397,5 +402,91 @@ async fn standalone_grows_to_three_voters_via_snapshot() {
     assert_eq!(dump1, g3.read_local(|v| v.dump()).unwrap());
     for g in [&g1, &g2, &g3] {
         g.shutdown().await.unwrap();
+    }
+}
+
+/// Hands requests of a follower to the leader, as the server does.
+#[derive(Debug, Clone, Default)]
+struct ToLeader(Arc<Mutex<BTreeMap<RaftNodeId, MetaGroup>>>);
+
+impl ToLeader {
+    fn member(&self, id: RaftNodeId) -> Option<MetaGroup> {
+        self.0.lock().unwrap().get(&id).cloned()
+    }
+}
+
+impl Forward for ToLeader {
+    fn write(
+        &self,
+        leader: RaftNodeId,
+        cmd: Command,
+    ) -> BoxFuture<'_, Reply<(u64, CommandResult)>> {
+        Box::pin(async move {
+            match self.member(leader) {
+                Some(g) => g.write_here(&cmd).await,
+                None => Reply::NotLeader,
+            }
+        })
+    }
+
+    fn barrier(&self, leader: RaftNodeId) -> BoxFuture<'_, Reply<Barrier>> {
+        Box::pin(async move {
+            match self.member(leader) {
+                Some(g) => g.barrier_here().await,
+                None => Reply::NotLeader,
+            }
+        })
+    }
+}
+
+/// Reads of one request share a barrier round. They must still see every
+/// write that finished before the request, and the request's own writes, on
+/// every member.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn reads_of_one_request_are_never_stale() {
+    let dirs: Vec<_> = (0..3).map(|_| tempfile::tempdir().unwrap()).collect();
+    let (router, cfg) = (LocalRouter::new(), fast_config());
+    let (mut groups, to_leader) = (Vec::new(), ToLeader::default());
+    for (id, d) in (1..).zip(&dirs) {
+        let net = LocalNetwork {
+            router: router.clone(),
+            from: id,
+        };
+        let forward = Some(Arc::new(to_leader.clone()) as Arc<dyn Forward>);
+        let g = MetaGroup::open_with(d.path(), id, &cfg, net, forward)
+            .await
+            .unwrap();
+        router.register(id, g.raft().clone());
+        to_leader.0.lock().unwrap().insert(id, g.clone());
+        groups.push(g);
+    }
+    groups[0].initialize(members(&[1, 2, 3])).await.unwrap();
+    let leader = wait_leader(&groups.iter().collect::<Vec<_>>(), None).await;
+    let w = groups.iter().find(|g| g.id() == leader).unwrap();
+
+    for n in 0..60 {
+        let before = w.read(|v| v.buckets()).await.unwrap().len();
+        w.write(create_bucket(&format!("before-{n}")))
+            .await
+            .unwrap()
+            .unwrap();
+        for g in &groups {
+            noglobe_meta::one_request(async {
+                for _ in 0..3 {
+                    let seen = g.read(|v| v.buckets()).await.unwrap().len();
+                    assert_eq!(seen, before + 1, "stale read on member {}", g.id());
+                }
+            })
+            .await;
+        }
+        noglobe_meta::one_request(async {
+            w.read(|v| v.buckets()).await.unwrap();
+            w.write(create_bucket(&format!("inside-{n}")))
+                .await
+                .unwrap()
+                .unwrap();
+            assert_eq!(w.read(|v| v.buckets()).await.unwrap().len(), before + 2);
+        })
+        .await;
     }
 }

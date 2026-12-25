@@ -32,7 +32,7 @@ pub struct AppState {
     pub uploads: Arc<tokio::sync::Semaphore>,
 }
 
-/// Concurrent object writes before clients are asked to slow down.
+/// Objects received at the same time; further uploads wait for their turn.
 const MAX_UPLOADS: usize = 256;
 
 /// Wall clock with an adjustable offset (tests advance time through it).

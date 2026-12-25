@@ -943,12 +943,7 @@ async fn read(
         (Some(o), Some(n)) if *n <= 16 << 20 => (*o, *n),
         _ => return Err(bad("offset and len are required")),
     };
-    let data = on_disk(move || {
-        let mut out = Vec::with_capacity(usize::try_from(len).unwrap_or(0));
-        l.stores[i].open(chunk)?.read_range(offset, len, &mut out)?;
-        Ok(out)
-    })
-    .await?;
+    let data = on_disk(move || l.stores[i].open(chunk)?.read(offset, len)).await?;
     Ok(data.into_response())
 }
 

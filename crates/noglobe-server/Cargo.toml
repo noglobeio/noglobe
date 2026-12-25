@@ -17,6 +17,7 @@ noglobe-chunk.workspace = true
 noglobe-meta.workspace = true
 noglobe-iam.workspace = true
 noglobe-console.workspace = true
+rustix = { version = "1.1", features = ["process"] }
 noglobe-s3.workspace = true
 bytes.workspace = true
 futures-util.workspace = true

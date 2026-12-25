@@ -1697,6 +1697,7 @@ dependencies = [
  "prometheus-client",
  "rcgen",
  "reqwest",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

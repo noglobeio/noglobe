@@ -82,6 +82,30 @@ fn b64(b: &[u8]) -> String {
 }
 
 #[tokio::test]
+async fn uploads_wait_for_their_turn() {
+    let e = env().await;
+    let c = root(&e).await;
+    let uploads = c.state.uploads.clone();
+    let all = u32::try_from(uploads.available_permits()).unwrap();
+    let busy = uploads.acquire_many_owned(all).await.unwrap();
+    let small = tokio::spawn({
+        let c = c.clone();
+        async move { c.put("/bkt/small", b"x").await.status }
+    });
+    let large = tokio::spawn({
+        let c = c.clone();
+        async move { c.put("/bkt/large", &data(100_000)).await.status }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    assert!(!small.is_finished() && !large.is_finished());
+    // Reading does not need a turn.
+    assert_eq!(c.get("/bkt/none").await.status, StatusCode::NOT_FOUND);
+    drop(busy);
+    assert_eq!(small.await.unwrap(), StatusCode::OK);
+    assert_eq!(large.await.unwrap(), StatusCode::OK);
+}
+
+#[tokio::test]
 async fn objects_roundtrip() {
     let e = env().await;
     let c = root(&e).await;
