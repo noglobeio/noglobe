@@ -1,0 +1,44 @@
+# Monitoring
+
+The `[admin]` listener (default `127.0.0.1:9001`) serves, without sign-in:
+
+| Path | Use |
+|---|---|
+| `/health/live` | the process runs |
+| `/health/ready` | it accepts requests; false while starting and stopping |
+| `/metrics` | OpenMetrics for Prometheus |
+| `/v1/info` | version, cluster ID, disks |
+
+Keep this port private. The two health paths also exist on the S3 port under
+`/_noglobe/health/`.
+
+## Metrics
+
+| Metric | Meaning |
+|---|---|
+| `noglobe_build_info` | version |
+| `noglobe_disk_info` | disks and the state of their superblocks |
+| `noglobe_s3_requests_total{status}` | S3 requests by HTTP status |
+| `noglobe_s3_request_duration_seconds{method}` | histogram: time until the answer starts |
+| `noglobe_cluster_nodes_online`, `noglobe_cluster_voters` | reachable members, all members |
+| `noglobe_cluster_has_leader` | 1 if this node knows a leader |
+| `noglobe_repair_queue_chunks` | chunks with fewer copies than wanted (counted up to 1000) |
+
+```yaml
+scrape_configs:
+  - job_name: noglobe
+    static_configs:
+      - targets: ["storage1:9001", "storage2:9001", "storage3:9001"]
+```
+
+Worth an alert: `noglobe_cluster_nodes_online < noglobe_cluster_voters` for
+five minutes, `noglobe_repair_queue_chunks > 0` for an hour, a rising share of
+`status=~"5.."`, and free disk space (from node_exporter).
+
+## Logs and audit
+
+Logs go to standard error, as text or, with `format = "json"` in `[log]`, one JSON
+object per line. Security-relevant events have the target `audit`: sign-ins and
+failures, changes to users, keys and policies, refused requests, created and
+deleted buckets, lost disks and removed nodes. Passwords, secret keys and
+tokens are never logged.

@@ -2,6 +2,7 @@
 
 - **Status:** Accepted
 - **Date:** 2026-12-25
+- **Changed by:** ADR-016 (node-to-node transport is HTTP/1.1 with mutual TLS, not gRPC)
 
 ## Decision
 

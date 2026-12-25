@@ -30,5 +30,5 @@ pub mod types;
 
 pub use command::{Command, CommandError, CommandResult, Outcome, WriteCondition};
 pub use error::MetaError;
-pub use group::MetaGroup;
+pub use group::{MetaGroup, one_request};
 pub use types::{MetaNode, RaftNodeId, TypeConfig};

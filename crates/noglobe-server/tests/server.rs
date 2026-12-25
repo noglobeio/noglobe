@@ -150,7 +150,10 @@ async fn s3_refuses_anonymous_requests_with_xml() {
         body.contains("<Resource>/bucket/a&amp;b</Resource>"),
         "{body}"
     );
-    let metrics = state.metrics.render().unwrap();
+    let metrics = state
+        .metrics
+        .render(noglobe_server::metrics::ClusterGauges::default())
+        .unwrap();
     assert!(
         metrics.contains("noglobe_s3_requests_total{status=\"403\"} 1"),
         "{metrics}"

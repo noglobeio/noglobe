@@ -24,6 +24,34 @@ pub struct Config {
     pub security: SecurityConfig,
     #[serde(default)]
     pub auth: AuthConfig,
+    /// Required with `mode = "distributed"`, refused otherwise.
+    pub cluster: Option<ClusterConfig>,
+}
+
+/// Membership of this node in a cluster (ADR-016).
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ClusterConfig {
+    /// This node's number. A lost node's number may be used
+    /// again only after that node was removed from the cluster.
+    pub node: u64,
+    /// Address the other nodes connect to (mutual TLS).
+    pub listen: SocketAddr,
+    /// Files made by `noglobe cluster certs`.
+    pub ca_file: PathBuf,
+    pub cert_file: PathBuf,
+    pub key_file: PathBuf,
+    /// Every node of the cluster, including this one.
+    #[serde(rename = "peer")]
+    pub peers: Vec<PeerConfig>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PeerConfig {
+    pub id: u64,
+    /// `host:port`; host names are looked up again for every connection.
+    pub address: String,
 }
 
 /// Console authentication settings (console-and-iam.md §4).
@@ -46,6 +74,10 @@ pub struct AuthConfig {
     /// Needed for single sign-on behind a reverse proxy; without it, single
     /// sign-on works only when the console is opened on a loopback address.
     pub public_url: Option<String>,
+    /// Allow the console on a network address without TLS here. Only for
+    /// when something else protects the connection: a TLS proxy in front, or
+    /// a container port that is published on localhost only.
+    pub console_without_tls: bool,
 }
 
 impl Default for AuthConfig {
@@ -59,6 +91,7 @@ impl Default for AuthConfig {
             ip_threshold: 20,
             max_concurrent_password_checks: 4,
             public_url: None,
+            console_without_tls: false,
         }
     }
 }
@@ -77,7 +110,7 @@ pub enum Mode {
     /// Single process, local disks, embedded metadata. No consensus.
     #[default]
     Standalone,
-    /// Multi-node with consensus metadata. Planned; rejected at startup.
+    /// Several nodes with replicated metadata and data ([`ClusterConfig`]).
     Distributed,
 }
 
@@ -86,6 +119,12 @@ pub enum Mode {
 pub struct S3Config {
     pub listen: SocketAddr,
     pub region: String,
+    /// PEM certificate chain and private key; with both, the listener speaks
+    /// HTTPS only. Replaced files are picked up without a restart.
+    #[serde(default)]
+    pub tls_cert_file: Option<PathBuf>,
+    #[serde(default)]
+    pub tls_key_file: Option<PathBuf>,
 }
 
 impl Default for S3Config {
@@ -93,6 +132,8 @@ impl Default for S3Config {
         Self {
             listen: SocketAddr::from(([127, 0, 0, 1], 9000)),
             region: "us-east-1".into(),
+            tls_cert_file: None,
+            tls_key_file: None,
         }
     }
 }
@@ -142,6 +183,35 @@ pub enum ConfigError {
     Invalid(String),
 }
 
+impl ClusterConfig {
+    fn validate(&self) -> Result<(), String> {
+        let mut ids = HashSet::new();
+        let mut addresses = HashSet::new();
+        for p in &self.peers {
+            if p.id == 0 || !ids.insert(p.id) {
+                return Err("cluster.peer ids must be unique and greater than zero".into());
+            }
+            let port = p.address.rsplit_once(':').map(|(_, n)| n.parse::<u16>());
+            if !matches!(port, Some(Ok(n)) if n > 0) {
+                return Err(format!("cluster.peer address {:?} needs a port", p.address));
+            }
+            if !addresses.insert(&p.address) {
+                return Err(format!(
+                    "cluster.peer address {:?} is used twice",
+                    p.address
+                ));
+            }
+        }
+        if !ids.contains(&self.node) {
+            return Err("cluster.node must be one of the cluster.peer entries".into());
+        }
+        if self.peers.len() > 7 {
+            return Err("at most 7 nodes are supported".into());
+        }
+        Ok(())
+    }
+}
+
 impl Config {
     pub fn load(path: &Path) -> Result<Self, ConfigError> {
         let text =
@@ -160,10 +230,18 @@ impl Config {
 
     pub fn validate(&self) -> Result<(), ConfigError> {
         let invalid = |m: &str| Err(ConfigError::Invalid(m.into()));
-        if self.mode == Mode::Distributed {
-            return invalid(
-                "mode = \"distributed\" is planned but not implemented in this release",
-            );
+        match (&self.cluster, self.mode) {
+            (None, Mode::Standalone) => {}
+            (Some(_), Mode::Standalone) => {
+                return invalid("[cluster] needs mode = \"distributed\"");
+            }
+            (None, Mode::Distributed) => {
+                return invalid("mode = \"distributed\" needs a [cluster] section");
+            }
+            (Some(c), Mode::Distributed) => c.validate().map_err(ConfigError::Invalid)?,
+        }
+        if self.s3.tls_cert_file.is_some() != self.s3.tls_key_file.is_some() {
+            return invalid("s3.tls_cert_file and s3.tls_key_file belong together");
         }
         if self.disks.is_empty() {
             return invalid("at least one [[disk]] is required");

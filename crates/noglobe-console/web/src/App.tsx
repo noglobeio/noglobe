@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { api, ApiError, setUnauthenticatedHandler, type Session } from "./api";
 import { Icon } from "./icons";
 import { Login, MfaChallenge, MfaEnroll } from "./pages/Auth";
+import { ClusterPage } from "./pages/Cluster";
 import { Overview } from "./pages/Overview";
 import { Simulator } from "./pages/Simulator";
 import { Account } from "./pages/Account";
@@ -29,7 +30,7 @@ export function App() {
       else if (e instanceof ApiError && e.code === "NotBootstrapped")
         setState({ kind: "error", art: "not-bootstrapped", message: "This server has no users yet. Run `noglobe admin bootstrap` on the server, then reload this page." });
       else if (e instanceof ApiError && e.code === "TlsRequired")
-        setState({ kind: "error", art: "connection-lost", message: "The console requires TLS when the server is not bound to localhost." });
+        setState({ kind: "error", art: "connection-lost", message: "The console needs TLS when the server listens on a network address. Set tls_cert_file and tls_key_file in the [s3] section of the configuration." });
       else setState({ kind: "error", art: "connection-lost", message: e instanceof Error ? e.message : "Cannot reach the server." });
     }
   }, []);
@@ -82,6 +83,7 @@ const SSO = "/security/sso";
 
 const PAGES: Page[] = [
   { path: "/", label: "Overview", subtitle: "Health of this deployment", section: "", icon: <Icon.Overview /> },
+  { path: "/cluster", label: "Cluster", subtitle: "Nodes, disks and repairs", section: "", icon: <Icon.Cluster /> },
   { path: "/buckets", label: "Buckets", subtitle: "Store, browse and share objects", section: "Storage", icon: <Icon.Buckets /> },
   { path: "/access-keys", label: "My access keys", subtitle: "Your credentials for S3 clients", section: "Storage", icon: <Icon.AccessKeys /> },
   { path: "/iam/users", label: "Users", subtitle: "People and applications that can sign in", section: "Identity", icon: <Icon.Users /> },
@@ -107,6 +109,8 @@ function route(path: string, session: Session, onSessionChanged: () => void): { 
   if (path === "/security/new-sso") return { page: p(SSO), body: <ProviderEditor key="new" id={null} /> };
   if ((m = match("/security/sso/:id", path))) return { page: p(SSO), body: <ProviderEditor key={m.id} id={m.id!} /> };
   switch (path) {
+    case "/cluster":
+      return { page: p(path), body: <ClusterPage /> };
     case "/buckets":
       return { page: p(path), body: <Buckets /> };
     case "/security":
@@ -184,7 +188,7 @@ function Shell({ session, onSignOut, onSessionChanged }: { session: Session; onS
         <div className="sidebar__foot">
           <div className="node-pill">
             <span className="node-pill__dot" />
-            Connected · standalone node
+            Connected
           </div>
         </div>
       </aside>

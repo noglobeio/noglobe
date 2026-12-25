@@ -8,6 +8,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
+use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 
 use crate::ValidationError;
@@ -119,7 +120,14 @@ pub enum ChunkLayout {
         shard_len: u64,
         shards: Vec<Option<PlacementTarget>>,
     },
+    /// The bytes live in the metadata store, replicated with it, and not in
+    /// a chunk file. The version record itself holds an empty value; reads
+    /// of a single object fill in the payload, listings do not.
+    Inline { payload: Bytes },
 }
+
+/// Largest payload that may be stored inline.
+pub const MAX_INLINE: u64 = 64 * 1024;
 
 impl ObjectManifest {
     /// Check every structural invariant. Called before a manifest is
@@ -241,6 +249,16 @@ impl ObjectManifest {
                             chunk.chunk_id
                         ));
                     }
+                }
+            }
+            (ChunkLayout::Inline { payload }, _) => {
+                if chunk.len > MAX_INLINE
+                    || !(payload.is_empty() || payload.len() as u64 == chunk.len)
+                {
+                    return bad(format!(
+                        "inline chunk {:?} has a bad length",
+                        chunk.chunk_id
+                    ));
                 }
             }
             _ => {

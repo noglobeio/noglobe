@@ -49,8 +49,10 @@ function findings(o: SecurityOverview): Finding[] {
     o.transport.tls
       ? { tone: "success", title: "Encrypted connections", text: "TLS is on." }
       : o.transport.loopback
-        ? { tone: "info", title: "Connections are not encrypted", text: "The server only accepts connections from this computer. Built-in TLS is not available yet; put a TLS proxy in front before opening it to a network." }
-        : { tone: "danger", title: "Connections are not encrypted", text: "The S3 API is reachable over the network without TLS. Put a TLS proxy in front of it." },
+        ? { tone: "info", title: "Connections are not encrypted", text: "The server only accepts connections from this computer. Before opening it to a network, set tls_cert_file and tls_key_file in the [s3] section, or put a TLS proxy in front." }
+        : o.transport.proxied
+          ? { tone: "info", title: "Encryption is left to a proxy", text: "console_without_tls is set, so this server trusts that a TLS proxy or a localhost-only port protects every connection. Make sure nothing else can reach it." }
+        : { tone: "danger", title: "Connections are not encrypted", text: "The S3 API is reachable over the network without TLS. Set tls_cert_file and tls_key_file in the [s3] section, or put a TLS proxy in front of it." },
   );
   out.push(
     o.providers.enabled

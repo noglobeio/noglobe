@@ -3,6 +3,8 @@
 //! Milestone 1 commands operate on local disks only. Remote administration
 //! via the admin API is planned (see docs/implementation/roadmap.md).
 
+mod certs;
+
 use std::path::PathBuf;
 use std::process::ExitCode;
 
@@ -32,6 +34,28 @@ enum Command {
     /// Server administration.
     #[command(subcommand)]
     Admin(AdminCommand),
+    /// Cluster setup.
+    #[command(subcommand)]
+    Cluster(ClusterCommand),
+}
+
+#[derive(Debug, Subcommand)]
+enum ClusterCommand {
+    /// Create the certificates nodes identify themselves with.
+    ///
+    /// Writes ca.crt, ca.key and node-N.crt / node-N.key into DIR. Copy
+    /// ca.crt and one node's own pair to that node. Keep ca.key offline: who
+    /// has it can add nodes. Existing files are never replaced, so running
+    /// the command again with a new number adds a node.
+    Certs {
+        dir: PathBuf,
+        /// Node numbers, e.g. 1,2,3.
+        #[arg(long, value_delimiter = ',', required = true)]
+        nodes: Vec<u64>,
+        /// Validity in days.
+        #[arg(long, default_value_t = 3650)]
+        days: u32,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -60,6 +84,12 @@ enum AdminCommand {
         /// Generate a strong random password and print it once.
         #[arg(long)]
         generate_password: bool,
+    },
+    /// Exit 0 if a running server is ready for requests (for health checks).
+    Ready {
+        /// The server's admin listener.
+        #[arg(long, default_value = "127.0.0.1:9001")]
+        admin: String,
     },
 }
 
@@ -151,6 +181,10 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Command::Cluster(ClusterCommand::Certs { dir, nodes, days }) => {
+            certs::create(&dir, &nodes, days)?;
+            Ok(ExitCode::SUCCESS)
+        }
         Command::Disk(DiskCommand::Verify { path, quarantine }) => verify(&path, quarantine),
         Command::Admin(AdminCommand::Bootstrap {
             config,
@@ -158,6 +192,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             password_stdin,
             generate_password: _,
         }) => bootstrap(&config, &user, password_stdin),
+        Command::Admin(AdminCommand::Ready { admin }) => ready(&admin),
         Command::Disk(DiskCommand::Inspect { path, json }) => {
             let report = noglobe_disk::inspect(&path)?;
             if json {
@@ -184,6 +219,28 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             })
         }
     }
+}
+
+fn ready(admin: &str) -> anyhow::Result<ExitCode> {
+    use std::io::{Read, Write};
+    use std::net::ToSocketAddrs;
+    let limit = std::time::Duration::from_secs(3);
+    let addr = admin
+        .to_socket_addrs()?
+        .next()
+        .with_context(|| format!("no address for {admin}"))?;
+    let mut c = std::net::TcpStream::connect_timeout(&addr, limit)?;
+    c.set_read_timeout(Some(limit))?;
+    c.write_all(b"GET /health/ready HTTP/1.0\r\n\r\n")?;
+    let mut status = [0; 12];
+    c.read_exact(&mut status)?;
+    let ok = status.ends_with(b" 200");
+    println!("{}", if ok { "ready" } else { "not ready" });
+    Ok(if ok {
+        ExitCode::SUCCESS
+    } else {
+        ExitCode::FAILURE
+    })
 }
 
 fn verify(path: &std::path::Path, quarantine: bool) -> anyhow::Result<ExitCode> {

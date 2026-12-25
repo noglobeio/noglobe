@@ -135,7 +135,8 @@ fn writer_memory_is_bounded_by_block_size() {
     let piece = vec![0xAB; 1024 * 1024];
     for _ in 0..32 {
         w.write(&piece).unwrap();
-        assert_eq!(w.buffer_capacity(), s.block_size() as usize);
+        // One block and its checksum.
+        assert_eq!(w.buffer_capacity(), s.block_size() as usize + 4);
     }
     w.finish().unwrap();
 }

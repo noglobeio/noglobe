@@ -1,0 +1,142 @@
+# Cluster
+
+A cluster keeps working when a machine fails. Use three nodes, or five to
+survive two failures; up to seven are supported.
+
+## How it works
+
+- **Metadata** (buckets, object records, users, policies) and objects up to
+  16 KiB are copied to **every** node through the Raft protocol. A change counts
+  once a majority has stored it durably.
+- **Larger objects** are cut into chunks. Each chunk is stored on **three
+  different nodes**; a write is confirmed when at least two of them have it
+  safely on disk. With five nodes, each object lives on three of the five.
+- **Every node answers every request.** Clients can use any address, or a load
+  balancer in front. A finished write is visible on all nodes immediately.
+- If the leader fails, the others elect a new one, usually within one to three
+  seconds. Requests that arrive meanwhile wait or are answered with `503`,
+  which S3 clients repeat by themselves.
+- When a node returns, it catches up and receives the copies it missed.
+
+| Nodes | May fail | Usable space |
+|---|---|---|
+| 1 | 0 | all of it (half with two or more disks) |
+| 3 | 1 | one third |
+| 5 | 2 for metadata; objects have 3 copies | one third |
+
+## Set it up
+
+You need three machines that can reach each other on one extra port (9100
+here), and the noglobe programs on each.
+
+**1. Certificates.** The nodes identify each other with certificates of their
+own small authority. On any machine:
+
+```sh
+noglobe cluster certs ./certs --nodes 1,2,3
+```
+
+Give each node `ca.crt` and its own `node-N.crt` and `node-N.key`. Keep
+`ca.key` offline; you need it only to add nodes later.
+
+**2. Disks.** Format the first disk, then use its cluster ID for all others:
+
+```sh
+# node 1: prints cluster_id: 6f1c...
+noglobe disk format /srv/noglobe/disk1 --confirm /srv/noglobe/disk1
+# nodes 2 and 3
+noglobe disk format /srv/noglobe/disk1 --confirm /srv/noglobe/disk1 --cluster-id 6f1c...
+```
+
+**3. Configuration.** The same on each node except for `node` and the
+certificate files:
+
+```toml
+mode = "distributed"
+
+[s3]
+listen = "0.0.0.0:9000"
+region = "us-east-1"
+tls_cert_file = "/etc/noglobe/tls.crt"
+tls_key_file  = "/etc/noglobe/tls.key"
+
+[[disk]]
+path = "/srv/noglobe/disk1"
+
+[security]
+master_key_file = "/etc/noglobe/master.key"
+
+[cluster]
+node = 1
+listen = "0.0.0.0:9100"
+ca_file   = "/etc/noglobe/ca.crt"
+cert_file = "/etc/noglobe/node-1.crt"
+key_file  = "/etc/noglobe/node-1.key"
+
+[[cluster.peer]]
+id = 1
+address = "storage1.example.com:9100"
+[[cluster.peer]]
+id = 2
+address = "storage2.example.com:9100"
+[[cluster.peer]]
+id = 3
+address = "storage3.example.com:9100"
+```
+
+**4. Bootstrap on node 1 only**, then copy the master key it created to the
+same path on the other nodes:
+
+```sh
+noglobe admin bootstrap --config /etc/noglobe/noglobe.toml --generate-password
+```
+
+**5. Start all nodes.** Nodes 2 and 3 join by themselves. The **Cluster** page
+of the console shows when all three are online.
+
+> Never bootstrap a second node. That would create a second, separate cluster.
+
+## Try it with Docker Compose
+
+Three nodes on one computer, for evaluation:
+
+```sh
+docker build -t noglobe:dev .
+cd deploy/compose
+docker compose run --rm setup     # prints the root password once
+docker compose up -d
+```
+
+The nodes are at <http://localhost:9101>, 9102 and 9103. Stop one with
+`docker compose stop node1` and keep working on another.
+
+## Add a node
+
+Create its certificate with the `ca.key` you kept (`noglobe cluster certs
+./certs --nodes 4`), format its disks with the cluster ID, add it to the peer
+list of **every** node and restart them one at a time. Existing objects stay
+where they are; new ones also use the new node.
+
+## Replace a failed node
+
+First ask whether the machine will come back with its disks. If yes, do
+nothing: it catches up by itself.
+
+If it is gone for good, on the **Cluster** page:
+
+1. **Remove** the node. It no longer counts towards the majority.
+2. **Declare lost** each of its disks. noglobe makes new copies of everything
+   that was on them, as long as there is a node that does not have one yet.
+3. Set up the new machine like any other node, with an empty disk. After the
+   old one was removed, it may use the same number.
+
+Never start a machine with an empty disk under the number of a node that has
+not been removed. The cluster would believe that it still has data it promised
+to keep.
+
+## If the majority is lost
+
+With two of three nodes gone, the remaining one refuses reads and writes,
+because it cannot know whether its state is the latest. Bring one of the others
+back. There is no command yet to force a single node to continue; see
+[Limits](Limits.md).

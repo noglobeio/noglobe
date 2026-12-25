@@ -89,7 +89,8 @@ async fn overview(State(state): State<Arc<AppState>>, req: Request) -> ApiResult
             "enabled": providers.iter().filter(|p| p.enabled).count(),
         },
         "transport": {
-            "tls": false,
+            "tls": state.config.s3.tls_cert_file.is_some(),
+            "proxied": state.config.auth.console_without_tls,
             "loopback": state.config.s3.listen.ip().is_loopback(),
         },
         "limits": {

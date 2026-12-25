@@ -14,6 +14,8 @@ use noglobe_core::time::Timestamp;
 pub const RANGE_ID: u64 = 1;
 
 pub const BUCKET_PREFIX: &[u8] = b"c/bucket/";
+/// Disks an operator declared permanently lost.
+pub const LOST_DISK: &[u8] = b"c/lost-disk/";
 pub const BUCKET_POLICY: &[u8] = b"c/bucket-policy/";
 pub const IAM_USER: &[u8] = b"c/iam/user/";
 pub const IAM_GROUP: &[u8] = b"c/iam/group/";
@@ -48,6 +50,8 @@ pub fn join2(prefix: &[u8], a: &[u8], b: &[u8]) -> Vec<u8> {
 pub const OBJECT_SPACE: &[u8] = b"o/";
 pub const RANGE_LOCAL: &[u8] = b"\x01r/";
 
+/// Payload of an inline chunk (`… D {chunk id}`).
+pub const T_DATA: u8 = b'D';
 pub const T_INTENT: u8 = b'I';
 pub const T_LATEST: u8 = b'L';
 pub const T_UPLOAD: u8 = b'U';
@@ -98,6 +102,14 @@ pub fn intent(b: &BucketName, k: &ObjectKey, id: IntentId) -> Vec<u8> {
 pub fn upload(b: &BucketName, k: &ObjectKey, id: UploadId) -> Vec<u8> {
     let mut v = object_prefix(b, k);
     v.push(T_UPLOAD);
+    v.extend_from_slice(id.as_bytes());
+    v
+}
+
+#[must_use]
+pub fn inline_data(b: &BucketName, k: &ObjectKey, id: ChunkId) -> Vec<u8> {
+    let mut v = object_prefix(b, k);
+    v.push(T_DATA);
     v.extend_from_slice(id.as_bytes());
     v
 }
@@ -168,6 +180,22 @@ pub fn intent_expiry(expires_at: Timestamp, id: IntentId) -> Vec<u8> {
     .concat()
 }
 
+/// Chunks with fewer replicas than their policy asks for.
+#[must_use]
+pub fn repair_prefix() -> Vec<u8> {
+    range_local(b"repair")
+}
+
+#[must_use]
+pub fn repair(id: ChunkId) -> Vec<u8> {
+    [repair_prefix().as_slice(), id.as_bytes()].concat()
+}
+
+#[must_use]
+pub fn lost_disk(id: DiskId) -> Vec<u8> {
+    [LOST_DISK, id.as_bytes()].concat()
+}
+
 #[must_use]
 pub fn gc_prefix() -> Vec<u8> {
     range_local(b"gc")
@@ -188,9 +216,15 @@ pub fn aborted(id: IntentId) -> Vec<u8> {
     [aborted_prefix().as_slice(), id.as_bytes()].concat()
 }
 
+/// The disk index of every disk.
+#[must_use]
+pub fn disk_prefix() -> Vec<u8> {
+    range_local(b"disk")
+}
+
 #[must_use]
 pub fn disk_index_prefix(disk: DiskId) -> Vec<u8> {
-    [range_local(b"disk").as_slice(), disk.as_bytes()].concat()
+    [disk_prefix().as_slice(), disk.as_bytes()].concat()
 }
 
 #[must_use]

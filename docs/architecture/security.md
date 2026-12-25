@@ -1,18 +1,11 @@
 # Security
 
-## 1. Current state (milestone 2) — read this first
+## 1. Current state
 
-- **No authentication exists yet.** The S3 listener therefore implements no
-  operations (every request → `501`), and exposes no data.
-- The admin API is unauthenticated and **read-only**; it binds to
-  `127.0.0.1:9001` by default. Do not expose it.
-- No TLS yet; run behind a TLS-terminating proxy only for experimentation.
-- Disk formatting is local-CLI-only, requires path confirmation, and is
-  audited via the `audit` tracing target (`disk.format`). Chunk quarantine is
-  audited too (`chunk.quarantine`).
-- IAM, login, MFA, sessions, policies and the web console are specified in
-  [console-and-iam.md](console-and-iam.md) and scheduled for M4 (with the first console pages),
-  **before** any S3 data operation is exposed.
+What is in force today, in words for operators: [Security](../wiki/Security.md).
+This document explains the design. Parts that are **not built yet**: encryption of
+objects at rest (§6), WebAuthn, rate limits for each key, an external KMS, and a
+separate sink for audit events (they go to the log with the target `audit`).
 
 ## 2. Threat model
 
@@ -21,8 +14,8 @@
 | Unauthenticated network client | Yes | SigV4 on every S3 request; admin auth; TLS |
 | Authenticated client exceeding rights | Yes | IAM + bucket policy evaluation, default deny |
 | Network eavesdropper / MITM | Yes | TLS for clients, mTLS internally |
-| Rogue host joining cluster | Yes | mTLS with cluster CA; join tokens; cluster id checks |
-| Stolen disk | Yes | Encryption at rest (keys not on data disks) |
+| Rogue host joining cluster | Yes | mTLS with cluster CA; cluster id checks |
+| Stolen disk | Yes | Encryption at rest (planned; use disk encryption until then) |
 | Compromised node with root | Partially | Can read data it stores and keys in its memory; limited by per-object data keys and KEK not stored on disks |
 | Operator mistake | Yes | Guarded destructive ops, quarantine, delayed GC, audit |
 | Denial of service | Partially | Admission control, request size limits, per-key rate limits (planned) |
@@ -31,12 +24,10 @@
 
 - AWS SigV4: `Authorization` header, query-string presign (max 7 days),
   `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` (per-chunk signature verified before
-  the chunk is committed), `UNSIGNED-PAYLOAD` (allowed only over TLS by
-  default), trailing-checksum variants.
+  the chunk is committed), `UNSIGNED-PAYLOAD`, trailing-checksum variants.
 - Signature comparison in constant time. Clock skew ≤ 15 min.
 - Region from `s3.region` config.
-- Admin API: SigV4 with admin-scoped credentials (same machinery), or mTLS
-  client certs.
+- Console API: session cookie with CSRF token.
 
 ## 4. Authorization
 
@@ -94,11 +85,11 @@ key is never stored; only a salted HMAC of the key is stored for validation.
 
 ## 7. Transport
 
-rustls, **TLS 1.3 only by default** (TLS 1.2 with ECDHE + AEAD suites only
-as an explicit opt-in for legacy S3 clients), hybrid post-quantum key
-exchange **X25519MLKEM768** preferred, certificate hot-reload (§10). Internal mTLS
-certificates carry the `NodeId` in a SAN URI (`noglobe://node/{id}`); peers
-verify it matches the topology.
+rustls with TLS 1.3 and 1.2 (ECDHE and AEAD suites only, because older S3
+clients need 1.2), hybrid post-quantum key exchange **X25519MLKEM768** preferred,
+certificates reloaded while running (§10). Between nodes: TLS 1.3 only, with
+certificates from the cluster's own authority that name the node
+(`node-N.noglobe.internal`), checked in both directions (ADR-016).
 
 ## 8. Audit
 
@@ -134,7 +125,7 @@ hashes, so 256-bit symmetric keys keep a 128-bit post-quantum margin.
 | Integrity of on-disk formats | CRC32C (accidental corruption) + BLAKE3 (chunk content digest) | Not affected |
 | TLS key exchange | **X25519MLKEM768** (hybrid: classical X25519 + NIST ML-KEM, FIPS 203) preferred; X25519 fallback | Hybrid is quantum-resistant against harvest-now-decrypt-later |
 | TLS certificates / signatures | ECDSA P-256 or Ed25519 (RSA-3072+ only if an operator's PKI requires it); ML-DSA (FIPS 204) once the WebPKI and clients support it | Pending ecosystem; signatures cannot be harvested retroactively, so this is lower urgency |
-| Internal mTLS (node ↔ node) | Same as TLS; cluster CA uses Ed25519 | As above |
+| Internal mTLS (node ↔ node) | Same as TLS; cluster CA uses ECDSA P-384 | As above |
 | S3 request signing | AWS SigV4 = HMAC-SHA256 (fixed by the S3 protocol) | HMAC-SHA256 is not broken by Shor; 128-bit margin |
 | TOTP MFA | RFC 6238 HMAC-SHA1, 6 digits, 30 s | HMAC-SHA1 is still secure (SHA-1 collision attacks do not apply to HMAC); kept for authenticator-app compatibility. WebAuthn/passkeys planned as the stronger factor |
 

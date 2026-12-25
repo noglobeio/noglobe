@@ -237,6 +237,13 @@ impl LogStore {
     }
 }
 
+impl LogStore {
+    /// Bytes of all retained segments.
+    pub fn bytes(&self) -> io::Result<u64> {
+        Ok(lock(&self.inner)?.segments.values().map(|s| s.len).sum())
+    }
+}
+
 impl Inner {
     fn expected_next(&self) -> u64 {
         match (self.index.last_key_value(), self.last_purged) {

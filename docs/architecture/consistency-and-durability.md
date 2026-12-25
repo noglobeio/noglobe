@@ -56,7 +56,7 @@ returns `503 SlowDown` when exhausted.
 | Operation | Requirement |
 |---|---|
 | Metadata write | Log commit (see §1) |
-| Metadata read (distributed) | Leader with valid lease, or ReadIndex round |
+| Metadata read | ReadIndex: the leader confirms that it still leads, then the node asked reads its own copy |
 | Chunk write (replicated) | `write_quorum` replicas durable |
 | Chunk write (EC) | `write_quorum > data` shards durable |
 | Chunk read | 1 verified replica, or `data` verified shards |
@@ -70,13 +70,10 @@ chunk is below full width.**
 
 - A one-node cluster (ADR-014): the control group and metadata range are
   single-voter Raft groups. Commit = local fsync of the Raft log.
-- Single-disk: `SINGLE_COPY` policy, **0 failures tolerated**. `/v1/info`
-  will expose `failures_tolerated: 0` (M3).
-- Multi-disk: disk-level spreading for payload. The Raft log and metadata
-  store live on one disk. They are copied to a second disk when
-  `meta.mirror_disks` is set (mirrored log writes, commit waits for both).
-  Without mirroring, losing that disk loses the metadata. This is reported
-  in `/v1/info`.
+- Single-disk: `SINGLE_COPY` policy, **0 failures tolerated**.
+- Multi-disk: two copies of the payload on different disks. The Raft log and
+  the metadata store live on the first disk only: losing it loses the metadata.
+  Mirroring them is planned.
 - Node loss = total unavailability, not data loss, provided the disks
   survive.
 
@@ -89,9 +86,7 @@ chunk is below full width.**
   partially rather than globally.
 - Chunk reads during partition are safe only via a manifest obtained from
   committed metadata, so the same rule applies to GET.
-- Leader leases depend on bounded clock drift (configured max drift, default
-  500 ms); clocks must be NTP-synchronized. If drift cannot be bounded,
-  `read_mode = read-index` disables leases at a latency cost.
+- Leases are not used, so reads do not depend on clocks (ADR-016).
 
 ## 7. What durability claims are not made
 
@@ -101,4 +96,4 @@ chunk is below full width.**
   volatile write caches without power-loss protection).
 - No durability claims on macOS (development only; `fsync` ≠ `F_FULLFSYNC`).
 - Single-node deployments do not survive loss of the disk holding the Raft
-  log and metadata store unless `meta.mirror_disks` is configured.
+  log and metadata store.

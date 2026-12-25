@@ -1,23 +1,38 @@
 //! A metadata Raft group: log store + state machine + OpenRaft instance.
+//!
+//! Every member serves reads and writes. A write is proposed by the leader;
+//! other members hand it over through [`Forward`]. A linearizable read needs
+//! a *read barrier* from the leader (ReadIndex: a quorum confirms that it
+//! still leads) and then waits until the local state machine has applied up
+//! to that point, so the data itself is always read locally.
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
+use std::future::Future;
 use std::io;
 use std::path::Path;
+use std::pin::Pin;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
-use openraft::error::{ClientWriteError, ForwardReason, InitializeError, RaftError};
+use openraft::async_runtime::WatchReceiver;
+use openraft::error::{ClientWriteError, InitializeError, LinearizableReadError, RaftError};
 use openraft::network::{NetSnapshot, RaftNetworkFactory};
 use openraft::raft::ReadPolicy;
+use openraft::raft::linearizable_read::Linearizer;
 use openraft::{Config, Raft, SnapshotPolicy};
 use redb::{Database, ReadableDatabase};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{mpsc, oneshot};
+use tokio::time::Instant;
 
 use crate::command::{Command, CommandResult};
 use crate::error::MetaError;
 use crate::log_store::LogStore;
 use crate::read::ReadView;
-use crate::state_machine::StateMachine;
-use crate::types::{MetaNode, RaftNodeId, TypeConfig};
+use crate::state_machine::{SnapshotSize, StateMachine};
+use crate::types::{LogId, MetaNode, RaftNodeId, TypeConfig};
 
 pub type MetaRaft = Raft<TypeConfig, StateMachine>;
 
@@ -27,7 +42,10 @@ pub struct GroupConfig {
     pub heartbeat_ms: u64,
     pub election_timeout_min_ms: u64,
     pub election_timeout_max_ms: u64,
-    /// Build a snapshot after this many applied entries.
+    /// Build a snapshot after at least this many applied entries, once the
+    /// log is also at least as large as the last snapshot. The second
+    /// condition bounds write amplification: a snapshot rewrites all
+    /// metadata, so a large store must not do it every few seconds.
     pub snapshot_every: u64,
     /// Entries kept in the log after a snapshot (for lagging followers).
     pub keep_after_snapshot: u64,
@@ -47,18 +65,82 @@ impl Default for GroupConfig {
     }
 }
 
+/// What a member must have applied before a read is linearizable.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Barrier {
+    leader: RaftNodeId,
+    noop: LogId,
+    committed: Option<LogId>,
+}
+
+/// Answer of the member that was asked to act as leader.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub enum Reply<T> {
+    Done(T),
+    /// Certainly not proposed: this member does not lead.
+    NotLeader,
+    /// Failed, and it is unknown whether a write took effect.
+    Failed(String),
+}
+
+pub type BoxFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+/// Transport to the leader for members that are not.
+pub trait Forward: Send + Sync + std::fmt::Debug {
+    /// `NotLeader` also covers "the request never left this node".
+    fn write(&self, leader: RaftNodeId, cmd: Command)
+    -> BoxFuture<'_, Reply<(u64, CommandResult)>>;
+    fn barrier(&self, leader: RaftNodeId) -> BoxFuture<'_, Reply<Barrier>>;
+}
+
+tokio::task_local! {
+    /// Reads of the running request must see everything finished before this.
+    static REQUEST: Cell<Instant>;
+}
+
+/// Run `f` as one request: its reads share a read barrier.
+///
+/// A client can only expect to see what was finished before it sent the
+/// request, so a barrier that began after the request arrived serves all of
+/// its reads. Writes inside `f` move that point forward, so later reads see
+/// them.
+pub async fn one_request<F: Future>(f: F) -> F::Output {
+    REQUEST.scope(Cell::new(Instant::now()), f).await
+}
+
+/// When the last completed barrier round began, in nanoseconds after `epoch`.
+#[derive(Debug, Clone)]
+struct LastRound {
+    epoch: Instant,
+    began: Arc<AtomicU64>,
+}
+
+impl LastRound {
+    fn nanos(&self, t: Instant) -> u64 {
+        let d = t.saturating_duration_since(self.epoch);
+        u64::try_from(d.as_nanos()).unwrap_or(u64::MAX)
+    }
+}
+
+type BarrierWaiter = oneshot::Sender<Result<(), MetaError>>;
+
 #[derive(Debug, Clone)]
 pub struct MetaGroup {
     id: RaftNodeId,
     raft: MetaRaft,
     db: Arc<Database>,
-    /// Upper bound on waiting for a new leader's lease before a write.
+    /// Upper bound on waiting for a leader with an established lease.
     lease_wait: Duration,
+    forward: Option<Arc<dyn Forward>>,
+    barriers: mpsc::UnboundedSender<BarrierWaiter>,
+    last_round: LastRound,
 }
 
 fn raft_err(e: impl std::fmt::Display) -> MetaError {
     MetaError::Raft(e.to_string())
 }
+
+const RETRY: Duration = Duration::from_millis(10);
 
 impl MetaGroup {
     /// Open the group stored under `dir` (`dir/log`, `dir/sm`) as member `id`.
@@ -72,15 +154,32 @@ impl MetaGroup {
         N: RaftNetworkFactory<TypeConfig>,
         N::Network: NetSnapshot<TypeConfig, SnapshotData = std::fs::File>,
     {
+        Self::open_with(dir, id, cfg, network, None).await
+    }
+
+    /// Like [`Self::open`]; `forward` lets this member serve requests while
+    /// another one leads.
+    pub async fn open_with<N>(
+        dir: &Path,
+        id: RaftNodeId,
+        cfg: &GroupConfig,
+        network: N,
+        forward: Option<Arc<dyn Forward>>,
+    ) -> Result<Self, MetaError>
+    where
+        N: RaftNetworkFactory<TypeConfig>,
+        N::Network: NetSnapshot<TypeConfig, SnapshotData = std::fs::File>,
+    {
         let log = LogStore::open_with(dir.join("log"), cfg.segment_bytes)?;
         let sm = StateMachine::open(dir.join("sm"))?;
         let db = sm.db();
+        let (log_size, snapshot_size) = (log.clone(), sm.snapshot_size());
         let config = Config {
             cluster_name: "noglobe-meta".into(),
             heartbeat_interval: cfg.heartbeat_ms,
             election_timeout_min: cfg.election_timeout_min_ms,
             election_timeout_max: cfg.election_timeout_max_ms,
-            snapshot_policy: SnapshotPolicy::LogsSinceLast(cfg.snapshot_every),
+            snapshot_policy: SnapshotPolicy::Never,
             max_in_snapshot_log_to_keep: cfg.keep_after_snapshot,
             ..Default::default()
         }
@@ -89,13 +188,38 @@ impl MetaGroup {
         let raft = Raft::new(id, Arc::new(config), network, log, sm)
             .await
             .map_err(raft_err)?;
-        let lease_wait = Duration::from_millis(cfg.election_timeout_max_ms.saturating_mul(2));
-        Ok(Self {
+        tokio::spawn(snapshots(
+            raft.clone(),
+            cfg.snapshot_every,
+            log_size,
+            snapshot_size,
+        ));
+        // A new leader has a lease within two election timeouts; behind a
+        // failed leader the election itself comes on top.
+        let rounds = if forward.is_some() { 5 } else { 2 };
+        let lease_wait = Duration::from_millis(cfg.election_timeout_max_ms.saturating_mul(rounds));
+        let (barriers, rx) = mpsc::unbounded_channel();
+        let group = Self {
             id,
             raft,
             db,
             lease_wait,
-        })
+            forward,
+            barriers,
+            last_round: LastRound {
+                epoch: Instant::now(),
+                began: Arc::default(),
+            },
+        };
+        tokio::spawn(barrier_rounds(
+            rx,
+            group.id,
+            group.raft.clone(),
+            group.forward.clone(),
+            lease_wait,
+            group.last_round.clone(),
+        ));
+        Ok(group)
     }
 
     #[must_use]
@@ -106,6 +230,27 @@ impl MetaGroup {
     #[must_use]
     pub fn raft(&self) -> &MetaRaft {
         &self.raft
+    }
+
+    /// The member currently believed to lead.
+    #[must_use]
+    pub fn leader(&self) -> Option<RaftNodeId> {
+        self.raft.metrics().borrow_watched().current_leader
+    }
+
+    fn not_leader(&self) -> MetaError {
+        let metrics = self.raft.metrics();
+        let m = metrics.borrow_watched();
+        let node = |id| m.membership_config.membership().get_node(id).cloned();
+        MetaError::NotLeader {
+            leader_id: m.current_leader,
+            leader_node: m.current_leader.as_ref().and_then(node),
+        }
+    }
+
+    #[must_use]
+    pub fn is_leader(&self) -> bool {
+        self.leader() == Some(self.id)
     }
 
     /// Initialize a brand-new group with `members` as voters. Calling it on
@@ -119,6 +264,12 @@ impl MetaGroup {
             Err(RaftError::APIError(InitializeError::NotAllowed(_))) => Ok(()),
             Err(e) => Err(raft_err(e)),
         }
+    }
+
+    /// Initialize as a single-voter group (standalone).
+    pub async fn initialize_single(&self) -> Result<(), MetaError> {
+        self.initialize(BTreeMap::from([(self.id, MetaNode::default())]))
+            .await
     }
 
     /// Wait until this node is leader with its lease established (used by a
@@ -137,12 +288,6 @@ impl MetaGroup {
             .map_err(|e| MetaError::Unavailable(format!("no leadership within {timeout:?}: {e}")))
     }
 
-    /// Initialize as a single-voter group (standalone).
-    pub async fn initialize_single(&self) -> Result<(), MetaError> {
-        self.initialize(BTreeMap::from([(self.id, MetaNode::default())]))
-            .await
-    }
-
     /// Propose a command and wait until it is committed **and applied**.
     pub async fn write(&self, cmd: Command) -> Result<CommandResult, MetaError> {
         Ok(self.write_indexed(cmd).await?.1)
@@ -150,70 +295,81 @@ impl MetaGroup {
 
     /// Like [`Self::write`], also returning the command's log index.
     ///
-    /// A freshly elected leader refuses writes until its leader lease is
-    /// established (`ForwardReason::LeaseExpired`). That refusal happens
-    /// before anything is appended, so it is retried here within a bounded
-    /// window instead of being surfaced to clients.
+    /// Elections are ridden out within a bounded window. A command is only
+    /// proposed again if the first proposal certainly never happened, or if
+    /// a second application is harmless ([`Command::is_replayable`]).
     pub async fn write_indexed(&self, cmd: Command) -> Result<(u64, CommandResult), MetaError> {
-        let deadline = tokio::time::Instant::now() + self.lease_wait;
+        let r = self.write_anywhere(cmd).await;
+        // Whatever the outcome: a later read of this request must see it.
+        let _ = REQUEST.try_with(|since| since.set(Instant::now()));
+        r
+    }
+
+    async fn write_anywhere(&self, cmd: Command) -> Result<(u64, CommandResult), MetaError> {
+        let deadline = Instant::now() + self.lease_wait;
         loop {
-            match self.raft.client_write(cmd.clone()).await {
-                Ok(resp) => return Ok((resp.log_id.index, resp.data)),
-                Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => {
-                    if f.reason == ForwardReason::LeaseExpired
-                        && tokio::time::Instant::now() < deadline
-                    {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                        continue;
-                    }
-                    return Err(MetaError::NotLeader {
-                        leader_id: f.leader_id,
-                        leader_node: f.leader_node,
-                    });
-                }
-                Err(e) => return Err(raft_err(e)),
+            let leader = self.leader();
+            let reply = match (leader, &self.forward) {
+                (Some(l), Some(f)) if l != self.id => f.write(l, cmd.clone()).await,
+                _ => self.write_here(&cmd).await,
+            };
+            let failure = match reply {
+                Reply::Done(r) => return Ok(r),
+                Reply::NotLeader => None,
+                Reply::Failed(e) => Some(e),
+            };
+            let retry = failure.is_none() || cmd.is_replayable();
+            if !retry || Instant::now() >= deadline {
+                return Err(match failure {
+                    None => self.not_leader(),
+                    Some(e) => MetaError::Unavailable(e),
+                });
             }
+            tokio::time::sleep(RETRY).await;
         }
     }
 
-    /// Linearizable read: confirm leadership with a quorum (ReadIndex), wait
-    /// until the state machine has applied up to that point, then read.
+    /// Propose on this member, which should be the leader.
+    pub async fn write_here(&self, cmd: &Command) -> Reply<(u64, CommandResult)> {
+        // Asked first, because once proposed a loss of leadership leaves the
+        // outcome open.
+        if !self.is_leader() {
+            return Reply::NotLeader;
+        }
+        match self.raft.client_write(cmd.clone()).await {
+            Ok(resp) => Reply::Done((resp.log_id.index, resp.data)),
+            Err(RaftError::APIError(ClientWriteError::ForwardToLeader(f))) => match f.reason {
+                // Both are refusals before anything is appended.
+                openraft::error::ForwardReason::LeaseExpired
+                | openraft::error::ForwardReason::LeadershipTransfer => Reply::NotLeader,
+                openraft::error::ForwardReason::NotLeader => {
+                    Reply::Failed("leadership was lost while writing".into())
+                }
+            },
+            Err(e) => Reply::Failed(e.to_string()),
+        }
+    }
+
+    /// Obtain a read barrier on this member, which should be the leader.
+    pub async fn barrier_here(&self) -> Reply<Barrier> {
+        barrier_here(self.id, &self.raft).await
+    }
+
+    /// Linearizable read of local state behind a read barrier.
     pub async fn read<T>(
         &self,
         f: impl FnOnce(&ReadView) -> io::Result<T>,
     ) -> Result<T, MetaError> {
-        // Like writes, a freshly elected leader cannot serve ReadIndex reads
-        // until it has committed an entry in its term; that refusal (and a
-        // transient "no leader known" during election) is retried within the
-        // same bounded window. A redirect to another node is returned at once.
-        let deadline = tokio::time::Instant::now() + self.lease_wait;
-        loop {
-            match self.raft.ensure_linearizable(ReadPolicy::ReadIndex).await {
-                Ok(_) => break,
-                Err(RaftError::APIError(
-                    openraft::error::LinearizableReadError::ForwardToLeader(f),
-                )) => {
-                    let transient = f.reason == ForwardReason::LeaseExpired
-                        || f.leader_id.is_none()
-                        || f.leader_id == Some(self.id());
-                    if transient && tokio::time::Instant::now() < deadline {
-                        tokio::time::sleep(Duration::from_millis(10)).await;
-                        continue;
-                    }
-                    return Err(MetaError::NotLeader {
-                        leader_id: f.leader_id,
-                        leader_node: f.leader_node,
-                    });
-                }
-                Err(other) => return Err(MetaError::Unavailable(other.to_string())),
-            }
+        let covered = REQUEST.try_with(Cell::get).is_ok_and(|since| {
+            self.last_round.began.load(Ordering::Acquire) > self.last_round.nanos(since)
+        });
+        if !covered {
+            let (tx, rx) = oneshot::channel();
+            let stopped = || MetaError::Unavailable("the metadata group has stopped".into());
+            self.barriers.send(tx).map_err(|_| stopped())?;
+            rx.await.map_err(|_| stopped())??;
         }
-        let txn = self
-            .db
-            .begin_read()
-            .map_err(|e| MetaError::Store(e.to_string()))?;
-        let view = ReadView::new(&txn)?;
-        Ok(f(&view)?)
+        self.read_local(f)
     }
 
     /// Read the locally applied state without a linearizability check.
@@ -238,5 +394,91 @@ impl MetaGroup {
         txn.set_durability(redb::Durability::Immediate)
             .map_err(|e| store(e.into()))?;
         txn.commit().map_err(|e| store(e.into()))
+    }
+}
+
+async fn barrier_here(id: RaftNodeId, raft: &MetaRaft) -> Reply<Barrier> {
+    match raft.get_read_linearizer(ReadPolicy::ReadIndex).await {
+        Ok(l) => Reply::Done(Barrier {
+            leader: id,
+            noop: *l.noop_log_id(),
+            committed: l.committed().copied(),
+        }),
+        // Includes a fresh leader that has not committed in its term yet.
+        Err(RaftError::APIError(LinearizableReadError::ForwardToLeader(_))) => Reply::NotLeader,
+        Err(e) => Reply::Failed(e.to_string()),
+    }
+}
+
+/// Serves read barriers in rounds: all reads that wait when a round starts
+/// share it. A read never joins a round that began before it, because that
+/// round may have missed a write that completed in between.
+async fn barrier_rounds(
+    mut rx: mpsc::UnboundedReceiver<BarrierWaiter>,
+    id: RaftNodeId,
+    raft: MetaRaft,
+    forward: Option<Arc<dyn Forward>>,
+    patience: Duration,
+    last_round: LastRound,
+) {
+    let mut waiting = Vec::new();
+    while rx.recv_many(&mut waiting, usize::MAX).await > 0 {
+        let began = Instant::now();
+        let deadline = began + patience;
+        let result = loop {
+            let leader = raft.metrics().borrow_watched().current_leader;
+            let reply = match (leader, &forward) {
+                (Some(l), Some(f)) if l != id => f.barrier(l).await,
+                _ => barrier_here(id, &raft).await,
+            };
+            let failure = match reply {
+                Reply::Done(b) => {
+                    let left = deadline.saturating_duration_since(Instant::now());
+                    let l = Linearizer::<TypeConfig>::new(b.leader, b.noop, b.committed, None);
+                    match l.try_await_ready(&raft, Some(left)).await {
+                        Ok(Ok(_)) => break Ok(()),
+                        Ok(Err(_)) => "this node lags behind the leader".to_string(),
+                        Err(e) => break Err(e.to_string()),
+                    }
+                }
+                Reply::NotLeader => "no leader is available".to_string(),
+                Reply::Failed(e) => e,
+            };
+            if Instant::now() >= deadline {
+                break Err(failure);
+            }
+            tokio::time::sleep(RETRY).await;
+        };
+        if result.is_ok() {
+            let began = last_round.nanos(began);
+            last_round.began.store(began, Ordering::Release);
+        }
+        for w in waiting.drain(..) {
+            let _ = w.send(result.clone().map_err(MetaError::Unavailable));
+        }
+    }
+}
+
+/// Decides when to build snapshots (see [`GroupConfig::snapshot_every`]).
+async fn snapshots(raft: MetaRaft, every: u64, log: LogStore, snapshot: SnapshotSize) {
+    let mut metrics = raft.metrics();
+    let mut asked_at = 0;
+    while metrics.changed().await.is_ok() {
+        let (applied, last) = {
+            let m = metrics.borrow_watched();
+            (
+                m.last_applied.map_or(0, |l| l.index),
+                m.snapshot.map_or(0, |l| l.index),
+            )
+        };
+        if applied < last.max(asked_at).saturating_add(every)
+            || log.bytes().unwrap_or(0) < snapshot.get()
+        {
+            continue;
+        }
+        asked_at = applied;
+        if raft.trigger().snapshot().await.is_err() {
+            return;
+        }
     }
 }

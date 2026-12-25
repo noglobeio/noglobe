@@ -1,3 +1,4 @@
+use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use noglobe_chunk::ChunkStore;
@@ -11,7 +12,11 @@ use crate::metrics::Metrics;
 pub struct AppState {
     pub config: Config,
     /// One chunk store per configured disk, in configuration order.
-    pub stores: Vec<ChunkStore>,
+    pub stores: Arc<Vec<ChunkStore>>,
+    /// The other nodes; `None` in a standalone deployment.
+    pub cluster: Option<Arc<crate::cluster::Cluster>>,
+    /// Disks declared lost; refreshed by maintenance.
+    pub lost_disks: std::sync::RwLock<Vec<noglobe_core::id::DiskId>>,
     pub metrics: Metrics,
     /// True while the server accepts traffic; cleared when draining.
     pub ready: AtomicBool,
@@ -24,7 +29,7 @@ pub struct AppState {
     /// Identity of this node in chunk placements.
     pub node_id: noglobe_core::id::NodeId,
     /// Limits concurrent object writes (each needs a few MiB of memory).
-    pub uploads: std::sync::Arc<tokio::sync::Semaphore>,
+    pub uploads: Arc<tokio::sync::Semaphore>,
 }
 
 /// Concurrent object writes before clients are asked to slow down.
@@ -56,23 +61,61 @@ impl AppState {
     #[must_use]
     pub fn new(
         config: Config,
-        stores: Vec<ChunkStore>,
+        stores: impl Into<Arc<Vec<ChunkStore>>>,
         meta: MetaGroup,
         identity: crate::identity::Identity,
     ) -> Self {
+        Self::with_cluster(config, stores, meta, identity, None)
+    }
+
+    #[must_use]
+    pub fn with_cluster(
+        config: Config,
+        stores: impl Into<Arc<Vec<ChunkStore>>>,
+        meta: MetaGroup,
+        identity: crate::identity::Identity,
+        cluster: Option<Arc<crate::cluster::Cluster>>,
+    ) -> Self {
+        let stores = stores.into();
         let metrics = Metrics::new(&stores);
         Self {
             auth: crate::auth::AuthRuntime::new(config.auth.max_concurrent_password_checks),
             oidc: crate::oidc::Oidc::default(),
-            node_id: crate::objects::node_id(&stores),
-            uploads: std::sync::Arc::new(tokio::sync::Semaphore::new(MAX_UPLOADS)),
+            node_id: crate::objects::node_id(&stores, meta.id()),
+            uploads: Arc::new(tokio::sync::Semaphore::new(MAX_UPLOADS)),
             config,
             stores,
+            cluster,
+            lost_disks: std::sync::RwLock::default(),
             metrics,
             ready: AtomicBool::new(false),
             meta,
             identity,
             clock: Clock::default(),
+        }
+    }
+
+    /// May passwords and session cookies travel over the S3 listener?
+    #[must_use]
+    pub fn console_allowed(&self) -> bool {
+        let s3 = &self.config.s3;
+        s3.listen.ip().is_loopback()
+            || s3.tls_cert_file.is_some()
+            || self.config.auth.console_without_tls
+    }
+
+    /// Placement record for a replica on `disk`.
+    #[must_use]
+    pub fn target(
+        &self,
+        disk: noglobe_core::id::DiskId,
+    ) -> noglobe_core::topology::PlacementTarget {
+        let member = self.cluster.as_ref().and_then(|c| c.owner(disk));
+        noglobe_core::topology::PlacementTarget {
+            node_id: member.map_or(self.node_id, |p| {
+                crate::objects::node_id(&self.stores, p.id)
+            }),
+            disk_id: disk,
         }
     }
 }

@@ -66,7 +66,7 @@ metrics and RPC services.
 
 **Metadata vs. payload**: metadata (buckets, versions, manifests) lives in
 the metadata ranges. Payload lives in chunk files, except objects of at most
-4 KiB, which are stored inline in their version record. A manifest is the
+16 KiB, which are stored in the metadata (ADR-017). A manifest is the
 bridge.
 
 **UI is not a separate product.** The web console is embedded in `noglobed`
@@ -149,27 +149,19 @@ Planned crates, added only when their implementation starts:
 
 | Capability | Status |
 |---|---|
-| Domain types (ids, names, manifest validation, policies) | **Implemented**, unit + property tested |
-| Disk superblock, layout, guarded format, exclusive open, degraded detection | **Implemented**, tested |
-| `noglobed`: config, startup safety checks, graceful shutdown | **Implemented**, tested |
-| Admin API: `/health/live`, `/health/ready`, `/v1/info`, `/metrics` | **Implemented** (unauthenticated, loopback default) |
-| Reserved `/_noglobe/` namespace on the S3 port | **Implemented** for health only; API and console are mounted there once authentication exists (M4) |
-| S3 listener | **Stub**: every request → `501 NotImplemented` S3 error |
-| `noglobe` CLI: `version`, `disk format`, `disk inspect`, `disk verify [--quarantine]` | **Implemented** |
-| Local chunk engine: format v1, crash-safe writes, verified range reads, staging recovery, quarantine | **Implemented**, crash-injection and corruption property tested; not yet used by any S3 path |
-| Metadata engine (Raft log, redb state machine, snapshots, metadata commands, linearizable reads) | **Implemented** (M3 core), conformance + cluster + crash + property tested; not yet opened by `noglobed` (M4) |
-| S3 operations | Planned (M5) |
-| IAM library (policy language, Argon2id, TOTP, sealed secrets) and IAM state in metadata; `noglobe admin bootstrap`; master key file | **Implemented** (M4a, M4b), tested |
-| Console auth API: login, MFA (TOTP + recovery codes), sessions, CSRF, lockout, policy simulator | **Implemented** (M4c), tested; loopback-only until TLS |
-| Web console (React/TS, embedded): sign-in, MFA enrollment/challenge, overview, policy simulator, account | **Implemented** (M4d first slice), verified in Chrome |
-| Console IAM pages (users, groups, policies, keys, sessions) | **Implemented** (M4d), tested, verified in Chrome |
-| OIDC single sign-on: provider administration, sign-in, group mapping | **Implemented** (M4d), tested against a mock provider only — ADR-015 |
-| Buckets UI, SigV4, TLS, audit sink | Planned (M4e–M5) — specified in console-and-iam.md |
-| Web console (integrated, same port) | Planned; first pages in M4, every later milestone ships its pages — ADR-013 |
-| Distributed mode | Model decided (ADR-014); multi-node from M6 |
-| Encryption at rest | Planned (M10) |
-| Replication, EC, placement, healing, scrub, rebalance, drain | Planned |
-| Distributed mode in config | Rejected at startup until M6 |
+| Disks: guarded format, redundant superblock, exclusive lock | **Done** |
+| Chunk engine: crash-safe writes, checksums on every read, quarantine, offline check | **Done** |
+| Metadata: Raft log, state machine, snapshots, linearizable reads on every node | **Done** |
+| S3: buckets, objects, multipart, copy, conditional writes, checksums, bucket policies, SigV4 | **Done**; see [S3 API](../wiki/S3-API.md) |
+| Users, groups, policies, access keys, service accounts, simulator | **Done** |
+| Sign-in: password, TOTP, recovery codes, OpenID Connect | **Done**; OpenID Connect tested against a mock provider only |
+| Console: buckets, preview, identities, security center, cluster | **Done** |
+| TLS on the S3 port, mutual TLS between nodes | **Done** (ADR-016) |
+| Cluster: automatic joining, failover, three copies, repair, lost disks, removing nodes | **Done** (ADR-016), one metadata group |
+| Moving data to new nodes, draining, background check of all data | Planned |
+| Splitting the metadata (Multi-Raft) | Planned (ADR-014 P4) |
+| Erasure coding | Planned (ADR-006) |
+| Versioning, lifecycle, tagging, CORS, object lock, encryption at rest | Planned |
 
 ## 8. Document map
 

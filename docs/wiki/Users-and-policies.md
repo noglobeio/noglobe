@@ -1,0 +1,102 @@
+# Users and policies
+
+## Users
+
+- **root** is created by `noglobe admin bootstrap`. It may do everything and
+  cannot be limited by policies. Use it to set things up, then work with normal
+  users.
+- **Users** sign in to the console and own access keys. A user without a
+  password can only use access keys, which suits applications.
+- **Groups** give the same policies to many users.
+- **Service accounts** are access keys with a policy of their own. They may do
+  what the owner may do **and** the key's policy allows. Give each application
+  its own.
+
+Two-factor authentication (TOTP, as in common authenticator apps) is required
+for root and for everyone with administrative rights, and optional for others.
+Each enrollment gives ten recovery codes that work once each.
+
+## Built-in policies
+
+| Policy | Allows |
+|---|---|
+| `ReadOnly` | List buckets, list and read objects |
+| `ReadWrite` | All S3 operations |
+| `WriteOnly` | Upload only |
+| `IamAdmin` | Manage users, groups, policies and keys |
+| `Diagnostics` | See server information and metrics |
+| `ConsoleAdmin` | Everything |
+
+Each of them that is meant for people includes `console:Login`. Without that
+permission a user cannot open the console.
+
+## Writing policies
+
+Policies use the JSON format known from AWS:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Sid": "OwnFolder",
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": "arn:noglobe:s3:::shared/home/${aws:username}/*"
+    },
+    {
+      "Sid": "ListOwnFolder",
+      "Effect": "Allow",
+      "Action": "s3:ListBucket",
+      "Resource": "arn:noglobe:s3:::shared",
+      "Condition": { "StringLike": { "s3:prefix": "home/${aws:username}/*" } }
+    },
+    {
+      "Sid": "OfficeOnly",
+      "Effect": "Deny",
+      "Action": "s3:*",
+      "Resource": "*",
+      "Condition": { "NotIpAddress": { "aws:SourceIp": "10.0.0.0/8" } }
+    }
+  ]
+}
+```
+
+Rules, in this order:
+
+1. Any matching `Deny` wins.
+2. Otherwise one matching `Allow` is enough, from a user, group or bucket policy.
+3. Otherwise the request is refused.
+
+`arn:aws:s3:::` is accepted and treated as `arn:noglobe:s3:::`, so existing S3
+policies can be pasted in. Unknown actions, conditions or fields are errors,
+never ignored: a policy that cannot be understood is not saved.
+
+### Resources
+
+| Resource | Meaning |
+|---|---|
+| `arn:noglobe:s3:::BUCKET` | the bucket (listing, settings) |
+| `arn:noglobe:s3:::BUCKET/KEY` | objects; `*` and `?` are wildcards |
+| `arn:noglobe:iam:::user/NAME`, `group/NAME`, `policy/NAME` | identities |
+| `arn:noglobe:admin:::cluster` | the deployment |
+
+### Conditions
+
+Keys: `aws:username`, `aws:SourceIp`, `aws:SecureTransport`, `aws:CurrentTime`,
+`aws:EpochTime`, `aws:MultiFactorAuthPresent`, `aws:UserAgent`, `aws:Referer`,
+`s3:prefix`, `s3:delimiter`, `s3:max-keys`.
+
+The policy editor in the console lists all actions and operators and checks the
+document while you type.
+
+## Bucket policies
+
+Set on the bucket's **Policy** tab or with `PutBucketPolicy`. They need a
+`Principal`: `"*"` for every signed-in user, or
+`{"AWS": "arn:noglobe:iam:::user/anna"}`.
+
+## Testing
+
+**Policy simulator** in the console answers "may this user do that?" and shows
+which statement decided. It uses the same code as real requests.

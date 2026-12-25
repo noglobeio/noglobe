@@ -339,9 +339,43 @@ export interface SecurityOverview {
   keys: { active: number; total: number; old: string[]; root: number };
   sessions: number;
   providers: { total: number; enabled: number };
-  transport: { tls: boolean; loopback: boolean };
+  transport: { tls: boolean; proxied: boolean; loopback: boolean };
   limits: { lockout_threshold: number; lockout_duration_secs: number; idle_timeout_secs: number; session_lifetime_secs: number };
 }
+
+export interface ClusterNode {
+  id: number;
+  address: string | null;
+  role: "leader" | "follower" | "joining" | "not a member";
+  online: boolean;
+  this: boolean;
+  version?: string | null;
+  disks?: number | null;
+  last_seen_secs?: number | null;
+}
+
+export interface ClusterDisk {
+  id: string;
+  node: number | null;
+  status: "online" | "missing" | "lost";
+  in_use: boolean;
+}
+
+export interface ClusterInfo {
+  mode: "standalone" | "distributed";
+  node: number;
+  leader: number | null;
+  voters: { total: number; online: number; needed: number };
+  nodes: ClusterNode[];
+  disks: ClusterDisk[];
+  repair: { queued: number; more: boolean };
+}
+
+export const cluster = {
+  info: () => request<ClusterInfo>("GET", "/cluster"),
+  markLost: (disk_id: string) => request<void>("POST", "/cluster/lost-disks", { disk_id }),
+  removeNode: (id: number) => request<void>("DELETE", `/cluster/nodes/${id}`),
+};
 
 export const security = {
   overview: () => request<SecurityOverview>("GET", "/security/overview"),

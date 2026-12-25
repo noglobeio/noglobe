@@ -19,6 +19,7 @@ FROM debian:trixie-slim
 RUN install -d -o 10001 -g 10001 -m 0700 /data /etc/noglobe
 COPY --from=build /out/ /usr/local/bin/
 USER 10001:10001
-EXPOSE 9000
+EXPOSE 9000 9100
+HEALTHCHECK --interval=10s --timeout=4s --start-period=20s CMD ["noglobe", "admin", "ready"]
 ENTRYPOINT ["noglobed"]
 CMD ["--config", "/etc/noglobe/noglobe.toml"]

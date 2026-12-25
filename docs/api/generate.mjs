@@ -1,0 +1,128 @@
+// Writes openapi.json from the compact list below.
+// A server test (tests/auth.rs) checks that every protected route is listed.
+import { writeFileSync } from "node:fs";
+
+const S = (props, required = Object.keys(props)) => ({ type: "object", required, properties: props });
+const str = { type: "string" }, bool = { type: "boolean" }, int = { type: "integer" };
+const list = (items) => ({ type: "array", items });
+const time = { type: "integer", description: "Unix seconds" };
+const oneOf = (...e) => ({ type: "string", enum: e });
+
+const schemas = {
+  Error: S({ error: { type: "string", description: "Stable code, e.g. AccessDenied" }, message: str }),
+  Session: S({ status: oneOf("ok", "mfa_required", "mfa_enrollment_required"), user: str, csrf_token: str }),
+  AccessKey: S({ access_key_id: str, owner: str, status: oneOf("active", "inactive"), created_at: time, expires_at: { type: ["integer", "null"] }, service_account: bool, description: str }),
+  NewAccessKey: { allOf: [{ $ref: "#/components/schemas/AccessKey" }, S({ secret_key: { type: "string", description: "Returned only here" } })] },
+  User: S({ name: str, is_root: bool, status: oneOf("active", "disabled"), created_at: time, mfa_enabled: bool, groups: list(str), policies: list(str), locked: bool, password_set: bool }),
+  Group: S({ name: str, created_at: time, members: list(str), policies: list(str) }),
+  Bucket: S({ name: str, created_at: time, objects: int, bytes: int, has_policy: bool }),
+  Provider: S({ id: str, display_name: str, enabled: bool, issuer: str, client_id: str, client_secret: { type: "string", description: "Write only; leave out to keep it" }, scopes: list(str), username_claim: str, groups_claim: { type: ["string", "null"] }, group_mappings: { type: "object", additionalProperties: list(str) } }, ["display_name", "enabled", "issuer", "client_id", "scopes", "username_claim"]),
+  Cluster: S({
+    mode: oneOf("standalone", "distributed"), node: int, leader: { type: ["integer", "null"] },
+    voters: S({ total: int, online: int, needed: int }),
+    nodes: list(S({ id: int, address: { type: ["string", "null"] }, role: oneOf("leader", "follower", "joining", "not a member"), online: bool, this: bool })),
+    disks: list(S({ id: str, node: { type: ["integer", "null"] }, status: oneOf("online", "missing", "lost"), in_use: bool })),
+    repair: S({ queued: int, more: bool }),
+  }),
+};
+const ref = (n) => ({ $ref: `#/components/schemas/${n}` });
+const doc = { document: { type: "string", description: "The JSON policy document as a string" } };
+const status = (...e) => S({ status: oneOf(...e) });
+
+// tag, method, path, summary, body, response, query
+const R = [
+  ["Sign-in", "post", "/auth/login", "Sign in with a password", S({ user: str, password: str }), ref("Session")],
+  ["Sign-in", "post", "/auth/mfa", "Complete sign-in with a second factor", S({ code: str, recovery_code: str }, []), ref("Session")],
+  ["Sign-in", "post", "/auth/mfa/enroll/start", "Begin two-factor enrollment", S({ current_password: str }, []), S({ secret: str, otpauth_uri: str, enrollment_token: str })],
+  ["Sign-in", "post", "/auth/mfa/enroll/finish", "Confirm two-factor enrollment", S({ enrollment_token: str, code: str }), S({ status: str, recovery_codes: list(str) })],
+  ["Sign-in", "get", "/auth/session", "Who is signed in"],
+  ["Sign-in", "post", "/auth/logout", "Sign out"],
+  ["Sign-in", "post", "/auth/password", "Change your password", S({ current_password: str, new_password: str })],
+  ["Sign-in", "get", "/auth/providers", "Providers offered on the sign-in page"],
+  ["Sign-in", "post", "/auth/sso/{id}/start", "Begin single sign-on", null, S({ authorization_url: str })],
+  ["Sign-in", "get", "/auth/sso/{id}/callback", "Return address for the provider"],
+  ["Buckets", "get", "/buckets", "List buckets", null, S({ buckets: list(ref("Bucket")), can_create: bool })],
+  ["Buckets", "post", "/buckets", "Create a bucket", S({ name: str })],
+  ["Buckets", "get", "/buckets/{bucket}", "Details of a bucket"],
+  ["Buckets", "delete", "/buckets/{bucket}", "Delete an empty bucket"],
+  ["Buckets", "get", "/buckets/{bucket}/policy", "Read the bucket policy", null, S({ document: { type: ["string", "null"] } })],
+  ["Buckets", "put", "/buckets/{bucket}/policy", "Replace the bucket policy", S(doc)],
+  ["Buckets", "delete", "/buckets/{bucket}/policy", "Remove the bucket policy"],
+  ["Objects", "get", "/buckets/{bucket}/objects", "List one folder level", null, null, { prefix: "Folder, ending in /", after: "Continue after this entry" }],
+  ["Objects", "get", "/buckets/{bucket}/object", "Details of an object", null, null, { "key!": "Object key" }],
+  ["Objects", "put", "/buckets/{bucket}/object", "Upload an object (the body is its content)", "binary", S({ etag: str }), { "key!": "Object key", overwrite: "true to replace an existing object" }],
+  ["Objects", "get", "/buckets/{bucket}/download", "Download an object", null, "binary", { "key!": "Object key" }],
+  ["Objects", "get", "/buckets/{bucket}/preview", "Content for safe display in a browser", null, "binary", { "key!": "Object key" }],
+  ["Objects", "post", "/buckets/{bucket}/delete", "Delete keys or a whole prefix, up to 500 objects per call", S({ keys: list(str), prefix: str }, [])],
+  ["Objects", "get", "/buckets/{bucket}/uploads", "Unfinished multipart uploads"],
+  ["Objects", "delete", "/buckets/{bucket}/uploads", "Abort a multipart upload", null, null, { "key!": "Object key", "id!": "Upload id" }],
+  ["Users", "get", "/iam/users", "List users", null, S({ users: list(ref("User")) })],
+  ["Users", "post", "/iam/users", "Create a user", S({ name: str, password: str, policies: list(str), groups: list(str) }, ["name"])],
+  ["Users", "get", "/iam/users/{name}", "Details of a user", null, ref("User")],
+  ["Users", "delete", "/iam/users/{name}", "Delete a user"],
+  ["Users", "post", "/iam/users/{name}/status", "Enable or disable a user", status("active", "disabled")],
+  ["Users", "post", "/iam/users/{name}/password", "Set a user's password", S({ password: str })],
+  ["Users", "post", "/iam/users/{name}/mfa/reset", "Remove a user's second factor"],
+  ["Users", "post", "/iam/users/{name}/policies", "Attach a policy", S({ name: str })],
+  ["Users", "delete", "/iam/users/{name}/policies/{policy}", "Detach a policy"],
+  ["Users", "get", "/iam/users/{name}/sessions", "Open sessions of a user"],
+  ["Users", "delete", "/iam/sessions/{id}", "End a session"],
+  ["Access keys", "get", "/iam/users/{name}/keys", "List a user's access keys", null, S({ access_keys: list(ref("AccessKey")) })],
+  ["Access keys", "post", "/iam/users/{name}/keys", "Create an access key or service account", S({ description: str, expires_in_days: int, policy: str }, []), ref("NewAccessKey")],
+  ["Access keys", "post", "/iam/keys/{id}/status", "Enable or disable a key", status("active", "inactive")],
+  ["Access keys", "delete", "/iam/keys/{id}", "Delete a key"],
+  ["Groups", "get", "/iam/groups", "List groups", null, S({ groups: list(ref("Group")) })],
+  ["Groups", "post", "/iam/groups", "Create a group", S({ name: str })],
+  ["Groups", "get", "/iam/groups/{name}", "Details of a group", null, ref("Group")],
+  ["Groups", "delete", "/iam/groups/{name}", "Delete a group"],
+  ["Groups", "post", "/iam/groups/{name}/members", "Add a member", S({ name: str })],
+  ["Groups", "delete", "/iam/groups/{name}/members/{user}", "Remove a member"],
+  ["Groups", "post", "/iam/groups/{name}/policies", "Attach a policy", S({ name: str })],
+  ["Groups", "delete", "/iam/groups/{name}/policies/{policy}", "Detach a policy"],
+  ["Policies", "get", "/iam/policies", "List policies"],
+  ["Policies", "post", "/iam/policies", "Create or change a policy", S({ name: str, ...doc })],
+  ["Policies", "get", "/iam/policies/{name}", "A policy with its versions"],
+  ["Policies", "delete", "/iam/policies/{name}", "Delete a policy"],
+  ["Policies", "post", "/iam/policy-check", "Check a document without saving", S(doc), S({ valid: bool, path: str, message: str }, ["valid"])],
+  ["Policies", "get", "/iam/policy-catalogue", "Known actions, conditions and operators"],
+  ["Policies", "post", "/iam/simulate", "Would this request be allowed?", S({ user: str, action: str, resource: str, context: { type: "object", additionalProperties: list(str) } }, ["user", "action", "resource"]), S({ allowed: bool, reason: str, matched: list({ type: "object" }) })],
+  ["Single sign-on", "get", "/iam/identity-providers", "List providers"],
+  ["Single sign-on", "post", "/iam/identity-providers", "Add a provider", ref("Provider")],
+  ["Single sign-on", "get", "/iam/identity-providers/{id}", "A provider", null, ref("Provider")],
+  ["Single sign-on", "put", "/iam/identity-providers/{id}", "Change a provider", ref("Provider")],
+  ["Single sign-on", "delete", "/iam/identity-providers/{id}", "Remove a provider"],
+  ["Single sign-on", "post", "/iam/identity-provider-test", "Read a provider's configuration", S({ issuer: str })],
+  ["Security", "get", "/security/overview", "Findings for the security center"],
+  ["Security", "get", "/security/keys", "Every access key", null, S({ keys: list(ref("AccessKey")) })],
+  ["Security", "get", "/security/sessions", "Every open session"],
+  ["Cluster", "get", "/system/info", "Version and disks of this node"],
+  ["Cluster", "get", "/cluster", "Nodes, disks and repairs", null, ref("Cluster")],
+  ["Cluster", "post", "/cluster/lost-disks", "Declare a missing disk lost", S({ disk_id: str })],
+  ["Cluster", "delete", "/cluster/nodes/{id}", "Remove a stopped node"],
+];
+
+const OPEN = new Set(["/auth/login", "/auth/providers", "/auth/sso/{id}/start", "/auth/sso/{id}/callback"]);
+const content = (b) => (b === "binary" ? { "application/octet-stream": { schema: { type: "string", format: "binary" } } } : { "application/json": { schema: b } });
+const paths = {};
+for (const [tag, method, path, summary, body, response, query] of R) {
+  const parameters = [...path.matchAll(/\{(\w+)\}/g)].map((m) => ({ name: m[1], in: "path", required: true, schema: str }));
+  for (const [q, description] of Object.entries(query ?? {})) parameters.push({ name: q.replace("!", ""), in: "query", required: q.endsWith("!"), description, schema: str });
+  (paths[path] ??= {})[method] = {
+    tags: [tag], summary, operationId: `${method}${path.replace(/\{(\w+)\}/g, "$1").replace(/[^a-z]+(\w)/gi, (_, c) => c.toUpperCase())}`,
+    ...(parameters.length ? { parameters } : {}),
+    ...(body ? { requestBody: { required: true, content: content(body) } } : {}),
+    ...(OPEN.has(path) ? { security: [] } : method === "get" ? {} : { security: [{ session: [], csrf: [] }] }),
+    responses: { "2XX": { description: "Success", ...(response ? { content: content(response) } : {}) }, "4XX": { description: "Refused", content: content(ref("Error")) } },
+  };
+}
+const spec = {
+  openapi: "3.1.0",
+  info: { title: "noglobe console API", version: "0.1.0", description: "Management API used by the web console. Applications store objects through the S3 API." },
+  servers: [{ url: "/_noglobe/v1" }],
+  security: [{ session: [] }],
+  tags: [...new Set(R.map((r) => r[0]))].map((name) => ({ name })),
+  paths,
+  components: { schemas, securitySchemes: { session: { type: "apiKey", in: "cookie", name: "__Host-noglobe_session" }, csrf: { type: "apiKey", in: "header", name: "X-CSRF-Token" } } },
+};
+writeFileSync(new URL("openapi.json", import.meta.url), JSON.stringify(spec, null, 1) + "\n");
+console.log(`${R.length} operations`);

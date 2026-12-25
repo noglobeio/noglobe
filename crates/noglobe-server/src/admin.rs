@@ -73,7 +73,11 @@ pub fn build_info(state: &AppState) -> InfoResponse {
         .collect();
     InfoResponse {
         version: noglobe_core::VERSION,
-        mode: "standalone",
+        mode: if state.cluster.is_some() {
+            "distributed"
+        } else {
+            "standalone"
+        },
         cluster_id: state
             .stores
             .first()
@@ -87,7 +91,7 @@ pub fn build_info(state: &AppState) -> InfoResponse {
 }
 
 async fn metrics(State(state): State<Arc<AppState>>) -> Response {
-    match state.metrics.render() {
+    match state.metrics.render(crate::cluster_api::gauges(&state)) {
         Ok(body) => (
             [(
                 header::CONTENT_TYPE,

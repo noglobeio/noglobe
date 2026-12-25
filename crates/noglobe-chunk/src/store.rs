@@ -49,19 +49,36 @@ impl ChunkStore {
         self.block_size
     }
 
-    fn fanout(&self, id: ChunkId) -> [PathBuf; 3] {
-        let b = id.as_bytes();
+    /// `chunks/` and the directory new chunk files go to.
+    fn dirs(&self, id: ChunkId) -> [PathBuf; 2] {
         let root = self.disk.layout().chunks();
-        let l1 = root.join(format!("{:02x}", b[0]));
-        let l2 = l1.join(format!("{:02x}", b[1]));
-        [root, l1, l2]
+        let dir = root.join(format!("{:02x}", id.as_bytes()[0]));
+        [root, dir]
     }
 
-    /// Path of a committed chunk file.
+    fn new_path(&self, id: ChunkId) -> PathBuf {
+        let [_, dir] = self.dirs(id);
+        dir.join(format!("{id}.{EXTENSION}"))
+    }
+
+    /// Where early builds put chunks: one directory level deeper. Such files
+    /// stay readable; new ones use the flat layout, because creating (and
+    /// fsyncing) up to 65,536 directories dominated the cost of a write.
+    fn legacy_path(&self, id: ChunkId) -> PathBuf {
+        let [_, dir] = self.dirs(id);
+        dir.join(format!("{:02x}", id.as_bytes()[1]))
+            .join(format!("{id}.{EXTENSION}"))
+    }
+
+    /// Path of a committed chunk file (of a missing chunk: where it would be).
     #[must_use]
     pub fn chunk_path(&self, id: ChunkId) -> PathBuf {
-        let [_, _, dir] = self.fanout(id);
-        dir.join(format!("{id}.{EXTENSION}"))
+        let path = self.new_path(id);
+        if path.exists() {
+            return path;
+        }
+        let legacy = self.legacy_path(id);
+        if legacy.exists() { legacy } else { path }
     }
 
     fn staging_path(&self, id: ChunkId) -> PathBuf {
@@ -100,7 +117,7 @@ impl ChunkStore {
         ChunkWriter::create(
             header,
             self.staging_path(chunk_id),
-            self.fanout(chunk_id),
+            self.dirs(chunk_id),
             final_path,
             max_len,
         )
@@ -126,25 +143,29 @@ impl ChunkStore {
                 tracing::warn!(path = %l1.display(), "unexpected entry in chunks/");
                 continue;
             }
-            for l2 in read_dir_sorted(&l1)? {
-                if !l2.is_dir() {
-                    tracing::warn!(path = %l2.display(), "unexpected entry in chunks/");
-                    continue;
+            let mut files = Vec::new();
+            for e in read_dir_sorted(&l1)? {
+                if e.is_dir() {
+                    files.extend(read_dir_sorted(&e)?); // legacy layout
+                } else {
+                    files.push(e);
                 }
-                for f in read_dir_sorted(&l2)? {
-                    let parsed = f
-                        .file_name()
-                        .and_then(|n| n.to_str())
-                        .and_then(|n| n.strip_suffix(&format!(".{EXTENSION}")))
-                        .and_then(|s| s.parse::<ChunkId>().ok())
-                        .filter(|id| self.chunk_path(*id) == f);
-                    match parsed {
-                        Some(id) => out.push(id),
-                        None => tracing::warn!(path = %f.display(), "unexpected entry in chunks/"),
-                    }
+            }
+            for f in files {
+                let parsed = f
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .and_then(|n| n.strip_suffix(&format!(".{EXTENSION}")))
+                    .and_then(|s| s.parse::<ChunkId>().ok())
+                    .filter(|id| self.new_path(*id) == f || self.legacy_path(*id) == f);
+                match parsed {
+                    Some(id) => out.push(id),
+                    None => tracing::warn!(path = %f.display(), "unexpected entry in chunks/"),
                 }
             }
         }
+        out.sort();
+        out.dedup();
         Ok(out)
     }
 

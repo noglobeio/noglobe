@@ -174,7 +174,8 @@ against a mock provider (forged tokens, account takeover, escalation, key
 rotation, throttling; seven protections mutation-checked) and a Chrome run
 with the provider on another site. Not tested with a real provider's sign-in
 yet. Not implemented: linking an existing user, provider-initiated logout.
-Next: M5 S3 data path + Buckets UI, M4e SigV4, TLS (rustls, X25519MLKEM768).
+M4e done: SigV4 (header, presigned, streaming with trailers), TLS on the S3
+listener with certificate reload (`net.rs`).
 
 Moved ahead of the S3 data path: no S3 data operation ever ships without
 authentication. New crate `noglobe-iam`. Specification:
@@ -202,6 +203,11 @@ enumerating the router).
 
 ## M5 — S3 core (+ console buckets and objects)
 
+**Status: done**, except virtual-hosted-style addresses, browser form uploads and
+reading a single part. Small objects: ADR-017. Tests: `tests/s3.rs`,
+`tests/buckets_api.rs`, AWS CLI and boto3 runs. Not done: Ceph s3-tests, crash
+injection for PUT.
+
 New crate `noglobe-s3`. Bucket CRUD, Put/Get/Head/Delete/Copy, ListObjectsV2,
 multipart, Range, conditional requests, checksums, bucket policies, inline
 small objects, publication protocol end to end. All requests are
@@ -213,6 +219,12 @@ crash-injection suite for PUT and multipart (recovery.md §7); RSS stays
 bounded while uploading a 10 GiB object; console E2E upload/download.
 
 ## M6 — Cluster (ADR-014 phase P2)
+
+**Status: done with one metadata group**, see ADR-016 (HTTP/1.1 and mutual TLS in
+`noglobe-server`, no separate crates, configured peers instead of join tokens).
+Also done from M7: remote chunks, placement on different nodes, write quorum,
+repair queue, lost disks and nodes. Not done: Jepsen-style partition and clock
+tests, turning a standalone server into a cluster, scrubbing, draining.
 
 `noglobe-proto`, `noglobe-cluster`: node join with mTLS and join tokens,
 membership in the control group, multi-voter Raft for the control group and

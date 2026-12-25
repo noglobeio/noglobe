@@ -74,8 +74,9 @@ arbitrary input never panics.
 
 ## 3. Chunk files *(implemented, `crates/noglobe-chunk`)*
 
-Path: `chunks/{hex(id[0])}/{hex(id[1])}/{chunk_id}.vc` (two-level fan-out of
-256×256 directories, created lazily and fsynced on creation).
+Path: `chunks/{hex(id[0])}/{chunk_id}.vc` (256 directories, created when needed
+and fsynced on creation). Files written before ADR-017 lie one level deeper,
+`chunks/{hex(id[0])}/{hex(id[1])}/`; they are still found.
 
 ```
 Header (4096 bytes, fixed):
@@ -118,14 +119,14 @@ Properties:
   `chunk_size` (default 8 MiB) is the writer's `max_len`.
 
 ### Write protocol
-1. Refuse if `chunks/xx/yy/{id}.vc` exists; create
+1. Refuse if `chunks/xx/{id}.vc` exists; create
    `staging/{chunk_id}.vc.tmp` with `O_CREAT|O_EXCL`.
 2. Write header, stream records (one block buffered in memory), write footer.
 3. `fsync(file)`.
 4. Create fan-out directories if missing, fsyncing each parent that changed.
 5. `link(staging, final)`: a create-exclusive, atomic publication that
    **never replaces** an existing file (POSIX `rename` would).
-6. `fsync(chunks/xx/yy)`. **The chunk is now durable**; report it.
+6. `fsync(chunks/xx)`. **The chunk is now durable**; report it.
 7. `unlink(staging)` (best effort; a leftover is harmless).
 
 Startup recovery (`ChunkStore::recover_staging`, run by `noglobed` before it

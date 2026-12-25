@@ -94,6 +94,7 @@ fn is_browser_visit(method: &Method, uri: &Uri, headers: &HeaderMap) -> bool {
 }
 
 async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    let begun = std::time::Instant::now();
     let (method, uri) = (req.method().clone(), req.uri().clone());
     if is_browser_visit(&method, &uri, req.headers()) {
         // Temporary: a cached permanent redirect would outlive this server on
@@ -101,7 +102,7 @@ async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
         return axum::response::Redirect::temporary(noglobe_console::BASE_PATH).into_response();
     }
     let request_id = Uuid::now_v7().simple().to_string();
-    let mut resp = match dispatch(&state, req).await {
+    let mut resp = match noglobe_meta::one_request(dispatch(&state, req)).await {
         Ok(r) => r,
         Err(e) => {
             tracing::debug!(%method, path = uri.path(), %request_id, code = e.code.as_str(), "S3 request failed");
@@ -125,6 +126,16 @@ async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
         .s3_requests
         .get_or_create(&vec![("status".into(), resp.status().as_u16().to_string())])
         .inc();
+    // Only methods S3 uses: a label must not take arbitrary client input.
+    let verb = ["GET", "HEAD", "PUT", "POST", "DELETE"]
+        .into_iter()
+        .find(|m| *m == method.as_str())
+        .unwrap_or("other");
+    state
+        .metrics
+        .s3_duration
+        .get_or_create(&vec![("method".into(), verb.into())])
+        .observe(begun.elapsed().as_secs_f64());
     resp
 }
 
@@ -730,7 +741,7 @@ pub(crate) async fn new_bucket(state: &AppState, user: &str, name: BucketName) -
     let cmd = Command::CreateBucket {
         name: name.clone(),
         created_at: state.clock.now(),
-        default_policy: objects::default_policy(state.stores.len()),
+        default_policy: objects::default_policy(state),
     };
     commit(state, cmd).await?;
     tracing::info!(target: "audit", event = "s3.bucket.create", user, bucket = %name);

@@ -4,6 +4,7 @@
 //! configured disk under `meta/groups/0`.
 
 use std::path::PathBuf;
+use std::sync::Arc;
 
 use anyhow::{Context, bail};
 use noglobe_core::time::Timestamp;
@@ -15,13 +16,14 @@ use noglobe_iam::{password, token};
 use noglobe_meta::group::GroupConfig;
 use noglobe_meta::iam::IamCommand;
 use noglobe_meta::network::{LocalNetwork, LocalRouter};
-use noglobe_meta::{Command, MetaGroup};
+use noglobe_meta::{Command, MetaGroup, MetaNode, RaftNodeId};
 
+use crate::cluster::{self, Cluster};
 use crate::config::Config;
 use crate::{keyfile, startup};
 
 pub const GROUP_DIR: &str = "groups/0";
-const STANDALONE_NODE: u64 = 1;
+const STANDALONE_NODE: RaftNodeId = 1;
 const KEY_CHECK_PURPOSE: &str = "master-key-check";
 const KEY_CHECK_PLAINTEXT: &[u8] = b"noglobe";
 
@@ -32,21 +34,47 @@ pub fn group_dir(first_disk: &Disk) -> PathBuf {
 
 /// Open (and on first start, initialize) the standalone metadata group.
 pub async fn open_group(first_disk: &Disk) -> anyhow::Result<MetaGroup> {
-    let dir = group_dir(first_disk);
+    open_alone(first_disk, STANDALONE_NODE, "").await
+}
+
+/// Open the group without any peers. Fails to elect a leader (and so to
+/// serve anything) if the group already has other members.
+async fn open_alone(disk: &Disk, id: RaftNodeId, addr: &str) -> anyhow::Result<MetaGroup> {
+    let dir = group_dir(disk);
     let router = LocalRouter::new();
     let net = LocalNetwork {
         router: router.clone(),
-        from: STANDALONE_NODE,
+        from: id,
     };
-    let group = MetaGroup::open(&dir, STANDALONE_NODE, &GroupConfig::default(), net)
+    let group = MetaGroup::open(&dir, id, &GroupConfig::default(), net)
         .await
         .with_context(|| format!("opening metadata group in {}", dir.display()))?;
-    router.register(STANDALONE_NODE, group.raft().clone());
+    router.register(id, group.raft().clone());
+    let me = MetaNode {
+        addr: addr.to_string(),
+    };
     group
-        .initialize_single()
+        .initialize([(id, me)].into())
         .await
         .context("initializing metadata group")?;
     Ok(group)
+}
+
+/// Open the group as a member of a cluster. A node without group state is
+/// *not* initialized here: it waits until the leader adds it. Otherwise a
+/// node that lost its disk would start an empty cluster of its own.
+pub async fn open_member(first_disk: &Disk, cluster: Arc<Cluster>) -> anyhow::Result<MetaGroup> {
+    let dir = group_dir(first_disk);
+    let net = cluster::Network(cluster.clone());
+    MetaGroup::open_with(
+        &dir,
+        cluster.id,
+        &cluster::group_config(),
+        net,
+        Some(cluster),
+    )
+    .await
+    .with_context(|| format!("opening metadata group in {}", dir.display()))
 }
 
 /// IAM state the server needs at startup.
@@ -133,7 +161,14 @@ pub async fn bootstrap(
         tokio::task::spawn_blocking(move || startup::open_disks(&config)).await??
     };
     let first = disks.first().context("no disks configured")?;
-    let group = open_group(first).await?;
+    let (id, addr) = match &config.cluster {
+        None => (STANDALONE_NODE, ""),
+        Some(c) => {
+            let me = c.peers.iter().find(|p| p.id == c.node);
+            (c.node, me.map_or("", |p| p.address.as_str()))
+        }
+    };
+    let group = open_alone(first, id, addr).await?;
     let result = async {
         if group.read(|v| v.is_bootstrapped()).await? {
             bail!("IAM is already bootstrapped");

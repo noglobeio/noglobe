@@ -9,6 +9,8 @@
 pub mod admin;
 pub mod auth;
 pub mod buckets_api;
+pub mod cluster;
+mod cluster_api;
 pub mod config;
 pub mod console;
 pub mod iam_api;
@@ -16,6 +18,7 @@ pub mod identity;
 pub mod keyfile;
 pub mod maintenance;
 pub mod metrics;
+pub mod net;
 pub mod objects;
 pub mod oidc;
 mod preview;
@@ -42,6 +45,59 @@ pub struct Server {
     state: Arc<AppState>,
     s3: TcpListener,
     admin: TcpListener,
+    tls: Option<Arc<rustls::ServerConfig>>,
+    /// Cluster tasks; they end with the server.
+    links: Vec<tokio::task::JoinHandle<()>>,
+}
+
+/// Start the cluster listener and wait until this node is a member that can
+/// serve metadata.
+async fn join_cluster(
+    c: &config::ClusterConfig,
+    stores: &Arc<Vec<noglobe_chunk::ChunkStore>>,
+) -> anyhow::Result<(
+    noglobe_meta::MetaGroup,
+    Arc<cluster::Cluster>,
+    Vec<tokio::task::JoinHandle<()>>,
+)> {
+    let disk = stores.first().context("no disks")?.disk();
+    let cluster_id = disk.superblock().cluster_id;
+    let tls = net::cluster_tls(&c.ca_file, &c.cert_file, &c.key_file)?;
+    let view = Arc::new(cluster::Cluster::new(c, cluster_id)?);
+    let listener = TcpListener::bind(c.listen)
+        .await
+        .with_context(|| format!("binding cluster listener {}", c.listen))?;
+    let meta = identity::open_member(disk, view.clone()).await?;
+    let local = cluster::Local {
+        id: c.node,
+        cluster_id,
+        stores: stores.clone(),
+        meta: meta.clone(),
+        incoming: identity::group_dir(disk).join("incoming-snapshot"),
+    };
+    // Never stopped through the channel: peers must reach this node until
+    // its last request is done.
+    let (keep, stop) = tokio::sync::watch::channel(false);
+    let links = vec![
+        tokio::spawn(async move {
+            let _keep = keep;
+            if let Err(e) = net::serve(listener, cluster::router(local), Some(tls), stop).await {
+                tracing::error!(error = %e, "cluster listener failed");
+            }
+        }),
+        tokio::spawn(view.clone().watch()),
+        tokio::spawn(view.clone().admit(meta.clone())),
+    ];
+    let mut told = false;
+    while let Err(e) = meta.read(|_| Ok(())).await {
+        if !told {
+            tracing::info!(node = c.node, reason = %e, "waiting for the cluster (a new node must be reachable by the leader, a restarted one needs a majority)");
+            told = true;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+    }
+    tracing::info!(node = c.node, leader = ?meta.leader(), "joined the cluster");
+    Ok((meta, view, links))
 }
 
 impl Server {
@@ -61,8 +117,19 @@ impl Server {
         let admin = TcpListener::bind(config.admin.listen)
             .await
             .with_context(|| format!("binding admin listener {}", config.admin.listen))?;
+        let tls = match (&config.s3.tls_cert_file, &config.s3.tls_key_file) {
+            (Some(c), Some(k)) => Some(net::public_tls(c, k).context("S3 listener TLS")?),
+            _ => None,
+        };
+        let stores = Arc::new(stores);
         let first = stores.first().context("no disks")?.disk();
-        let meta = identity::open_group(first).await?;
+        let (meta, cluster, links) = match &config.cluster {
+            None => (identity::open_group(first).await?, None, Vec::new()),
+            Some(c) => {
+                let (m, c, links) = join_cluster(c, &stores).await?;
+                (m, Some(c), links)
+            }
+        };
         let ident = match identity::load(&config, &meta).await {
             Ok(i) => i,
             Err(e) => {
@@ -70,14 +137,29 @@ impl Server {
                 return Err(e);
             }
         };
-        let state = Arc::new(AppState::new(config, stores, meta, ident));
-        if !state.config.s3.listen.ip().is_loopback() {
+        let state = Arc::new(AppState::with_cluster(config, stores, meta, ident, cluster));
+        if tls.is_none() && !state.config.s3.listen.ip().is_loopback() {
             tracing::warn!(
                 "the S3 API is served without TLS on a network address; object data is not encrypted in transit"
             );
         }
-        maintenance::recover(&state).await?;
-        Ok(Self { state, s3, admin })
+        // In a cluster, open intents may belong to uploads on other nodes;
+        // those of a crashed node expire instead.
+        if state.cluster.is_none() {
+            maintenance::recover(&state).await?;
+        }
+        Ok(Self {
+            state,
+            s3,
+            admin,
+            tls,
+            links,
+        })
+    }
+
+    #[must_use]
+    pub fn state(&self) -> &Arc<AppState> {
+        &self.state
     }
 
     pub fn s3_addr(&self) -> std::io::Result<SocketAddr> {
@@ -95,16 +177,19 @@ impl Server {
     ) -> anyhow::Result<()> {
         let (s3_addr, admin_addr) = (self.s3_addr()?, self.admin_addr()?);
         let (tx, rx) = tokio::sync::watch::channel(false);
-        let wait = |mut rx: tokio::sync::watch::Receiver<bool>| async move {
-            let _ = rx.wait_for(|stop| *stop).await;
-        };
-        let s3 = axum::serve(
+        let scheme = if self.tls.is_some() { "https" } else { "http" };
+        let s3 = net::serve(
             self.s3,
-            s3::router(self.state.clone()).into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(wait(rx.clone()));
-        let admin = axum::serve(self.admin, admin::router(self.state.clone()))
-            .with_graceful_shutdown(wait(rx.clone()));
+            s3::router(self.state.clone()),
+            self.tls,
+            rx.clone(),
+        );
+        let admin = net::serve(
+            self.admin,
+            admin::router(self.state.clone()),
+            None,
+            rx.clone(),
+        );
         let upkeep = tokio::spawn(maintenance::run(self.state.clone(), rx));
 
         let state = self.state.clone();
@@ -116,10 +201,13 @@ impl Server {
         });
 
         self.state.ready.store(true, Ordering::SeqCst);
-        tracing::info!(%s3_addr, %admin_addr, "noglobed ready");
-        let (a, b) = tokio::join!(s3.into_future(), admin.into_future());
+        tracing::info!(%s3_addr, scheme, %admin_addr, "noglobed ready");
+        let (a, b) = tokio::join!(s3, admin);
         let _ = upkeep.await;
         let closed = self.state.meta.shutdown().await;
+        for l in self.links {
+            l.abort();
+        }
         a.context("S3 listener")?;
         b.context("admin listener")?;
         closed.context("closing metadata group")?;

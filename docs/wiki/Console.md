@@ -1,0 +1,24 @@
+# Console
+
+Open the server's address in a browser. The console is part of the server;
+there is nothing else to install.
+
+| Page | What it is for |
+|---|---|
+| **Overview** | Version, disks and health of this node |
+| **Cluster** | Nodes, leader, disks, copies waiting for repair; remove a node, declare a disk lost |
+| **Buckets** | Create buckets, browse folders, upload, preview, download, delete, bucket policy, unfinished uploads |
+| **My access keys** | Credentials for your S3 tools |
+| **Users, Groups, Policies** | Who may do what; JSON editor that checks as you type |
+| **Policy simulator** | Why something is allowed or refused |
+| **Security center** | What needs attention: users without two-factor, root keys, old keys, missing TLS |
+| **Single sign-on (OIDC)** | Identity providers |
+| **All access keys, Sessions** | Everything that is valid at the moment, with one click to end it |
+| **My account** | Password, two-factor, own sessions |
+
+Menu entries are visible to everybody; the server decides about each request.
+Somebody without the right permission sees an explanation instead of data.
+
+Uploads run directly to the server and are limited to 5 GiB per file; use an S3
+tool for more. Uploading a file with an existing name asks before it replaces
+anything. Deleting a folder or a bucket asks you to type its name.

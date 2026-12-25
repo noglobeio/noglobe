@@ -6,209 +6,21 @@ mod common;
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::http::{HeaderMap, Method, Request, StatusCode};
+use axum::http::StatusCode;
+use common::client::*;
 use common::*;
-use hmac::{Hmac, KeyInit, Mac};
-use http_body_util::BodyExt;
 use noglobe_core::id::ClusterId;
 use noglobe_core::manifest::VersionBody;
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_disk::FormatOptions;
-use noglobe_iam::model::{ACCESS_KEY_PURPOSE, AccessKeyRecord, KeyStatus};
+use noglobe_iam::model::KeyStatus;
 use noglobe_meta::iam::IamCommand;
-use noglobe_s3::uri::{Query, encode};
-use noglobe_server::{AppState, Config, identity, maintenance, s3, startup};
+use noglobe_s3::uri::encode;
+use noglobe_server::{AppState, Config, identity, maintenance, startup};
 use sha2::{Digest, Sha256};
-use tower::ServiceExt;
 
 const DAY: i64 = 24 * 3600;
 const UNSIGNED: &str = "UNSIGNED-PAYLOAD";
-
-fn hex(b: &[u8]) -> String {
-    data_encoding::HEXLOWER.encode(b)
-}
-
-fn mac(k: &[u8], d: &str) -> Vec<u8> {
-    let mut m = Hmac::<Sha256>::new_from_slice(k).unwrap();
-    m.update(d.as_bytes());
-    m.finalize().into_bytes().to_vec()
-}
-
-#[derive(Clone)]
-struct Client {
-    state: Arc<AppState>,
-    id: String,
-    secret: String,
-}
-
-#[derive(Debug)]
-struct R {
-    status: StatusCode,
-    headers: HeaderMap,
-    body: Vec<u8>,
-}
-
-impl R {
-    fn text(&self) -> String {
-        String::from_utf8(self.body.clone()).unwrap()
-    }
-    fn code(&self) -> String {
-        self.tag("Code")
-    }
-    fn tag(&self, name: &str) -> String {
-        let t = self.text();
-        t.split_once(&format!("<{name}>"))
-            .and_then(|(_, r)| r.split_once(&format!("</{name}>")))
-            .map(|(v, _)| v.replace("&quot;", "\""))
-            .unwrap_or_default()
-    }
-    fn h(&self, n: &str) -> &str {
-        self.headers.get(n).map_or("", |v| v.to_str().unwrap())
-    }
-}
-
-impl Client {
-    /// `target` is path and query, already encoded.
-    async fn send(&self, method: &str, target: &str, extra: &[(&str, &str)], body: &[u8]) -> R {
-        let hash = hex(&Sha256::digest(body));
-        self.send_as(method, target, extra, body.to_vec(), &hash)
-            .await
-    }
-
-    async fn send_as(
-        &self,
-        m: &str,
-        target: &str,
-        extra: &[(&str, &str)],
-        body: Vec<u8>,
-        hash: &str,
-    ) -> R {
-        let (path, query) = target.split_once('?').unwrap_or((target, ""));
-        let secs = self.state.clock.now().0 / 1_000_000_000;
-        let (y, mo, d, h, mi, s) = noglobe_s3::sigv4::civil(secs);
-        let day = format!("{y:04}{mo:02}{d:02}");
-        let date = format!("{day}T{h:02}{mi:02}{s:02}Z");
-        let mut headers: Vec<(String, String)> = vec![
-            ("host".into(), "127.0.0.1:9000".into()),
-            ("x-amz-content-sha256".into(), hash.into()),
-            ("x-amz-date".into(), date.clone()),
-        ];
-        headers.extend(extra.iter().map(|(k, v)| ((*k).into(), (*v).into())));
-        headers.sort();
-        let names: Vec<_> = headers.iter().map(|(k, _)| k.as_str()).collect();
-        let signed = names.join(";");
-        let mut q: Vec<_> = Query::parse(query)
-            .unwrap()
-            .0
-            .iter()
-            .map(|(k, v)| {
-                format!(
-                    "{}={}",
-                    encode(k.as_bytes(), false),
-                    encode(v.as_bytes(), false)
-                )
-            })
-            .collect();
-        q.sort();
-        let lines: String = headers.iter().map(|(k, v)| format!("{k}:{v}\n")).collect();
-        let canonical = format!("{m}\n{path}\n{}\n{lines}\n{signed}\n{hash}", q.join("&"));
-        let scope = format!("{day}/us-east-1/s3/aws4_request");
-        let to_sign = format!(
-            "AWS4-HMAC-SHA256\n{date}\n{scope}\n{}",
-            hex(&Sha256::digest(canonical.as_bytes()))
-        );
-        let mut k = mac(format!("AWS4{}", self.secret).as_bytes(), &day);
-        for part in ["us-east-1", "s3", "aws4_request"] {
-            k = mac(&k, part);
-        }
-        let sig = hex(&mac(&k, &to_sign));
-        headers.push((
-            "authorization".into(),
-            format!(
-                "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={sig}",
-                self.id
-            ),
-        ));
-        headers.push(("content-length".into(), body.len().to_string()));
-        raw(&self.state, m, target, &headers, Body::from(body)).await
-    }
-
-    async fn put(&self, path: &str, body: &[u8]) -> R {
-        let r = self.send("PUT", path, &[], body).await;
-        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
-        r
-    }
-    async fn get(&self, path: &str) -> R {
-        self.send("GET", path, &[], b"").await
-    }
-}
-
-async fn raw(
-    state: &Arc<AppState>,
-    m: &str,
-    target: &str,
-    headers: &[(String, String)],
-    body: Body,
-) -> R {
-    let mut b = Request::builder()
-        .method(Method::from_bytes(m.as_bytes()).unwrap())
-        .uri(target);
-    for (k, v) in headers {
-        b = b.header(k, v);
-    }
-    let r = s3::router(state.clone())
-        .oneshot(b.body(body).unwrap())
-        .await
-        .unwrap();
-    let (status, headers) = (r.status(), r.headers().clone());
-    let body = r
-        .into_body()
-        .collect()
-        .await
-        .map(|b| b.to_bytes().to_vec())
-        .unwrap_or_default();
-    R {
-        status,
-        headers,
-        body,
-    }
-}
-
-async fn key(state: &Arc<AppState>, owner: &str, session: Option<&str>) -> Client {
-    let (id, secret) = (
-        noglobe_iam::token::new_access_key_id(),
-        noglobe_iam::token::new_secret_key(),
-    );
-    let sealed = noglobe_iam::secret::seal(
-        &state.identity.master_keys[0],
-        ACCESS_KEY_PURPOSE,
-        id.as_bytes(),
-        secret.as_bytes(),
-    );
-    let cmd = IamCommand::CreateAccessKey {
-        key: Box::new(AccessKeyRecord {
-            access_key_id: id.clone(),
-            owner: owner.into(),
-            sealed_secret: sealed,
-            status: KeyStatus::Active,
-            created_at: state.clock.now(),
-            expires_at: None,
-            session_policy: session.map(str::to_string),
-            description: String::new(),
-        }),
-    };
-    state
-        .meta
-        .write(noglobe_meta::Command::Iam(cmd))
-        .await
-        .unwrap()
-        .unwrap();
-    Client {
-        state: state.clone(),
-        id,
-        secret,
-    }
-}
 
 async fn root(e: &Env) -> Client {
     let c = key(&e.state, "root", None).await;
@@ -813,15 +625,17 @@ async fn unimplemented_features_are_refused_not_ignored() {
 async fn deleted_data_is_reclaimed_after_the_recovery_window() {
     let e = env().await;
     let c = root(&e).await;
-    c.put("/bkt/k", b"one").await;
-    c.put("/bkt/k", b"two").await;
+    // Too large to be stored inside the metadata.
+    let (one, two) = (data(20_000), data(30_000));
+    c.put("/bkt/k", &one).await;
+    c.put("/bkt/k", &two).await;
     assert_eq!(files(&e), 2);
     maintenance::run_once(&e.state).await.unwrap();
     assert_eq!(files(&e), 2, "kept for the recovery window");
     e.state.clock.advance_secs(DAY + 1);
     let r = maintenance::run_once(&e.state).await.unwrap();
     assert_eq!((r.deleted_chunks, files(&e)), (1, 1));
-    assert_eq!(c.get("/bkt/k").await.body, b"two");
+    assert!(c.get("/bkt/k").await.body == two);
     assert_eq!(
         maintenance::run_once(&e.state).await.unwrap(),
         Default::default()
@@ -829,10 +643,50 @@ async fn deleted_data_is_reclaimed_after_the_recovery_window() {
 }
 
 #[tokio::test]
+async fn small_objects_live_in_the_metadata() {
+    let e = env().await;
+    let c = root(&e).await;
+    let limit = usize::try_from(noglobe_server::objects::INLINE_MAX).unwrap();
+    for (i, len) in [0, 1, 4096, limit].into_iter().enumerate() {
+        let body = data(len);
+        let path = format!("/bkt/small-{i}");
+        let put = c.put(&path, &body).await;
+        let got = c.get(&path).await;
+        assert!(got.body == body, "{len}");
+        assert_eq!(got.h("etag"), put.h("etag"));
+    }
+    assert_eq!(files(&e), 0, "no chunk files");
+    let r = c
+        .send("GET", "/bkt/small-2", &[("range", "bytes=100-199")], b"")
+        .await;
+    assert_eq!(r.status, StatusCode::PARTIAL_CONTENT);
+    assert!(r.body == data(4096)[100..200]);
+    // Crossing the limit in both directions replaces the payload cleanly.
+    let big = data(limit + 1);
+    c.put("/bkt/small-1", &big).await;
+    assert_eq!(files(&e), 1);
+    assert!(c.get("/bkt/small-1").await.body == big);
+    c.put("/bkt/small-1", b"tiny").await;
+    assert_eq!(c.get("/bkt/small-1").await.body, b"tiny");
+    let copy = [("x-amz-copy-source", "/bkt/small-3")];
+    let r = c.send("PUT", "/bkt/copy", &copy, b"").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert!(c.get("/bkt/copy").await.body == data(limit));
+    // A bucket is empty once its objects are gone: no payload stays behind.
+    for k in ["small-0", "small-1", "small-2", "small-3", "copy"] {
+        let r = c.send("DELETE", &format!("/bkt/{k}"), &[], b"").await;
+        assert_eq!(r.status, StatusCode::NO_CONTENT);
+    }
+    let r = c.send("DELETE", "/bkt", &[], b"").await;
+    assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
+}
+
+#[tokio::test]
 async fn abandoned_uploads_are_collected_after_a_crash() {
     let e = env().await;
     let c = root(&e).await;
-    c.put("/bkt/keep", b"keep").await;
+    let keep = data(20_000);
+    c.put("/bkt/keep", &keep).await;
     // What a crash between chunk and commit leaves behind.
     let intent_id = noglobe_core::id::IntentId::generate();
     let (b, k) = (
@@ -862,7 +716,7 @@ async fn abandoned_uploads_are_collected_after_a_crash() {
     maintenance::recover(&e.state).await.unwrap();
     let r = maintenance::run_once(&e.state).await.unwrap();
     assert_eq!((r.orphans_deleted, files(&e)), (1, 1));
-    assert_eq!(c.get("/bkt/keep").await.body, b"keep");
+    assert!(c.get("/bkt/keep").await.body == keep);
 }
 
 #[tokio::test]

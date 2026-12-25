@@ -14,7 +14,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Router;
 use axum::body::Bytes;
@@ -104,6 +104,9 @@ pub const PROTECTED_ROUTES: &[(&str, &str)] = &[
     ("POST", "/v1/buckets/data/delete"),
     ("GET", "/v1/buckets/data/uploads"),
     ("DELETE", "/v1/buckets/data/uploads?key=a&id=1"),
+    ("GET", "/v1/cluster"),
+    ("POST", "/v1/cluster/lost-disks"),
+    ("DELETE", "/v1/cluster/nodes/9"),
     ("GET", "/v1/security/overview"),
     ("GET", "/v1/security/keys"),
     ("GET", "/v1/security/sessions"),
@@ -115,6 +118,7 @@ pub struct AuthRuntime {
     hash_slots: Semaphore,
     dummy_hash: OnceCell<String>,
     ip_failures: Mutex<HashMap<IpAddr, IpFailures>>,
+    policies: Mutex<HashMap<(PolicyKind, String), Arc<Policy>>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -131,7 +135,30 @@ impl AuthRuntime {
             hash_slots: Semaphore::new(max_hashes),
             dummy_hash: OnceCell::new(),
             ip_failures: Mutex::default(),
+            policies: Mutex::default(),
         }
+    }
+
+    /// Parse a stored policy. Most requests need the same few documents, so
+    /// the results are kept, keyed by the document itself: a changed policy
+    /// is a different key and takes effect at once.
+    fn policy(
+        &self,
+        kind: PolicyKind,
+        document: String,
+    ) -> Result<Arc<Policy>, policy::PolicyError> {
+        const KEPT: usize = 512;
+        let key = (kind, document);
+        let mut kept = self.policies.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(p) = kept.get(&key) {
+            return Ok(p.clone());
+        }
+        let p = Arc::new(Policy::parse(&key.1, kind)?);
+        if kept.len() >= KEPT {
+            kept.clear();
+        }
+        kept.insert(key, p.clone());
+        Ok(p)
     }
 }
 
@@ -253,18 +280,19 @@ pub fn router() -> Router<Arc<AppState>> {
         .merge(crate::sso::routes())
         .merge(crate::buckets_api::routes())
         .merge(crate::security_api::routes())
+        .merge(crate::cluster_api::routes())
         .layer(middleware::from_fn(security_headers))
 }
 
-/// Gate for the whole `/v1` API: loopback-only until TLS, bootstrapped,
+/// Gate for the whole `/v1` API: protected transport, bootstrapped,
 /// same-origin POSTs. Applied with state in [`crate::s3::router`].
 pub async fn gate(State(state): State<Arc<AppState>>, req: Request, next: Next) -> Response {
-    if !state.config.s3.listen.ip().is_loopback() {
+    if !state.console_allowed() {
         return with_headers(
             ApiError::new(
                 StatusCode::FORBIDDEN,
                 "TlsRequired",
-                "the console API requires TLS unless bound to loopback",
+                "the console needs TLS on a network address: set tls_cert_file and tls_key_file in [s3]",
             )
             .into_response(),
         );
@@ -282,7 +310,7 @@ pub async fn gate(State(state): State<Arc<AppState>>, req: Request, next: Next) 
     if req.method() != Method::GET && req.method() != Method::HEAD && !same_origin(req.headers()) {
         return with_headers(ApiError::forbidden("cross-origin request refused").into_response());
     }
-    next.run(req).await
+    noglobe_meta::one_request(next.run(req)).await
 }
 
 /// `Origin` must be present and match `Host`; `Sec-Fetch-Site`, if sent,
@@ -631,7 +659,7 @@ async fn issue_session(
 async fn identity_policies(
     state: &AppState,
     user: &UserRecord,
-) -> ApiResult<Vec<(String, Policy)>> {
+) -> ApiResult<Vec<(String, Arc<Policy>)>> {
     let user = user.clone();
     let docs = state
         .meta
@@ -669,7 +697,7 @@ async fn identity_policies(
     // longer parse instead of granting anything.
     Ok(docs
         .into_iter()
-        .filter_map(|(n, d)| match Policy::parse(&d, PolicyKind::Identity) {
+        .filter_map(|(n, d)| match state.auth.policy(PolicyKind::Identity, d) {
             Ok(p) => Some((n, p)),
             Err(e) => {
                 tracing::error!(policy = %n, error = %e, "stored policy no longer parses; ignored");
@@ -687,7 +715,10 @@ pub(crate) fn request_context(
 ) -> Context {
     let now = state.clock.now();
     let mut c = Context::new()
-        .with("aws:SecureTransport", "false")
+        .with(
+            "aws:SecureTransport",
+            state.config.s3.tls_cert_file.is_some().to_string(),
+        )
         .with("aws:username", user)
         .with("aws:EpochTime", (now.0 / NANOS).to_string())
         .with("aws:CurrentTime", rfc3339(now.0 / NANOS))
@@ -740,12 +771,13 @@ pub(crate) async fn allowed_s3(
     let mut pols = identity_policies(state, user).await?;
     if user.is_root {
         let all = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}"#;
-        let p = Policy::parse(all, PolicyKind::Identity).map_err(ApiError::internal)?;
+        let p = state.auth.policy(PolicyKind::Identity, all.into());
+        let p = p.map_err(ApiError::internal)?;
         pols.push(("root".into(), p));
     }
     // A stored policy that no longer parses must not grant anything.
     let session = session_policy
-        .map(|d| Policy::parse(d, PolicyKind::Identity))
+        .map(|d| state.auth.policy(PolicyKind::Identity, d.into()))
         .transpose()
         .map_err(ApiError::internal)?;
     let bucket_policy = match bucket.filter(|_| !user.is_root) {
@@ -755,7 +787,7 @@ pub(crate) async fn allowed_s3(
         }
         None => None,
     }
-    .map(|d| Policy::parse(&d, PolicyKind::Bucket))
+    .map(|d| state.auth.policy(PolicyKind::Bucket, d))
     .transpose()
     .map_err(ApiError::internal)?;
     let named = |name, policy| Named { name, policy };

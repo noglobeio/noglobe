@@ -72,6 +72,19 @@ struct Shared {
     durable: Arc<Mutex<DurableMark>>,
 }
 
+/// Tells how large the selected snapshot is (0 without one).
+#[derive(Debug, Clone)]
+pub struct SnapshotSize(Shared);
+
+impl SnapshotSize {
+    #[must_use]
+    pub fn get(&self) -> u64 {
+        let name = self.0.current_name().ok().flatten();
+        name.and_then(|n| fs::metadata(self.0.snap_dir.join(format!("{n}.snap"))).ok())
+            .map_or(0, |m| m.len())
+    }
+}
+
 #[derive(Debug)]
 pub struct StateMachine {
     shared: Shared,
@@ -105,6 +118,12 @@ impl StateMachine {
     #[must_use]
     pub fn db(&self) -> Arc<Database> {
         self.shared.db.clone()
+    }
+
+    /// Handle that reports the size of the selected snapshot.
+    #[must_use]
+    pub fn snapshot_size(&self) -> SnapshotSize {
+        SnapshotSize(self.shared.clone())
     }
 }
 

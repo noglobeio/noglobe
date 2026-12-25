@@ -3,12 +3,13 @@
 use std::io;
 
 use noglobe_core::checksum::Checksum;
-use noglobe_core::id::{ChunkId, IntentId, UploadId};
+use noglobe_core::id::{ChunkId, DiskId, IntentId, UploadId};
 use noglobe_core::manifest::{
     BucketRecord, ChunkLayout, ChunkRef, MANIFEST_FORMAT_VERSION, MultipartUpload, ObjectData,
     ObjectManifest, ObjectVersion, UploadedPart, VersionBody, VersioningState,
 };
 use noglobe_core::name::{BucketName, ObjectKey};
+use noglobe_core::policy::{DurabilityPolicy, Redundancy};
 use noglobe_core::time::Timestamp;
 use noglobe_core::topology::PlacementTarget;
 use noglobe_iam::policy::{Policy, PolicyKind};
@@ -104,17 +105,30 @@ fn targets(c: &ChunkRef) -> Vec<PlacementTarget> {
     match &c.layout {
         ChunkLayout::Replicated { replicas } => replicas.clone(),
         ChunkLayout::ErasureCoded { shards, .. } => shards.iter().flatten().copied().collect(),
+        ChunkLayout::Inline { .. } => Vec::new(),
     }
 }
 
-/// Record that `chunks` belong to `key` (reverse index per disk).
+/// Record that `chunks` belong to `key` (reverse index per disk), and queue
+/// those with fewer than `copies` replicas for repair.
 fn index_chunks(
     kv: &mut Kv<'_>,
     bucket: &BucketName,
     key: &ObjectKey,
     chunks: &[ChunkRef],
+    policy: DurabilityPolicy,
 ) -> io::Result<()> {
     for c in chunks {
+        if missing_replicas(c, policy) > 0 {
+            put(
+                kv,
+                &keys::repair(c.chunk_id),
+                &DiskRef {
+                    bucket: bucket.clone(),
+                    key: key.clone(),
+                },
+            )?;
+        }
         for t in targets(c) {
             put(
                 kv,
@@ -129,6 +143,17 @@ fn index_chunks(
     Ok(())
 }
 
+/// Replicas a chunk lacks compared with its policy.
+#[must_use]
+pub fn missing_replicas(c: &ChunkRef, policy: DurabilityPolicy) -> usize {
+    match (&c.layout, policy.redundancy) {
+        (ChunkLayout::Replicated { replicas }, Redundancy::Replicated { copies, .. }) => {
+            usize::from(copies).saturating_sub(replicas.len())
+        }
+        _ => 0,
+    }
+}
+
 /// Unreference `chunks` and queue them for deletion at `due`.
 fn queue_chunks(
     kv: &mut Kv<'_>,
@@ -138,6 +163,11 @@ fn queue_chunks(
     due: Timestamp,
 ) -> io::Result<()> {
     for c in chunks {
+        if matches!(c.layout, ChunkLayout::Inline { .. }) {
+            del(kv, &keys::inline_data(bucket, key, c.chunk_id))?;
+            continue;
+        }
+        del(kv, &keys::repair(c.chunk_id))?;
         let targets = targets(c);
         for t in &targets {
             del(kv, &keys::disk_index(t.disk_id, c.chunk_id))?;
@@ -295,6 +325,32 @@ pub fn apply_command(
             condition.as_ref(),
             log_index,
         ),
+        Command::PutInline {
+            bucket,
+            key,
+            created_at,
+            data,
+            condition,
+        } => put_inline(
+            &mut kv,
+            bucket,
+            key,
+            *created_at,
+            data,
+            condition.as_ref(),
+            log_index,
+        ),
+        Command::MoveReplicas {
+            bucket,
+            key,
+            chunk_id,
+            add,
+            drop,
+        } => move_replicas(&mut kv, bucket, key, *chunk_id, add, drop),
+        Command::MarkDiskLost { disk_id, at } => {
+            put(&mut kv, &keys::lost_disk(*disk_id), at)?;
+            Ok(Ok(Outcome::Done))
+        }
         Command::DeleteObject { bucket, key, at } => {
             if kv
                 .get(keys::bucket(bucket).as_slice())
@@ -520,7 +576,7 @@ fn publish(
     debug_assert_eq!(brec.versioning, VersioningState::Unversioned);
     let replaced = set_current(kv, bucket, key, created_at, data.clone(), log_index)?;
     for p in &data.manifest.parts {
-        index_chunks(kv, bucket, key, &p.chunks)?;
+        index_chunks(kv, bucket, key, &p.chunks, data.manifest.policy)?;
     }
     del(kv, &ikey)?;
     del(kv, &keys::intent_expiry(intent.expires_at, intent_id))?;
@@ -528,6 +584,120 @@ fn publish(
         replaced,
         idempotent_replay: false,
     }))
+}
+
+/// Publish an object whose payload is in the command (no intent, no chunks).
+#[allow(clippy::too_many_arguments)]
+fn put_inline(
+    kv: &mut Kv<'_>,
+    bucket: &BucketName,
+    key: &ObjectKey,
+    created_at: Timestamp,
+    data: &ObjectData,
+    condition: Option<&WriteCondition>,
+    log_index: u64,
+) -> io::Result<CommandResult> {
+    if kv
+        .get(keys::bucket(bucket).as_slice())
+        .map_err(store_err)?
+        .is_none()
+    {
+        return Ok(Err(CommandError::NoSuchBucket));
+    }
+    if let Err(e) = data.manifest.validate() {
+        return Ok(Err(CommandError::InvalidManifest(e.to_string())));
+    }
+    let cur = current(kv, bucket, key)?;
+    if !condition_holds(cur.as_ref().map(|(_, v)| v), condition) {
+        return Ok(Err(CommandError::PreconditionFailed));
+    }
+    let mut data = data.clone();
+    let mut payloads = Vec::new();
+    for c in data.manifest.parts.iter_mut().flat_map(|p| &mut p.chunks) {
+        match &mut c.layout {
+            ChunkLayout::Inline { payload } if payload.len() as u64 == c.len => {
+                payloads.push((c.chunk_id, std::mem::take(payload)));
+            }
+            _ => {
+                return Ok(Err(CommandError::InvalidManifest(
+                    "chunk without its payload".into(),
+                )));
+            }
+        }
+    }
+    // Retire the old version first: it may own a payload record as well.
+    let replaced = set_current(kv, bucket, key, created_at, data, log_index)?;
+    for (id, payload) in payloads {
+        put(kv, &keys::inline_data(bucket, key, id), &payload)?;
+    }
+    Ok(Ok(Outcome::Published {
+        replaced,
+        idempotent_replay: false,
+    }))
+}
+
+fn move_replicas(
+    kv: &mut Kv<'_>,
+    bucket: &BucketName,
+    key: &ObjectKey,
+    chunk_id: ChunkId,
+    add: &[PlacementTarget],
+    drop: &[DiskId],
+) -> io::Result<CommandResult> {
+    let Some((inv, mut version)) = current(kv, bucket, key)? else {
+        return Ok(Err(CommandError::ChunkNotCurrent));
+    };
+    let VersionBody::Data(d) = &mut version.body else {
+        return Ok(Err(CommandError::ChunkNotCurrent));
+    };
+    let policy = d.manifest.policy;
+    let chunk = d
+        .manifest
+        .parts
+        .iter_mut()
+        .flat_map(|p| &mut p.chunks)
+        .find(|c| c.chunk_id == chunk_id);
+    let Some(chunk) = chunk else {
+        return Ok(Err(CommandError::ChunkNotCurrent));
+    };
+    let ChunkLayout::Replicated { replicas } = &mut chunk.layout else {
+        return Ok(Err(CommandError::ChunkNotCurrent));
+    };
+    let mut next: Vec<_> = replicas
+        .iter()
+        .filter(|r| !drop.contains(&r.disk_id))
+        .copied()
+        .collect();
+    for t in add {
+        if !next.iter().any(|r| r.disk_id == t.disk_id) {
+            next.push(*t);
+        }
+    }
+    // Forgetting the last replica would turn damage into certain loss.
+    if next.is_empty() {
+        return Ok(Err(CommandError::InvalidManifest(
+            "a chunk needs at least one replica".into(),
+        )));
+    }
+    let old = std::mem::replace(replicas, next.clone());
+    let missing = missing_replicas(chunk, policy);
+    let owner = DiskRef {
+        bucket: bucket.clone(),
+        key: key.clone(),
+    };
+    for r in old {
+        del(kv, &keys::disk_index(r.disk_id, chunk_id))?;
+    }
+    for r in &next {
+        put(kv, &keys::disk_index(r.disk_id, chunk_id), &owner)?;
+    }
+    if missing == 0 {
+        del(kv, &keys::repair(chunk_id))?;
+    } else {
+        put(kv, &keys::repair(chunk_id), &owner)?;
+    }
+    put(kv, &keys::version(bucket, key, inv), &version)?;
+    Ok(Ok(Outcome::Done))
 }
 
 fn condition_holds(cur: Option<&ObjectVersion>, condition: Option<&WriteCondition>) -> bool {
@@ -604,7 +774,7 @@ fn put_part(
     if let Some(old) = get::<UploadedPart>(kv, &pkey)? {
         queue_chunks(kv, bucket, key, &old.manifest.chunks, part.uploaded_at)?;
     }
-    index_chunks(kv, bucket, key, &part.manifest.chunks)?;
+    index_chunks(kv, bucket, key, &part.manifest.chunks, up.policy)?;
     put(kv, &pkey, part)?;
     del(kv, &ikey)?;
     del(kv, &keys::intent_expiry(intent.expires_at, intent_id))?;

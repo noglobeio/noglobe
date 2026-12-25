@@ -117,3 +117,5 @@
 @media (max-width: 820px) { .mapping { grid-template-columns: minmax(0, 1fr); gap: var(--space-3); } }
 .subhead { font-size: var(--text-md); }
 .wrap { overflow-wrap: anywhere; min-width: 0; flex: 1; }
+
+.capitalize { text-transform: capitalize; }

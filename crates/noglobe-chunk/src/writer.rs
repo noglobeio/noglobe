@@ -53,10 +53,9 @@ pub struct ChunkInfo {
 pub struct ChunkWriter {
     header: Header,
     staging_path: PathBuf,
-    final_dir: PathBuf,
     final_path: PathBuf,
     /// Directories that may need creating (and fsyncing their parent) on commit.
-    fanout: [PathBuf; 3],
+    dirs: [PathBuf; 2],
     file: File,
     buf: Vec<u8>,
     max_len: u64,
@@ -73,7 +72,7 @@ impl ChunkWriter {
     pub(crate) fn create(
         header: Header,
         staging_path: PathBuf,
-        fanout: [PathBuf; 3],
+        dirs: [PathBuf; 2],
         final_path: PathBuf,
         max_len: u64,
     ) -> Result<Self, ChunkError> {
@@ -90,14 +89,12 @@ impl ChunkWriter {
         };
         file.write_all(&header.encode())
             .map_err(|e| ChunkError::io(&staging_path, e))?;
-        let final_dir = fanout[2].clone();
         Ok(Self {
-            buf: Vec::with_capacity(header.block_size as usize),
+            buf: Vec::with_capacity(header.block_size as usize + 4),
             header,
             staging_path,
-            final_dir,
             final_path,
-            fanout,
+            dirs,
             file,
             max_len,
             len: 0,
@@ -182,13 +179,10 @@ impl ChunkWriter {
 
     fn flush_block(&mut self) -> Result<(), ChunkError> {
         let crc = crc32c::crc32c(&self.buf);
-        let p = &self.staging_path;
+        self.buf.extend_from_slice(&crc.to_le_bytes());
         self.file
             .write_all(&self.buf)
-            .map_err(|e| ChunkError::io(p, e))?;
-        self.file
-            .write_all(&crc.to_le_bytes())
-            .map_err(|e| ChunkError::io(p, e))?;
+            .map_err(|e| ChunkError::io(&self.staging_path, e))?;
         self.buf.clear();
         self.blocks += 1;
         if self.blocks == 1 {
@@ -223,7 +217,7 @@ impl ChunkWriter {
             .map_err(|e| ChunkError::io(&self.staging_path, e))?;
         self.failpoint(CrashPoint::BeforeLink)?;
 
-        ensure_fanout(&self.fanout)?;
+        ensure_dir(&self.dirs)?;
         // hard_link fails if the target exists: publication never replaces.
         match fs::hard_link(&self.staging_path, &self.final_path) {
             Ok(()) => {}
@@ -233,7 +227,7 @@ impl ChunkWriter {
             Err(e) => return Err(ChunkError::io(&self.final_path, e)),
         }
         self.failpoint(CrashPoint::AfterLinkBeforeDirSync)?;
-        noglobe_disk::fsutil::sync_dir(&self.final_dir)?;
+        noglobe_disk::fsutil::sync_dir(&self.dirs[1])?;
         self.failpoint(CrashPoint::BeforeStagingUnlink)?;
         // The staging name is redundant now; a leftover after a crash is
         // removed by `ChunkStore::recover_staging`.
@@ -250,16 +244,13 @@ impl ChunkWriter {
     }
 }
 
-/// Create `chunks/xx` and `chunks/xx/yy` if missing, fsyncing each parent
-/// whose entries changed.
-fn ensure_fanout(dirs: &[PathBuf; 3]) -> Result<(), ChunkError> {
-    for pair in dirs.windows(2) {
-        let (parent, child) = (&pair[0], &pair[1]);
-        match fs::create_dir(child) {
-            Ok(()) => noglobe_disk::fsutil::sync_dir(parent)?,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(ChunkError::io(child, e)),
-        }
+/// Create `chunks/xx` if missing and make its name durable. The common case
+/// (it exists) costs one failed system call.
+fn ensure_dir([parent, child]: &[PathBuf; 2]) -> Result<(), ChunkError> {
+    match fs::create_dir(child) {
+        Ok(()) => noglobe_disk::fsutil::sync_dir(parent)?,
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => return Err(ChunkError::io(child, e)),
     }
     Ok(())
 }

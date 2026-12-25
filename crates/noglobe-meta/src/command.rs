@@ -5,11 +5,12 @@
 //! the command, so every replica applies identical effects.
 
 use noglobe_core::checksum::Checksum;
-use noglobe_core::id::{ChunkId, IntentId, UploadId};
+use noglobe_core::id::{ChunkId, DiskId, IntentId, UploadId};
 use noglobe_core::manifest::{MultipartUpload, ObjectData, UploadedPart};
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::policy::DurabilityPolicy;
 use noglobe_core::time::Timestamp;
+use noglobe_core::topology::PlacementTarget;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -90,6 +91,48 @@ pub enum Command {
     FinishGc { entries: Vec<(Timestamp, ChunkId)> },
     /// Forget aborted intents whose chunk files were deleted.
     FinishAborted { intents: Vec<IntentId> },
+    /// Publish a small object whose payload travels in the command itself
+    /// ([`ChunkLayout::Inline`](noglobe_core::manifest::ChunkLayout)). There
+    /// is no chunk file, hence nothing to clean up and no write intent.
+    PutInline {
+        bucket: BucketName,
+        key: ObjectKey,
+        created_at: Timestamp,
+        data: Box<ObjectData>,
+        condition: Option<WriteCondition>,
+    },
+    /// Change where one chunk of a current object is stored. `add` replicas
+    /// are durable already; `drop` replicas are forgotten.
+    MoveReplicas {
+        bucket: BucketName,
+        key: ObjectKey,
+        chunk_id: ChunkId,
+        add: Vec<PlacementTarget>,
+        drop: Vec<DiskId>,
+    },
+    /// An operator declares that a disk will never come back.
+    MarkDiskLost { disk_id: DiskId, at: Timestamp },
+}
+
+impl Command {
+    /// May the command be proposed again when it is unknown whether the
+    /// first proposal was applied? True only if a second application can
+    /// neither change the result nor undo a later write.
+    #[must_use]
+    pub fn is_replayable(&self) -> bool {
+        matches!(
+            self,
+            Self::BeginIntent { .. }
+                | Self::PublishVersion { .. }
+                | Self::PutPart { .. }
+                | Self::CompleteUpload { .. }
+                | Self::ExpireIntents { .. }
+                | Self::FinishGc { .. }
+                | Self::FinishAborted { .. }
+                | Self::MoveReplicas { .. }
+                | Self::MarkDiskLost { .. }
+        )
+    }
 }
 
 /// Conditional-write preconditions, evaluated inside the commit (race-free).
@@ -162,6 +205,8 @@ pub enum CommandError {
     ObjectTooLarge,
     #[error("invalid bucket policy: {0}")]
     InvalidBucketPolicy(String),
+    #[error("the chunk is not part of a current object")]
+    ChunkNotCurrent,
 }
 
 pub type CommandResult = Result<Outcome, CommandError>;
@@ -196,6 +241,9 @@ impl std::fmt::Display for Command {
             Self::AbortUpload { upload_id, .. } => write!(f, "AbortUpload({upload_id:?})"),
             Self::SetBucketPolicy { bucket, .. } => write!(f, "SetBucketPolicy({bucket})"),
             Self::FinishGc { entries } => write!(f, "FinishGc({} chunks)", entries.len()),
+            Self::PutInline { bucket, .. } => write!(f, "PutInline(in {bucket})"),
+            Self::MoveReplicas { chunk_id, .. } => write!(f, "MoveReplicas({chunk_id})"),
+            Self::MarkDiskLost { disk_id, .. } => write!(f, "MarkDiskLost({disk_id})"),
             Self::FinishAborted { intents } => write!(f, "FinishAborted({})", intents.len()),
         }
     }

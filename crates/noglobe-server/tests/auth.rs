@@ -541,6 +541,11 @@ async fn refuses_before_bootstrap_and_without_tls_off_loopback() {
     let r = login(&e, "root", ROOT_PW).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
     assert_eq!(r.json["error"], "TlsRequired");
+
+    // Allowed once something protects the connection.
+    let e = env_listen("0.0.0.0:0", "[auth]\nconsole_without_tls = true\n", true).await;
+    let r = login(&e, "root", ROOT_PW).await;
+    assert_eq!(r.status, StatusCode::OK);
 }
 
 async fn get_raw(e: &Env, path: &str) -> (StatusCode, axum::http::HeaderMap, Vec<u8>) {
@@ -615,4 +620,27 @@ async fn console_is_served_with_security_headers() {
             .starts_with("text/javascript")
     );
     assert!(h["cache-control"].to_str().unwrap().contains("immutable"));
+}
+
+/// docs/api/openapi.json names every protected route.
+#[test]
+fn the_api_description_is_complete() {
+    let spec: serde_json::Value =
+        serde_json::from_str(include_str!("../../../docs/api/openapi.json")).unwrap();
+    let paths = spec["paths"].as_object().unwrap();
+    let matches = |pattern: &str, path: &str| {
+        let (a, b): (Vec<_>, Vec<_>) = (pattern.split('/').collect(), path.split('/').collect());
+        a.len() == b.len() && a.iter().zip(&b).all(|(p, s)| p.starts_with('{') || p == s)
+    };
+    for (method, path) in PROTECTED_ROUTES {
+        let path = path.strip_prefix("/v1").unwrap();
+        let path = path.split('?').next().unwrap();
+        let known = paths
+            .iter()
+            .any(|(p, ops)| matches(p, path) && ops.get(method.to_ascii_lowercase()).is_some());
+        assert!(
+            known,
+            "{method} {path} is missing from docs/api/openapi.json"
+        );
+    }
 }

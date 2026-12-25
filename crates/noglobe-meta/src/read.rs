@@ -4,7 +4,9 @@
 use std::io;
 
 use noglobe_core::id::{ChunkId, DiskId, IntentId, UploadId};
-use noglobe_core::manifest::{BucketRecord, MultipartUpload, ObjectVersion, UploadedPart};
+use noglobe_core::manifest::{
+    BucketRecord, ChunkLayout, MultipartUpload, ObjectVersion, UploadedPart, VersionBody,
+};
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::time::Timestamp;
 use redb::{ReadOnlyTable, ReadTransaction, ReadableTable};
@@ -108,7 +110,7 @@ impl ReadView {
         )
     }
 
-    /// Current version of `key`, if any.
+    /// Current version of `key`, if any, with the payload of inline chunks.
     pub fn object(
         &self,
         bucket: &BucketName,
@@ -117,9 +119,111 @@ impl ReadView {
         let Some(ptr) = self.get::<LatestPointer>(&keys::latest(bucket, key))? else {
             return Ok(None);
         };
-        self.get::<ObjectVersion>(&keys::version(bucket, key, ptr.inv_seq))?
-            .map(Some)
-            .ok_or_else(|| invalid("latest pointer refers to a missing version"))
+        let mut v = self
+            .get::<ObjectVersion>(&keys::version(bucket, key, ptr.inv_seq))?
+            .ok_or_else(|| invalid("latest pointer refers to a missing version"))?;
+        if let VersionBody::Data(d) = &mut v.body {
+            for c in d.manifest.parts.iter_mut().flat_map(|p| &mut p.chunks) {
+                if let ChunkLayout::Inline { payload } = &mut c.layout {
+                    *payload = self
+                        .get(&keys::inline_data(bucket, key, c.chunk_id))?
+                        .ok_or_else(|| invalid("inline payload is missing"))?;
+                }
+            }
+        }
+        Ok(Some(v))
+    }
+
+    /// Chunks with fewer replicas than wanted: `(chunk, owner)`.
+    pub fn repair_queue(&self, limit: usize) -> io::Result<Vec<(ChunkId, DiskRef)>> {
+        self.chunk_refs(&keys::repair_prefix(), None, limit)
+    }
+
+    /// Chunks stored on `disk`, in id order after `after`.
+    pub fn chunks_on(
+        &self,
+        disk: DiskId,
+        after: Option<ChunkId>,
+        limit: usize,
+    ) -> io::Result<Vec<(ChunkId, DiskRef)>> {
+        self.chunk_refs(&keys::disk_index_prefix(disk), after, limit)
+    }
+
+    fn chunk_refs(
+        &self,
+        prefix: &[u8],
+        after: Option<ChunkId>,
+        limit: usize,
+    ) -> io::Result<Vec<(ChunkId, DiskRef)>> {
+        let Some(kv) = &self.kv else {
+            return Ok(Vec::new());
+        };
+        let start = match after {
+            Some(id) => keys::prefix_end(&[prefix, id.as_bytes()].concat()),
+            None => prefix.to_vec(),
+        };
+        let mut out = Vec::new();
+        for item in kv
+            .range(start.as_slice()..keys::prefix_end(prefix).as_slice())
+            .map_err(store_err)?
+            .take(limit)
+        {
+            let (k, v) = item.map_err(store_err)?;
+            let id: [u8; 16] = k.value()[prefix.len()..]
+                .try_into()
+                .map_err(|_| invalid("malformed chunk index key"))?;
+            out.push((ChunkId::from_bytes(id), decode_value(v.value())?));
+        }
+        Ok(out)
+    }
+
+    /// Every disk on which at least one chunk is recorded.
+    pub fn disks_in_use(&self) -> io::Result<Vec<DiskId>> {
+        let Some(kv) = &self.kv else {
+            return Ok(Vec::new());
+        };
+        let prefix = keys::disk_prefix();
+        let end = keys::prefix_end(&prefix);
+        let mut start = prefix.clone();
+        let mut out = Vec::new();
+        loop {
+            // One lookup per disk: jump over all chunks of the last one.
+            let next = kv
+                .range(start.as_slice()..end.as_slice())
+                .map_err(store_err)?
+                .next();
+            let Some(item) = next else {
+                return Ok(out);
+            };
+            let k = item.map_err(store_err)?.0;
+            let id: [u8; 16] = k
+                .value()
+                .get(prefix.len()..prefix.len() + 16)
+                .and_then(|b| b.try_into().ok())
+                .ok_or_else(|| invalid("malformed disk index key"))?;
+            let id = DiskId::from_bytes(id);
+            start = keys::prefix_end(&keys::disk_index_prefix(id));
+            out.push(id);
+        }
+    }
+
+    /// Disks declared permanently lost.
+    pub fn lost_disks(&self) -> io::Result<Vec<DiskId>> {
+        let Some(kv) = &self.kv else {
+            return Ok(Vec::new());
+        };
+        let mut out = Vec::new();
+        for item in kv
+            .range(keys::LOST_DISK..keys::prefix_end(keys::LOST_DISK).as_slice())
+            .map_err(store_err)?
+        {
+            let k = item.map_err(store_err)?.0;
+            let id: [u8; 16] = k.value()[keys::LOST_DISK.len()..]
+                .try_into()
+                .map_err(|_| invalid("malformed lost-disk key"))?;
+            out.push(DiskId::from_bytes(id));
+        }
+        Ok(out)
     }
 
     /// Objects in key order whose key starts with `prefix` and is strictly

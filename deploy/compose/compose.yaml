@@ -1,0 +1,57 @@
+# Three noglobe nodes on one machine: for evaluation and tests.
+# In production every node belongs on its own machine; see docs/wiki/Cluster.md.
+#
+#   docker compose run --rm setup     # once: certificates, disks, root user
+#   docker compose up -d
+#   http://localhost:9101 (or 9102, 9103)
+name: noglobe
+
+x-node: &node
+  image: ${NOGLOBE_IMAGE:-noglobe:dev}
+  init: true
+  restart: unless-stopped
+  stop_grace_period: 40s
+  healthcheck:
+    test: ["CMD", "noglobe", "admin", "ready"]
+    interval: 5s
+    timeout: 4s
+    retries: 12
+
+services:
+  node1:
+    <<: *node
+    command: ["--config", "/etc/noglobe/node-1.toml"]
+    ports: ["127.0.0.1:9101:9000"]
+    volumes: ["config:/etc/noglobe:ro", "data1:/data"]
+  node2:
+    <<: *node
+    command: ["--config", "/etc/noglobe/node-2.toml"]
+    ports: ["127.0.0.1:9102:9000"]
+    volumes: ["config:/etc/noglobe:ro", "data2:/data"]
+  node3:
+    <<: *node
+    command: ["--config", "/etc/noglobe/node-3.toml"]
+    ports: ["127.0.0.1:9103:9000"]
+    volumes: ["config:/etc/noglobe:ro", "data3:/data"]
+
+  setup:
+    image: ${NOGLOBE_IMAGE:-noglobe:dev}
+    profiles: ["setup"]
+    # Fresh volumes belong to root; the script hands them to the server's user.
+    user: root
+    entrypoint: ["/bin/bash", "/setup.sh"]
+    environment:
+      # Leave empty to have a password generated and shown once.
+      ROOT_PASSWORD: ${ROOT_PASSWORD:-}
+    volumes:
+      - ./setup.sh:/setup.sh:ro
+      - config:/etc/noglobe
+      - data1:/data/1
+      - data2:/data/2
+      - data3:/data/3
+
+volumes:
+  config:
+  data1:
+  data2:
+  data3:

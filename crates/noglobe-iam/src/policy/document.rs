@@ -12,7 +12,7 @@ pub const VERSION: &str = "2012-10-17";
 pub const MAX_IDENTITY_POLICY_BYTES: usize = 6 * 1024;
 pub const MAX_BUCKET_POLICY_BYTES: usize = 20 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PolicyKind {
     /// Attached to users and groups, or a service-account session policy.
     Identity,

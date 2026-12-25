@@ -1,0 +1,3610 @@
+{
+ "openapi": "3.1.0",
+ "info": {
+  "title": "noglobe console API",
+  "version": "0.1.0",
+  "description": "Management API used by the web console. Applications store objects through the S3 API."
+ },
+ "servers": [
+  {
+   "url": "/_noglobe/v1"
+  }
+ ],
+ "security": [
+  {
+   "session": []
+  }
+ ],
+ "tags": [
+  {
+   "name": "Sign-in"
+  },
+  {
+   "name": "Buckets"
+  },
+  {
+   "name": "Objects"
+  },
+  {
+   "name": "Users"
+  },
+  {
+   "name": "Access keys"
+  },
+  {
+   "name": "Groups"
+  },
+  {
+   "name": "Policies"
+  },
+  {
+   "name": "Single sign-on"
+  },
+  {
+   "name": "Security"
+  },
+  {
+   "name": "Cluster"
+  }
+ ],
+ "paths": {
+  "/auth/login": {
+   "post": {
+    "tags": [
+     "Sign-in"
+    ],
+    "summary": "Sign in with a password",
+    "operationId": "postAuthLogin",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "user",
+         "password"
+        ],
+        "properties": {
+         "user": {
+          "type": "string"
+         },
+         "password": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Session"
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/auth/mfa": {
+   "post": {
+    "tags": [
+     "Sign-in"
+    ],
+    "summary": "Complete sign-in with a second factor",
+    "operationId": "postAuthMfa",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [],
+        "properties": {
+         "code": {
+          "type": "string"
+         },
+         "recovery_code": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Session"
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/auth/mfa/enroll/start": {
+   "post": {
+    "tags": [
+     "Sign-in"
+    ],
+    "summary": "Begin two-factor enrollment",
+    "operationId": "postAuthMfaEnrollStart",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [],
+        "properties": {
+         "current_password": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "secret",
+          "otpauth_uri",
+          "enrollment_token"
+         ],
+         "properties": {
+          "secret": {
+           "type": "string"
+          },
+          "otpauth_uri": {
+           "type": "string"
+          },
+          "enrollment_token": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/auth/mfa/enroll/finish": {
+   "post": {
+    "tags": [
+     "Sign-in"
+    ],
+    "summary": "Confirm two-factor enrollment",
+    "operationId": "postAuthMfaEnrollFinish",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "enrollment_token",
+         "code"
+        ],
+        "properties": {
+         "enrollment_token": {
+          "type": "string"
+         },
+         "code": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "status",
+          "recovery_codes"
+         ],
+         "properties": {
+          "status": {
+           "type": "string"
+          },
+          "recovery_codes": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/auth/session": {
+   "get": {
+    "tags": [
+     "Sign-in"
+    ],
+    "summary": "Who is signed in",
+    "operationId": "getAuthSession",
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/auth/logout": {
+   "post": {
+    "tags": [
+     "Sign-in"
+    ],
+    "summary": "Sign out",
+    "operationId": "postAuthLogout",
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/auth/password": {
+   "post": {
+    "tags": [
+     "Sign-in"
+    ],
+    "summary": "Change your password",
+    "operationId": "postAuthPassword",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "current_password",
+         "new_password"
+        ],
+        "properties": {
+         "current_password": {
+          "type": "string"
+         },
+         "new_password": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/auth/providers": {
+   "get": {
+    "tags": [
+     "Sign-in"
+    ],
+    "summary": "Providers offered on the sign-in page",
+    "operationId": "getAuthProviders",
+    "security": [],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/auth/sso/{id}/start": {
+   "post": {
+    "tags": [
+     "Sign-in"
+    ],
+    "summary": "Begin single sign-on",
+    "operationId": "postAuthSsoIdStart",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "authorization_url"
+         ],
+         "properties": {
+          "authorization_url": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/auth/sso/{id}/callback": {
+   "get": {
+    "tags": [
+     "Sign-in"
+    ],
+    "summary": "Return address for the provider",
+    "operationId": "getAuthSsoIdCallback",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets": {
+   "get": {
+    "tags": [
+     "Buckets"
+    ],
+    "summary": "List buckets",
+    "operationId": "getBuckets",
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "buckets",
+          "can_create"
+         ],
+         "properties": {
+          "buckets": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Bucket"
+           }
+          },
+          "can_create": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Buckets"
+    ],
+    "summary": "Create a bucket",
+    "operationId": "postBuckets",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "name"
+        ],
+        "properties": {
+         "name": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}": {
+   "get": {
+    "tags": [
+     "Buckets"
+    ],
+    "summary": "Details of a bucket",
+    "operationId": "getBucketsBucket",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "Buckets"
+    ],
+    "summary": "Delete an empty bucket",
+    "operationId": "deleteBucketsBucket",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/policy": {
+   "get": {
+    "tags": [
+     "Buckets"
+    ],
+    "summary": "Read the bucket policy",
+    "operationId": "getBucketsBucketPolicy",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "document"
+         ],
+         "properties": {
+          "document": {
+           "type": [
+            "string",
+            "null"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "Buckets"
+    ],
+    "summary": "Replace the bucket policy",
+    "operationId": "putBucketsBucketPolicy",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "document"
+        ],
+        "properties": {
+         "document": {
+          "type": "string",
+          "description": "The JSON policy document as a string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "Buckets"
+    ],
+    "summary": "Remove the bucket policy",
+    "operationId": "deleteBucketsBucketPolicy",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/objects": {
+   "get": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "List one folder level",
+    "operationId": "getBucketsBucketObjects",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "prefix",
+      "in": "query",
+      "required": false,
+      "description": "Folder, ending in /",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "after",
+      "in": "query",
+      "required": false,
+      "description": "Continue after this entry",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/object": {
+   "get": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "Details of an object",
+    "operationId": "getBucketsBucketObject",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "key",
+      "in": "query",
+      "required": true,
+      "description": "Object key",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "Upload an object (the body is its content)",
+    "operationId": "putBucketsBucketObject",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "key",
+      "in": "query",
+      "required": true,
+      "description": "Object key",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "overwrite",
+      "in": "query",
+      "required": false,
+      "description": "true to replace an existing object",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "type": "string",
+        "format": "binary"
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "etag"
+         ],
+         "properties": {
+          "etag": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/download": {
+   "get": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "Download an object",
+    "operationId": "getBucketsBucketDownload",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "key",
+      "in": "query",
+      "required": true,
+      "description": "Object key",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/preview": {
+   "get": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "Content for safe display in a browser",
+    "operationId": "getBucketsBucketPreview",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "key",
+      "in": "query",
+      "required": true,
+      "description": "Object key",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/octet-stream": {
+        "schema": {
+         "type": "string",
+         "format": "binary"
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/delete": {
+   "post": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "Delete keys or a whole prefix, up to 500 objects per call",
+    "operationId": "postBucketsBucketDelete",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [],
+        "properties": {
+         "keys": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "prefix": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/uploads": {
+   "get": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "Unfinished multipart uploads",
+    "operationId": "getBucketsBucketUploads",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "Abort a multipart upload",
+    "operationId": "deleteBucketsBucketUploads",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "key",
+      "in": "query",
+      "required": true,
+      "description": "Object key",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "id",
+      "in": "query",
+      "required": true,
+      "description": "Upload id",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/users": {
+   "get": {
+    "tags": [
+     "Users"
+    ],
+    "summary": "List users",
+    "operationId": "getIamUsers",
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "users"
+         ],
+         "properties": {
+          "users": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/User"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Users"
+    ],
+    "summary": "Create a user",
+    "operationId": "postIamUsers",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "name"
+        ],
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "password": {
+          "type": "string"
+         },
+         "policies": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         },
+         "groups": {
+          "type": "array",
+          "items": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/users/{name}": {
+   "get": {
+    "tags": [
+     "Users"
+    ],
+    "summary": "Details of a user",
+    "operationId": "getIamUsersName",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/User"
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "Users"
+    ],
+    "summary": "Delete a user",
+    "operationId": "deleteIamUsersName",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/users/{name}/status": {
+   "post": {
+    "tags": [
+     "Users"
+    ],
+    "summary": "Enable or disable a user",
+    "operationId": "postIamUsersNameStatus",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "status"
+        ],
+        "properties": {
+         "status": {
+          "type": "string",
+          "enum": [
+           "active",
+           "disabled"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/users/{name}/password": {
+   "post": {
+    "tags": [
+     "Users"
+    ],
+    "summary": "Set a user's password",
+    "operationId": "postIamUsersNamePassword",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "password"
+        ],
+        "properties": {
+         "password": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/users/{name}/mfa/reset": {
+   "post": {
+    "tags": [
+     "Users"
+    ],
+    "summary": "Remove a user's second factor",
+    "operationId": "postIamUsersNameMfaReset",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/users/{name}/policies": {
+   "post": {
+    "tags": [
+     "Users"
+    ],
+    "summary": "Attach a policy",
+    "operationId": "postIamUsersNamePolicies",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "name"
+        ],
+        "properties": {
+         "name": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/users/{name}/policies/{policy}": {
+   "delete": {
+    "tags": [
+     "Users"
+    ],
+    "summary": "Detach a policy",
+    "operationId": "deleteIamUsersNamePoliciesPolicy",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "policy",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/users/{name}/sessions": {
+   "get": {
+    "tags": [
+     "Users"
+    ],
+    "summary": "Open sessions of a user",
+    "operationId": "getIamUsersNameSessions",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/sessions/{id}": {
+   "delete": {
+    "tags": [
+     "Users"
+    ],
+    "summary": "End a session",
+    "operationId": "deleteIamSessionsId",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/users/{name}/keys": {
+   "get": {
+    "tags": [
+     "Access keys"
+    ],
+    "summary": "List a user's access keys",
+    "operationId": "getIamUsersNameKeys",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "access_keys"
+         ],
+         "properties": {
+          "access_keys": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/AccessKey"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Access keys"
+    ],
+    "summary": "Create an access key or service account",
+    "operationId": "postIamUsersNameKeys",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [],
+        "properties": {
+         "description": {
+          "type": "string"
+         },
+         "expires_in_days": {
+          "type": "integer"
+         },
+         "policy": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/NewAccessKey"
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/keys/{id}/status": {
+   "post": {
+    "tags": [
+     "Access keys"
+    ],
+    "summary": "Enable or disable a key",
+    "operationId": "postIamKeysIdStatus",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "status"
+        ],
+        "properties": {
+         "status": {
+          "type": "string",
+          "enum": [
+           "active",
+           "inactive"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/keys/{id}": {
+   "delete": {
+    "tags": [
+     "Access keys"
+    ],
+    "summary": "Delete a key",
+    "operationId": "deleteIamKeysId",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/groups": {
+   "get": {
+    "tags": [
+     "Groups"
+    ],
+    "summary": "List groups",
+    "operationId": "getIamGroups",
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "groups"
+         ],
+         "properties": {
+          "groups": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Group"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Groups"
+    ],
+    "summary": "Create a group",
+    "operationId": "postIamGroups",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "name"
+        ],
+        "properties": {
+         "name": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/groups/{name}": {
+   "get": {
+    "tags": [
+     "Groups"
+    ],
+    "summary": "Details of a group",
+    "operationId": "getIamGroupsName",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Group"
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "Groups"
+    ],
+    "summary": "Delete a group",
+    "operationId": "deleteIamGroupsName",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/groups/{name}/members": {
+   "post": {
+    "tags": [
+     "Groups"
+    ],
+    "summary": "Add a member",
+    "operationId": "postIamGroupsNameMembers",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "name"
+        ],
+        "properties": {
+         "name": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/groups/{name}/members/{user}": {
+   "delete": {
+    "tags": [
+     "Groups"
+    ],
+    "summary": "Remove a member",
+    "operationId": "deleteIamGroupsNameMembersUser",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "user",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/groups/{name}/policies": {
+   "post": {
+    "tags": [
+     "Groups"
+    ],
+    "summary": "Attach a policy",
+    "operationId": "postIamGroupsNamePolicies",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "name"
+        ],
+        "properties": {
+         "name": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/groups/{name}/policies/{policy}": {
+   "delete": {
+    "tags": [
+     "Groups"
+    ],
+    "summary": "Detach a policy",
+    "operationId": "deleteIamGroupsNamePoliciesPolicy",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "policy",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/policies": {
+   "get": {
+    "tags": [
+     "Policies"
+    ],
+    "summary": "List policies",
+    "operationId": "getIamPolicies",
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Policies"
+    ],
+    "summary": "Create or change a policy",
+    "operationId": "postIamPolicies",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "name",
+         "document"
+        ],
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "document": {
+          "type": "string",
+          "description": "The JSON policy document as a string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/policies/{name}": {
+   "get": {
+    "tags": [
+     "Policies"
+    ],
+    "summary": "A policy with its versions",
+    "operationId": "getIamPoliciesName",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "Policies"
+    ],
+    "summary": "Delete a policy",
+    "operationId": "deleteIamPoliciesName",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/policy-check": {
+   "post": {
+    "tags": [
+     "Policies"
+    ],
+    "summary": "Check a document without saving",
+    "operationId": "postIamPolicyCheck",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "document"
+        ],
+        "properties": {
+         "document": {
+          "type": "string",
+          "description": "The JSON policy document as a string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "valid"
+         ],
+         "properties": {
+          "valid": {
+           "type": "boolean"
+          },
+          "path": {
+           "type": "string"
+          },
+          "message": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/policy-catalogue": {
+   "get": {
+    "tags": [
+     "Policies"
+    ],
+    "summary": "Known actions, conditions and operators",
+    "operationId": "getIamPolicyCatalogue",
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/simulate": {
+   "post": {
+    "tags": [
+     "Policies"
+    ],
+    "summary": "Would this request be allowed?",
+    "operationId": "postIamSimulate",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "user",
+         "action",
+         "resource"
+        ],
+        "properties": {
+         "user": {
+          "type": "string"
+         },
+         "action": {
+          "type": "string"
+         },
+         "resource": {
+          "type": "string"
+         },
+         "context": {
+          "type": "object",
+          "additionalProperties": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "allowed",
+          "reason",
+          "matched"
+         ],
+         "properties": {
+          "allowed": {
+           "type": "boolean"
+          },
+          "reason": {
+           "type": "string"
+          },
+          "matched": {
+           "type": "array",
+           "items": {
+            "type": "object"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/identity-providers": {
+   "get": {
+    "tags": [
+     "Single sign-on"
+    ],
+    "summary": "List providers",
+    "operationId": "getIamIdentityProviders",
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Single sign-on"
+    ],
+    "summary": "Add a provider",
+    "operationId": "postIamIdentityProviders",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Provider"
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/identity-providers/{id}": {
+   "get": {
+    "tags": [
+     "Single sign-on"
+    ],
+    "summary": "A provider",
+    "operationId": "getIamIdentityProvidersId",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Provider"
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "Single sign-on"
+    ],
+    "summary": "Change a provider",
+    "operationId": "putIamIdentityProvidersId",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "$ref": "#/components/schemas/Provider"
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "Single sign-on"
+    ],
+    "summary": "Remove a provider",
+    "operationId": "deleteIamIdentityProvidersId",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/iam/identity-provider-test": {
+   "post": {
+    "tags": [
+     "Single sign-on"
+    ],
+    "summary": "Read a provider's configuration",
+    "operationId": "postIamIdentityProviderTest",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "issuer"
+        ],
+        "properties": {
+         "issuer": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/security/overview": {
+   "get": {
+    "tags": [
+     "Security"
+    ],
+    "summary": "Findings for the security center",
+    "operationId": "getSecurityOverview",
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/security/keys": {
+   "get": {
+    "tags": [
+     "Security"
+    ],
+    "summary": "Every access key",
+    "operationId": "getSecurityKeys",
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "keys"
+         ],
+         "properties": {
+          "keys": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/AccessKey"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/security/sessions": {
+   "get": {
+    "tags": [
+     "Security"
+    ],
+    "summary": "Every open session",
+    "operationId": "getSecuritySessions",
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/system/info": {
+   "get": {
+    "tags": [
+     "Cluster"
+    ],
+    "summary": "Version and disks of this node",
+    "operationId": "getSystemInfo",
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/cluster": {
+   "get": {
+    "tags": [
+     "Cluster"
+    ],
+    "summary": "Nodes, disks and repairs",
+    "operationId": "getCluster",
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Cluster"
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/cluster/lost-disks": {
+   "post": {
+    "tags": [
+     "Cluster"
+    ],
+    "summary": "Declare a missing disk lost",
+    "operationId": "postClusterLostDisks",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "disk_id"
+        ],
+        "properties": {
+         "disk_id": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/cluster/nodes/{id}": {
+   "delete": {
+    "tags": [
+     "Cluster"
+    ],
+    "summary": "Remove a stopped node",
+    "operationId": "deleteClusterNodesId",
+    "parameters": [
+     {
+      "name": "id",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  }
+ },
+ "components": {
+  "schemas": {
+   "Error": {
+    "type": "object",
+    "required": [
+     "error",
+     "message"
+    ],
+    "properties": {
+     "error": {
+      "type": "string",
+      "description": "Stable code, e.g. AccessDenied"
+     },
+     "message": {
+      "type": "string"
+     }
+    }
+   },
+   "Session": {
+    "type": "object",
+    "required": [
+     "status",
+     "user",
+     "csrf_token"
+    ],
+    "properties": {
+     "status": {
+      "type": "string",
+      "enum": [
+       "ok",
+       "mfa_required",
+       "mfa_enrollment_required"
+      ]
+     },
+     "user": {
+      "type": "string"
+     },
+     "csrf_token": {
+      "type": "string"
+     }
+    }
+   },
+   "AccessKey": {
+    "type": "object",
+    "required": [
+     "access_key_id",
+     "owner",
+     "status",
+     "created_at",
+     "expires_at",
+     "service_account",
+     "description"
+    ],
+    "properties": {
+     "access_key_id": {
+      "type": "string"
+     },
+     "owner": {
+      "type": "string"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "active",
+       "inactive"
+      ]
+     },
+     "created_at": {
+      "type": "integer",
+      "description": "Unix seconds"
+     },
+     "expires_at": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "service_account": {
+      "type": "boolean"
+     },
+     "description": {
+      "type": "string"
+     }
+    }
+   },
+   "NewAccessKey": {
+    "allOf": [
+     {
+      "$ref": "#/components/schemas/AccessKey"
+     },
+     {
+      "type": "object",
+      "required": [
+       "secret_key"
+      ],
+      "properties": {
+       "secret_key": {
+        "type": "string",
+        "description": "Returned only here"
+       }
+      }
+     }
+    ]
+   },
+   "User": {
+    "type": "object",
+    "required": [
+     "name",
+     "is_root",
+     "status",
+     "created_at",
+     "mfa_enabled",
+     "groups",
+     "policies",
+     "locked",
+     "password_set"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "is_root": {
+      "type": "boolean"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "active",
+       "disabled"
+      ]
+     },
+     "created_at": {
+      "type": "integer",
+      "description": "Unix seconds"
+     },
+     "mfa_enabled": {
+      "type": "boolean"
+     },
+     "groups": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "policies": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "locked": {
+      "type": "boolean"
+     },
+     "password_set": {
+      "type": "boolean"
+     }
+    }
+   },
+   "Group": {
+    "type": "object",
+    "required": [
+     "name",
+     "created_at",
+     "members",
+     "policies"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "created_at": {
+      "type": "integer",
+      "description": "Unix seconds"
+     },
+     "members": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "policies": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     }
+    }
+   },
+   "Bucket": {
+    "type": "object",
+    "required": [
+     "name",
+     "created_at",
+     "objects",
+     "bytes",
+     "has_policy"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "created_at": {
+      "type": "integer",
+      "description": "Unix seconds"
+     },
+     "objects": {
+      "type": "integer"
+     },
+     "bytes": {
+      "type": "integer"
+     },
+     "has_policy": {
+      "type": "boolean"
+     }
+    }
+   },
+   "Provider": {
+    "type": "object",
+    "required": [
+     "display_name",
+     "enabled",
+     "issuer",
+     "client_id",
+     "scopes",
+     "username_claim"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "display_name": {
+      "type": "string"
+     },
+     "enabled": {
+      "type": "boolean"
+     },
+     "issuer": {
+      "type": "string"
+     },
+     "client_id": {
+      "type": "string"
+     },
+     "client_secret": {
+      "type": "string",
+      "description": "Write only; leave out to keep it"
+     },
+     "scopes": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "username_claim": {
+      "type": "string"
+     },
+     "groups_claim": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "group_mappings": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "array",
+       "items": {
+        "type": "string"
+       }
+      }
+     }
+    }
+   },
+   "Cluster": {
+    "type": "object",
+    "required": [
+     "mode",
+     "node",
+     "leader",
+     "voters",
+     "nodes",
+     "disks",
+     "repair"
+    ],
+    "properties": {
+     "mode": {
+      "type": "string",
+      "enum": [
+       "standalone",
+       "distributed"
+      ]
+     },
+     "node": {
+      "type": "integer"
+     },
+     "leader": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "voters": {
+      "type": "object",
+      "required": [
+       "total",
+       "online",
+       "needed"
+      ],
+      "properties": {
+       "total": {
+        "type": "integer"
+       },
+       "online": {
+        "type": "integer"
+       },
+       "needed": {
+        "type": "integer"
+       }
+      }
+     },
+     "nodes": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "required": [
+        "id",
+        "address",
+        "role",
+        "online",
+        "this"
+       ],
+       "properties": {
+        "id": {
+         "type": "integer"
+        },
+        "address": {
+         "type": [
+          "string",
+          "null"
+         ]
+        },
+        "role": {
+         "type": "string",
+         "enum": [
+          "leader",
+          "follower",
+          "joining",
+          "not a member"
+         ]
+        },
+        "online": {
+         "type": "boolean"
+        },
+        "this": {
+         "type": "boolean"
+        }
+       }
+      }
+     },
+     "disks": {
+      "type": "array",
+      "items": {
+       "type": "object",
+       "required": [
+        "id",
+        "node",
+        "status",
+        "in_use"
+       ],
+       "properties": {
+        "id": {
+         "type": "string"
+        },
+        "node": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "status": {
+         "type": "string",
+         "enum": [
+          "online",
+          "missing",
+          "lost"
+         ]
+        },
+        "in_use": {
+         "type": "boolean"
+        }
+       }
+      }
+     },
+     "repair": {
+      "type": "object",
+      "required": [
+       "queued",
+       "more"
+      ],
+      "properties": {
+       "queued": {
+        "type": "integer"
+       },
+       "more": {
+        "type": "boolean"
+       }
+      }
+     }
+    }
+   }
+  },
+  "securitySchemes": {
+   "session": {
+    "type": "apiKey",
+    "in": "cookie",
+    "name": "__Host-noglobe_session"
+   },
+   "csrf": {
+    "type": "apiKey",
+    "in": "header",
+    "name": "X-CSRF-Token"
+   }
+  }
+ }
+}
