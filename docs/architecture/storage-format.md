@@ -13,6 +13,7 @@ no compatibility promise applies yet).
   noglobe.sb.backup      backup superblock (identical bytes)
   noglobe.lock           advisory exclusive lock (flock) held by the owning process
   chunks/               committed chunk files
+  packs/                small chunks, many to a file (since disk format 2)
   staging/              in-flight writes; never referenced by committed metadata
   meta/                 Raft logs + redb state machines of the groups hosted on this node (when this disk is a meta disk)
   quarantine/           corrupt/orphaned data moved aside; never auto-deleted
@@ -62,7 +63,8 @@ arbitrary input never panics.
 
 ### Open procedure
 1. Read both slots → `Valid | Missing | Corrupt`.
-2. Both valid and different → refuse (`SuperblockMismatch`).
+2. Both valid and different → refuse (`SuperblockMismatch`), unless only
+   `format_version` differs: an upgrade was interrupted, the newer one counts.
 3. Neither valid → `CorruptSuperblock` if any slot is corrupt, else
    `NotFormatted`. **Never reformat.**
 4. Exactly one valid → open, health `Degraded`, warning logged, metric
@@ -136,7 +138,50 @@ are never referenced by metadata. Any other entry in `staging/` is left
 untouched and reported. `--check-config` and `noglobe disk inspect` never
 run recovery.
 
+### 3.1 Packs *(implemented, `crates/noglobe-chunk/src/pack.rs`, [ADR-018](../adr/ADR-018-packs.md))*
+
+Chunks of up to 1 MiB are appended to `packs/{number:010}.pack`. A pack is
+complete at 256 MiB. Records begin at multiples of 4096.
+
+```
+Pack header (one page):
+  0    8   magic b"NOGLOBPK"
+  8    2   version (u16 LE) = 1
+  16   4   number (u32 LE), equal to the file name
+  24   16  salt: random, never leaves the server
+  60   4   CRC32C of bytes [0, 60)
+Record header (160 bytes):
+  0    8   magic b"NOGLOBPR"
+  8    2   version = 1
+  10   2   flags (bit0: removed)
+  12   4   block size
+  16   16  chunk_id      32  16  object_id      48  16  intent_id
+  64   8   logical length (1 to 1 MiB)
+  72   32  BLAKE3 of the logical bytes
+  104  2   shard index (0xFFFF)
+  120  16  salt of the pack
+  156  4   CRC32C of bytes [0, 156)
+Record body: data_i ‖ crc32c(data_i), as in a chunk file; zeros up to the next page
+```
+
+`packs/index.redb` maps a chunk id to pack, page and length. It is derived data:
+its checkpoint says up to where the packs are indexed, and at start everything
+behind it is read from the packs again. A missing or unreadable index is rebuilt
+(the unreadable one is kept as `index.redb.damaged-*`).
+
+Rules:
+- An append is acknowledged after `fdatasync` of the pack and the update of the
+  index in memory.
+- A record that is incomplete after a crash was never acknowledged. It is not
+  indexed; its pack is marked as damaged, is never deleted, and gets no more
+  appends.
+- The salt keeps recovery from taking uploaded bytes for a record.
+- Removing a chunk punches a hole (Linux) or sets the removed flag, flushes,
+  then updates the index. A pack is deleted when it is complete, undamaged and
+  holds no live record.
+
 ### Quarantine
+A damaged chunk from a pack is copied to `quarantine/` before its record is freed.
 `ChunkStore::quarantine` renames a chunk to
 `quarantine/corrupt/{id}.vc.{unix_nanos}` (fsyncing both directories) and
 emits an `audit` event. Nothing in Noglobe deletes quarantined files.
@@ -207,9 +252,10 @@ enums, and fields are only ever appended with a schema version bump.
 | Structure | Current version | Where |
 |---|---|---|
 | Superblock container | 1 | `superblock::CONTAINER_VERSION` |
-| Disk format | 1 | `superblock::DISK_FORMAT_VERSION` |
+| Disk format | 2 (opens 1) | `superblock::DISK_FORMAT_VERSION` |
 | Manifest | 1 | `manifest::MANIFEST_FORMAT_VERSION` |
 | Chunk file | 1 | `noglobe_chunk::format::CHUNK_FORMAT_VERSION` |
+| Pack | 1 | `noglobe_chunk::pack` (`VERSION`) |
 | Metadata value schema | 1 | `noglobe_meta::codec::VALUE_SCHEMA_VERSION` |
 | Raft log segment | 1 | `noglobe_meta::log_store` (`SEG_VERSION`) |
 | State-machine snapshot | 1 | `noglobe_meta::snapshot` (`VERSION`) |

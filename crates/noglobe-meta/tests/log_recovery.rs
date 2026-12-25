@@ -47,11 +47,33 @@ fn segments(dir: &Path) -> Vec<PathBuf> {
     v
 }
 
-fn flip(path: &Path, from_end: usize) {
+const HEADER: usize = 20;
+
+/// Offsets of all records, and the end of the last one.
+fn records(b: &[u8]) -> Vec<usize> {
+    let mut at = vec![32];
+    loop {
+        let i = *at.last().unwrap();
+        match b.get(i + 4..i + 8) {
+            Some(len) if b[i..i + 4] != [0; 4] => {
+                let len = u32::from_le_bytes(len.try_into().unwrap()) as usize;
+                at.push(i + HEADER + len);
+            }
+            _ => return at,
+        }
+    }
+}
+
+fn change(path: &Path, f: impl FnOnce(&mut [u8], Vec<usize>)) {
     let mut b = fs::read(path).unwrap();
-    let i = b.len() - from_end;
-    b[i] ^= 0x40;
+    let at = records(&b);
+    f(&mut b, at);
     fs::write(path, b).unwrap();
+}
+
+/// Flip a bit of the last byte of record `n`.
+fn flip(path: &Path, n: usize) {
+    change(path, |b, at| b[at[n + 1] - 1] ^= 0x40);
 }
 
 #[tokio::test]
@@ -91,13 +113,10 @@ async fn torn_tail_short_record_is_truncated() {
         append(&mut s, 0..10).await;
     }
     let seg = segments(d.path()).pop().unwrap();
-    let len = fs::metadata(&seg).unwrap().len();
-    fs::OpenOptions::new()
-        .write(true)
-        .open(&seg)
-        .unwrap()
-        .set_len(len - 3)
-        .unwrap();
+    let end = *records(&fs::read(&seg).unwrap()).last().unwrap() as u64;
+    let file = fs::OpenOptions::new().write(true).open(&seg).unwrap();
+    assert!(file.metadata().unwrap().len() > end, "space is prepared");
+    file.set_len(end - 3).unwrap();
 
     let mut s = LogStore::open(d.path()).unwrap();
     assert_eq!(indexes(&mut s).await, (0..9).collect::<Vec<_>>());
@@ -114,7 +133,7 @@ async fn torn_tail_bad_checksum_on_final_record_is_truncated() {
         let mut s = LogStore::open(d.path()).unwrap();
         append(&mut s, 0..10).await;
     }
-    flip(&segments(d.path()).pop().unwrap(), 2);
+    flip(&segments(d.path()).pop().unwrap(), 9);
     let mut s = LogStore::open(d.path()).unwrap();
     assert_eq!(indexes(&mut s).await, (0..9).collect::<Vec<_>>());
 }
@@ -124,13 +143,109 @@ async fn mid_log_corruption_is_fatal() {
     let d = tempfile::tempdir().unwrap();
     {
         let mut s = LogStore::open(d.path()).unwrap();
-        append(&mut s, 0..10).await;
+        append(&mut s, 0..5).await;
+        append(&mut s, 5..10).await;
     }
+    // The second write proves that the first one had been flushed.
     let seg = segments(d.path()).pop().unwrap();
-    let len = fs::metadata(&seg).unwrap().len() as usize;
-    flip(&seg, len / 2);
-    let err = LogStore::open(d.path()).unwrap_err();
-    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
+    let good = fs::read(&seg).unwrap();
+    for n in 0..5 {
+        flip(&seg, n);
+        let err = LogStore::open(d.path()).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
+        // Nor may it vanish or lose its header.
+        for len in [HEADER, 1] {
+            fs::write(&seg, &good).unwrap();
+            change(&seg, |b, at| b[at[n]..at[n] + len].fill(0));
+            assert!(LogStore::open(d.path()).is_err(), "{n} {len}");
+        }
+        fs::write(&seg, &good).unwrap();
+    }
+    let mut s = LogStore::open(d.path()).unwrap();
+    assert_eq!(indexes(&mut s).await, (0..10).collect::<Vec<_>>());
+}
+
+/// A power failure may lose any part of a write that was not yet flushed,
+/// and keep what follows.
+#[tokio::test]
+async fn holes_in_the_last_write_end_the_log() {
+    for damaged in 5..10 {
+        for zero in [false, true] {
+            let d = tempfile::tempdir().unwrap();
+            {
+                let mut s = LogStore::open(d.path()).unwrap();
+                append(&mut s, 0..5).await;
+                append(&mut s, 5..10).await;
+            }
+            let seg = segments(d.path()).pop().unwrap();
+            change(&seg, |b, at| {
+                let lost = &mut b[at[damaged]..at[damaged + 1]];
+                if zero {
+                    lost.fill(0);
+                } else {
+                    lost[HEADER + 1] ^= 1;
+                }
+            });
+            let mut s = LogStore::open(d.path()).unwrap();
+            let end = damaged as u64;
+            assert_eq!(indexes(&mut s).await, (0..end).collect::<Vec<_>>());
+            // What was cut off does not come back.
+            append(&mut s, end..end + 1).await;
+            drop(s);
+            let mut s = LogStore::open(d.path()).unwrap();
+            assert_eq!(indexes(&mut s).await, (0..=end).collect::<Vec<_>>());
+        }
+    }
+}
+
+#[tokio::test]
+async fn segments_of_version_1_are_read_and_continued() {
+    use noglobe_meta::codec;
+    for entries in [0, 6] {
+        let d = tempfile::tempdir().unwrap();
+        let mut b = b"NOGLOBLG\x01\0\0\0\0\0\0\0".to_vec();
+        b.extend([0; 12]);
+        b.extend(crc32c::crc32c(&b).to_le_bytes());
+        for i in 0..entries {
+            b.extend(codec::frame(&codec::encode(&ent(i)).unwrap()).unwrap());
+        }
+        let old = d.path().join(format!("{:020}.seg", 0));
+        fs::write(&old, &b).unwrap();
+        let mut s = LogStore::open(d.path()).unwrap();
+        assert_eq!(indexes(&mut s).await, (0..entries).collect::<Vec<_>>());
+        append(&mut s, entries..entries + 4).await;
+        if entries > 0 {
+            assert_eq!(fs::read(&old).unwrap(), b, "not appended to");
+        }
+        drop(s);
+        let mut s = LogStore::open(d.path()).unwrap();
+        assert_eq!(indexes(&mut s).await, (0..entries + 4).collect::<Vec<_>>());
+        s.truncate_after(Some(log_id::<TypeConfig>(1, 1, 2)))
+            .await
+            .unwrap();
+        append(&mut s, 3..8).await;
+        drop(s);
+        let mut s = LogStore::open(d.path()).unwrap();
+        assert_eq!(indexes(&mut s).await, (0..8).collect::<Vec<_>>());
+    }
+}
+
+/// Far more than is prepared at once.
+#[tokio::test]
+async fn a_long_log_survives() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = LogStore::open_with(d.path(), 3_000_000).unwrap();
+    for i in 0..60 {
+        append(&mut s, i * 2000..(i + 1) * 2000).await;
+        if i % 20 == 7 {
+            drop(s);
+            s = LogStore::open_with(d.path(), 3_000_000).unwrap();
+        }
+    }
+    drop(s);
+    let mut s = LogStore::open_with(d.path(), 3_000_000).unwrap();
+    assert_eq!(indexes(&mut s).await, (0..120_000).collect::<Vec<_>>());
+    assert!(segments(d.path()).len() > 1);
 }
 
 #[tokio::test]
@@ -141,7 +256,7 @@ async fn damage_in_non_final_segment_is_fatal() {
         append(&mut s, 0..30).await;
     }
     let first = segments(d.path()).remove(0);
-    flip(&first, 2);
+    flip(&first, 0);
     assert!(LogStore::open_with(d.path(), TINY).is_err());
 }
 
@@ -163,8 +278,7 @@ async fn bit_rot_is_detected_on_read() {
     let mut s = LogStore::open(d.path()).unwrap();
     append(&mut s, 0..10).await;
     let seg = segments(d.path()).pop().unwrap();
-    let len = fs::metadata(&seg).unwrap().len() as usize;
-    flip(&seg, len / 2);
+    flip(&seg, 5);
     let err = s.try_get_log_entries(..).await.unwrap_err();
     assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
 }

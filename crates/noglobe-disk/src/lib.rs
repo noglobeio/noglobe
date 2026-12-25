@@ -12,6 +12,7 @@
 //! The chunk engine, staging/publication and scrubbing build on this crate in
 //! later milestones (see `docs/implementation/roadmap.md`).
 
+pub mod direct;
 pub mod disk;
 pub mod error;
 pub mod format;

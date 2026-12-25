@@ -6,6 +6,7 @@ use data_encoding::BASE64;
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use sha2::Digest;
 
+use crate::md5::Md5;
 use crate::{Code, S3Error};
 
 /// The algorithms selectable through `x-amz-checksum-*`.
@@ -75,7 +76,7 @@ enum Inner {
     Crc64(Box<crc64fast_nvme::Digest>),
     Sha1(sha1::Sha1),
     Sha256(sha2::Sha256),
-    Md5(md5::Md5),
+    Md5(Md5),
 }
 
 impl std::fmt::Debug for Inner {
@@ -94,14 +95,14 @@ impl Hasher {
             ChecksumAlgorithm::Crc64Nvme => Inner::Crc64(Box::default()),
             ChecksumAlgorithm::Sha1 => Inner::Sha1(sha1::Sha1::new()),
             ChecksumAlgorithm::Sha256 => Inner::Sha256(sha2::Sha256::new()),
-            ChecksumAlgorithm::Md5 => Inner::Md5(md5::Md5::new()),
+            ChecksumAlgorithm::Md5 => Inner::Md5(Md5::default()),
             ChecksumAlgorithm::Blake3 => return None,
         }))
     }
 
     #[must_use]
     pub fn md5() -> Self {
-        Self(Inner::Md5(md5::Md5::new()))
+        Self(Inner::Md5(Md5::default()))
     }
 
     #[must_use]
@@ -129,9 +130,18 @@ impl Hasher {
             Inner::Crc64(h) => (A::Crc64Nvme, h.sum64().to_be_bytes().to_vec()),
             Inner::Sha1(h) => (A::Sha1, h.finalize().to_vec()),
             Inner::Sha256(h) => (A::Sha256, h.finalize().to_vec()),
-            Inner::Md5(h) => (A::Md5, h.finalize().to_vec()),
+            Inner::Md5(h) => return md5_checksum(h),
         };
         Checksum { algorithm, digest }
+    }
+}
+
+/// The finished MD5 as a checksum.
+#[must_use]
+pub fn md5_checksum(h: Md5) -> Checksum {
+    Checksum {
+        algorithm: ChecksumAlgorithm::Md5,
+        digest: h.finish().to_vec(),
     }
 }
 

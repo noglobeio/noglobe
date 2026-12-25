@@ -13,6 +13,7 @@ pub mod cluster;
 mod cluster_api;
 pub mod config;
 pub mod console;
+pub mod hashing;
 pub mod iam_api;
 pub mod identity;
 pub mod keyfile;

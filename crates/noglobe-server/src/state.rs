@@ -33,6 +33,7 @@ pub struct AppState {
     /// Memory for small uploads, which are received completely, in units of
     /// [`UPLOAD_UNIT`] bytes.
     pub small_uploads: Arc<tokio::sync::Semaphore>,
+    pub md5: crate::hashing::Md5Queue,
 }
 
 /// Objects received at the same time; further uploads wait for their turn.
@@ -88,6 +89,7 @@ impl AppState {
             oidc: crate::oidc::Oidc::default(),
             node_id: crate::objects::node_id(&stores, meta.id()),
             uploads: Arc::new(tokio::sync::Semaphore::new(MAX_UPLOADS)),
+            md5: crate::hashing::Md5Queue::default(),
             small_uploads: Arc::new(tokio::sync::Semaphore::new(
                 usize::try_from(SMALL_UPLOAD_MEMORY / UPLOAD_UNIT).unwrap_or(1),
             )),

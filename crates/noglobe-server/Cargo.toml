@@ -45,6 +45,7 @@ tracing-subscriber.workspace = true
 prometheus-client.workspace = true
 reqwest.workspace = true
 jsonwebtoken.workspace = true
+mimalloc = { version = "=0.1.52", default-features = false, optional = true }
 
 [dev-dependencies]
 rcgen.workspace = true
@@ -56,3 +57,7 @@ sha2.workspace = true
 
 [lints]
 workspace = true
+
+[features]
+default = ["mimalloc"]
+mimalloc = ["dep:mimalloc"]

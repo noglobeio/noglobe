@@ -37,6 +37,7 @@ use noglobe_core::topology::FailureDomainLevel;
 use noglobe_meta::{Command, CommandError, MetaError, RaftNodeId, WriteCondition};
 use noglobe_s3::checksum::{self, Hasher};
 use noglobe_s3::chunked::Decoder;
+use noglobe_s3::md5::Md5;
 use noglobe_s3::{Code, S3Error};
 use tokio::runtime::Handle;
 use tokio::sync::oneshot;
@@ -222,7 +223,7 @@ pub fn remove_replica(state: &AppState, rt: &Handle, disk: DiskId, chunk: ChunkI
 /// Everything the client claims about its payload, checked at the end.
 #[derive(Debug)]
 pub struct Verifier {
-    md5: Hasher,
+    md5: Md5,
     sha256: Option<(Hasher, [u8; 32])>,
     checksum: Option<(ChecksumAlgorithm, Hasher)>,
     want_checksum: Option<Checksum>,
@@ -238,7 +239,7 @@ impl Verifier {
         want: Option<Checksum>,
     ) -> Self {
         Self {
-            md5: Hasher::md5(),
+            md5: Md5::default(),
             sha256: sha256.map(|s| (Hasher::sha256(), s)),
             checksum: algorithm.and_then(|a| Some((a, Hasher::new(a)?))),
             want_checksum: want,
@@ -248,6 +249,16 @@ impl Verifier {
 
     fn update(&mut self, data: &[u8]) {
         self.md5.update(data);
+        self.update_rest(data);
+    }
+
+    /// Is there anything to compute besides the MD5?
+    fn has_rest(&self) -> bool {
+        self.sha256.is_some() || self.checksum.is_some()
+    }
+
+    /// Everything but the MD5, which [`crate::hashing`] computes.
+    fn update_rest(&mut self, data: &[u8]) {
         if let Some((h, _)) = &mut self.sha256 {
             h.update(data);
         }
@@ -266,7 +277,7 @@ impl Verifier {
         {
             return Err(Code::XAmzContentSHA256Mismatch.into());
         }
-        let md5 = self.md5.finish();
+        let md5 = checksum::md5_checksum(self.md5);
         if self.want_md5.is_some_and(|w| w != md5) {
             return Err(Code::BadDigest.into());
         }
@@ -391,17 +402,21 @@ impl Source {
     }
 
     /// Receive a small payload completely and verify it.
-    async fn collect(mut self) -> Result<Small, S3Error> {
-        let verifier = self.take_verifier();
+    async fn collect(mut self, state: &AppState) -> Result<Small, S3Error> {
+        let mut verifier = self.take_verifier();
         let mut pieces = Vec::new();
         while self.next(&mut pieces).await? {}
         let trailers = self.trailers()?;
         let len: usize = pieces.iter().map(Bytes::len).sum();
+        let md5 = state
+            .md5
+            .update(std::mem::take(&mut verifier.md5), pieces.clone());
+        verifier.md5 = md5.await.ok_or_else(|| internal("lost hasher"))?;
         let check = move || {
             let mut verifier = verifier;
             let mut digest = blake3::Hasher::new();
             for b in &pieces {
-                verifier.update(b);
+                verifier.update_rest(b);
                 digest.update(b);
             }
             let (md5, checksum) = verifier.finish(&trailers)?;
@@ -708,7 +723,7 @@ type WriteJob = JoinHandle<(Sink, Result<(), S3Error>)>;
 /// Hashing the payload and storing it run side by side.
 struct Pump {
     writing: Option<WriteJob>,
-    hashing: Option<JoinHandle<Verifier>>,
+    hashing: Option<JoinHandle<Option<Verifier>>>,
     sink: Option<Sink>,
     verifier: Option<Verifier>,
 }
@@ -716,7 +731,8 @@ struct Pump {
 impl Pump {
     async fn settle(&mut self) -> Result<(), S3Error> {
         if let Some(j) = self.hashing.take() {
-            self.verifier = Some(j.await.map_err(internal)?);
+            let v = j.await.map_err(internal)?;
+            self.verifier = Some(v.ok_or_else(|| internal("lost hasher"))?);
         }
         if let Some(j) = self.writing.take() {
             let (sink, r) = j.await.map_err(internal)?;
@@ -731,16 +747,32 @@ impl Pump {
         let lost = || internal("lost writer");
         let mut sink = self.sink.take().ok_or_else(lost)?;
         let mut verifier = self.verifier.take().ok_or_else(lost)?;
-        if size < PARALLEL {
-            batch.iter().for_each(|b| verifier.update(b));
-            self.verifier = Some(verifier);
-        } else {
-            let batch = batch.clone();
-            self.hashing = Some(tokio::task::spawn_blocking(move || {
-                batch.iter().for_each(|b| verifier.update(b));
-                verifier
-            }));
-        }
+        let (state, data) = (sink.state.clone(), batch.clone());
+        self.hashing = Some(tokio::spawn(async move {
+            let md5 = std::mem::take(&mut verifier.md5);
+            let rest = verifier.has_rest().then(|| data.clone());
+            let md5 = state.md5.update(md5, data);
+            let rest = async {
+                match rest {
+                    Some(data) if size >= PARALLEL => {
+                        let job = tokio::task::spawn_blocking(move || {
+                            data.iter().for_each(|b| verifier.update_rest(b));
+                            verifier
+                        });
+                        job.await.ok()
+                    }
+                    Some(data) => {
+                        data.iter().for_each(|b| verifier.update_rest(b));
+                        Some(verifier)
+                    }
+                    None => Some(verifier),
+                }
+            };
+            let (md5, verifier) = tokio::join!(md5, rest);
+            let mut verifier = verifier?;
+            verifier.md5 = md5?;
+            Some(verifier)
+        }));
         self.writing = Some(tokio::task::spawn_blocking(move || {
             let r = batch.into_iter().try_for_each(|b| sink.write(b));
             (sink, r)
@@ -879,7 +911,7 @@ async fn store_small(
     (copies, quorum): (usize, usize),
 ) -> Result<Stored, (S3Error, bool)> {
     let begun = async {
-        let small = source.collect().await?;
+        let small = source.collect(state).await?;
         intent.await.map_err(|_| internal("intent task ended"))??;
         Ok(small)
     };
@@ -1149,7 +1181,7 @@ async fn put_inline(
     source: Source,
 ) -> Result<Written, S3Error> {
     let _slot = upload_slot(state, source.len()).await?;
-    let small = source.collect().await?;
+    let small = source.collect(state).await?;
     let (size, md5, checksum) = (small.len, small.md5.clone(), small.checksum.clone());
     let chunk = ChunkRef {
         chunk_id: ChunkId::generate(),

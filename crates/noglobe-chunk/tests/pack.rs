@@ -175,10 +175,12 @@ fn acknowledged_chunks_survive_a_crash() {
         let to = after.path().join("packs").join(p.file_name().unwrap());
         fs::copy(&p, &to).unwrap();
     }
-    // The last write was cut off in the middle.
+    // The last write was cut off in the middle: its pages were never written.
     let last = files(after.path(), "packs").pop().unwrap();
     let f = OpenOptions::new().write(true).open(&last).unwrap();
-    f.set_len(f.metadata().unwrap().len() - 5 * PAGE).unwrap();
+    let (_, at) = s.locate(new[34]).unwrap();
+    f.write_all_at(&[0; 5 * PAGE as usize], at / PAGE * PAGE + 3 * PAGE)
+        .unwrap();
 
     let s = open(after.path());
     for (i, id) in old.iter().chain(&new[..34]).enumerate() {
@@ -196,6 +198,28 @@ fn acknowledged_chunks_survive_a_crash() {
     s.remove_all(&gone).unwrap();
     assert_eq!(s.list().unwrap(), vec![id]);
     assert!(last.exists());
+}
+
+/// After a crash without damage, prepared space is used and nothing is lost.
+#[test]
+fn appending_continues_where_it_ended() {
+    let (d, after) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    format(d.path());
+    let s = open(d.path());
+    let mut ids: Vec<_> = (0..9).map(|i| put(&s, &data(30_000, i))).collect();
+    copy(d.path(), after.path());
+    let s = open(after.path());
+    ids.extend((9..300).map(|i| put(&s, &data(30_000, i))));
+    drop(s);
+    let s = open(after.path());
+    ids.extend((300..310).map(|i| put(&s, &data(30_000, i))));
+    for (i, id) in ids.iter().enumerate() {
+        assert_eq!(get(&s, *id).unwrap(), data(30_000, i));
+    }
+    let packs = files(after.path(), "packs");
+    assert_eq!(packs.len(), 1);
+    // 310 records of 8 pages, the header, and at most 4 MiB in reserve.
+    assert!(fs::metadata(&packs[0]).unwrap().len() <= (310 * 8 + 1 + 1024) * PAGE);
 }
 
 #[test]

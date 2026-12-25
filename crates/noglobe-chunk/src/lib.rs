@@ -13,7 +13,7 @@
 //! * Every byte returned by a read has been verified against its block CRC.
 //! * Chunks up to 1 MiB are collected in memory and appended to a *pack*, where
 //!   many of them share one flush ([`pack`]). Larger ones are written as they
-//!   arrive, with one block of payload in memory.
+//!   arrive, with 1 MiB in memory.
 //!
 //! The API is synchronous; async callers run it on a blocking pool.
 

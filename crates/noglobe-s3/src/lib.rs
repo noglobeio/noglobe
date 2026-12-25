@@ -4,6 +4,7 @@
 //! * [`sigv4`]: AWS Signature Version 4 verification (header and presigned).
 //! * [`chunked`]: the `aws-chunked` streaming payload decoder.
 //! * [`checksum`]: payload checksums (`x-amz-checksum-*`).
+//! * [`md5`]: MD5 of several payloads at once.
 //! * [`uri`]: percent-encoding, query parsing, path-style addressing.
 //! * [`semantics`]: ranges and conditional requests.
 //! * [`xml`]: response writer and request documents.
@@ -12,6 +13,7 @@
 pub mod checksum;
 pub mod chunked;
 pub mod error;
+pub mod md5;
 pub mod semantics;
 pub mod sigv4;
 pub mod uri;

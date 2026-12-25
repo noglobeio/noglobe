@@ -121,7 +121,7 @@ fn header_back_references_persist() {
 }
 
 #[test]
-fn writer_memory_is_bounded_by_block_size() {
+fn writer_memory_is_bounded() {
     let d = tempfile::tempdir().unwrap();
     let s = store(d.path());
     let mut w = s
@@ -135,8 +135,7 @@ fn writer_memory_is_bounded_by_block_size() {
     let piece = vec![0xAB; 1024 * 1024];
     for _ in 0..32 {
         w.write(&piece).unwrap();
-        // One block and its checksum.
-        assert_eq!(w.buffer_capacity(), s.block_size() as usize + 4);
+        assert_eq!(w.buffer_capacity(), 1024 * 1024);
     }
     w.finish().unwrap();
 }

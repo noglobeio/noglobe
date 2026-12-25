@@ -23,3 +23,4 @@ supersede an earlier one. Status values: *Proposed*, *Accepted*, *Superseded*.
 | [ADR-015](ADR-015-oidc-single-sign-on.md) | Single sign-on with OpenID Connect | Accepted |
 | [ADR-016](ADR-016-cluster-transport-and-membership.md) | Cluster transport, membership and repair | Accepted |
 | [ADR-017](ADR-017-small-objects-and-write-path.md) | Small objects in the metadata, fewer flushes per write | Accepted |
+| [ADR-018](ADR-018-packs.md) | Packs: many small chunks share a file and a flush | Accepted |

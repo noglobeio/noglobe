@@ -37,6 +37,9 @@ use crate::command::{CommandResult, Outcome};
 use crate::snapshot::{SnapshotReader, SnapshotWriter};
 use crate::types::{Entry, LogId, SnapshotMeta, StoredMembership, TypeConfig};
 
+/// Memory for pages of the database.
+const CACHE: usize = 128 * 1024 * 1024;
+
 pub const SYS: TableDefinition<&str, &[u8]> = TableDefinition::new("sys");
 const APPLIED: &str = "applied";
 const MEMBERSHIP: &str = "membership";
@@ -95,7 +98,12 @@ impl StateMachine {
         let dir = dir.as_ref();
         let snap_dir = dir.join("snapshots");
         fs::create_dir_all(&snap_dir)?;
-        let db = Database::create(dir.join("store.redb")).map_err(store_err)?;
+        // The default is 1 GiB. What is not in this cache is in that of the
+        // operating system, which gives memory back when it is needed.
+        let db = Database::builder()
+            .set_cache_size(CACHE)
+            .create(dir.join("store.redb"))
+            .map_err(store_err)?;
         let shared = Shared {
             db: Arc::new(db),
             snap_dir,

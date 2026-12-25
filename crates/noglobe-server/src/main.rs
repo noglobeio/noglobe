@@ -8,6 +8,11 @@ use noglobe_server::config::{Config, LogFormat};
 use noglobe_server::{Server, startup};
 use tracing_subscriber::EnvFilter;
 
+/// Faster with many threads than the allocator of the C library.
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
 #[derive(Debug, Parser)]
 #[command(name = "noglobed", version, about = "Noglobe object storage server")]
 struct Args {

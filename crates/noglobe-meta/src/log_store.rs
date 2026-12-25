@@ -3,7 +3,6 @@
 //! ```text
 //! {dir}/
 //!   {first_index:020}.seg   segment: 32-byte header, then framed records
-//!                           (u32 len ‖ u32 crc32c ‖ postcard(Entry))
 //!   vote                    postcard(Vote) ‖ crc32c, replaced atomically
 //!   purged                  postcard(LogId) ‖ crc32c, replaced atomically
 //!   start                   u64 index of the first entry appended into an
@@ -12,7 +11,20 @@
 //! ```
 //!
 //! Segment header: magic `NOGLOBLG` (8) ‖ version u16 ‖ reserved (6) ‖
-//! first_index u64 ‖ reserved (4) ‖ crc32c of bytes [0, 28) u32.
+//! first_index u64 ‖ mark u32 ‖ crc32c of bytes [0, 28) u32.
+//!
+//! Record: mark u32 ‖ len u32 ‖ synced u32 ‖ crc32c of the payload u32 ‖
+//! crc32c of the 16 bytes before u32 ‖ postcard(Entry). `mark` is random for
+//! each segment. `synced` says up to which offset of the segment everything
+//! had been flushed when the record was written.
+//!
+//! Records are written into space that was filled with zeros in advance:
+//! flushing an append to a file means a commit of the file system's journal,
+//! which costs several times as much as flushing the record itself. The end of
+//! the log is therefore not the end of the file but the first zero record.
+//!
+//! Version 1 had records of u32 len ‖ u32 crc32c ‖ payload that end with the
+//! file. Such segments are read, but not appended to.
 //!
 //! Correctness (OpenRaft `RaftLogStorage` contract):
 //! * Every mutation runs under one mutex, in call order. `append` does no
@@ -26,9 +38,11 @@
 //! * `save_vote`, `truncate_after`, `purge` and segment rotation first wait
 //!   on an IO *barrier* (all queued records written and fsynced), so no later
 //!   write becomes durable before an earlier one.
-//! * Recovery truncates only a torn tail of the **last** segment (a final
-//!   record that is incomplete or fails its CRC with nothing after it). Any
-//!   other damage is reported as corruption; nothing is guessed.
+//! * After a power failure any part of the last, unacknowledged write may be
+//!   missing. Recovery ends the log at the first damaged record of the
+//!   **last** segment, unless a later record proves (`synced`) that the damaged
+//!   one had been flushed. That, and any other damage, is reported as
+//!   corruption; nothing is guessed.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -36,9 +50,11 @@ use std::io;
 use std::ops::RangeBounds;
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
 
+use noglobe_disk::direct::{self, Buffer};
 use openraft::storage::{IOFlushed, LogState, RaftLogReader, RaftLogStorage};
 use openraft::{OptionalSend, RaftTypeConfig};
 
@@ -46,7 +62,11 @@ use crate::codec::{self, MAX_RECORD_LEN, RECORD_HEADER_LEN, invalid};
 use crate::types::{Entry, LogId, TypeConfig, Vote};
 
 const SEG_MAGIC: &[u8; 8] = b"NOGLOBLG";
-const SEG_VERSION: u16 = 1;
+const SEG_VERSION: u16 = 2;
+/// Length of a record header since version 2.
+const HEADER: usize = 20;
+/// Space prepared at a time: as much as is in use, within these limits.
+const PREPARE: std::ops::RangeInclusive<u64> = 256 * 1024..=4 * 1024 * 1024;
 const SEG_HEADER_LEN: u64 = 32;
 const VOTE_FILE: &str = "vote";
 const PURGED_FILE: &str = "purged";
@@ -56,9 +76,25 @@ pub const DEFAULT_SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
 #[derive(Debug)]
 struct Segment {
     path: PathBuf,
-    file: Arc<File>,
+    file: Arc<SegmentFile>,
     len: u64,
     last_index: Option<u64>,
+    /// Of version 1 if absent.
+    mark: Option<u32>,
+}
+
+/// What the IO thread knows about a segment. The other fields change only
+/// while that thread has nothing to do ([`Inner::drain`]).
+#[derive(Debug)]
+struct SegmentFile {
+    file: File,
+    direct: Option<File>,
+    /// Everything before this offset is flushed.
+    synced: AtomicU64,
+    /// Everything from the end of the log to this offset is zero.
+    prepared: AtomicU64,
+    /// Nothing is prepared beyond this offset.
+    limit: u64,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -71,7 +107,7 @@ struct Loc {
 
 /// One framed record queued for the IO thread.
 struct PendingWrite {
-    file: Arc<File>,
+    file: Arc<SegmentFile>,
     offset: u64,
     index: u64,
     record: Arc<Vec<u8>>,
@@ -134,17 +170,19 @@ fn seg_name(first: u64) -> String {
     format!("{first:020}.seg")
 }
 
-fn encode_header(first: u64) -> [u8; SEG_HEADER_LEN as usize] {
+fn encode_header(first: u64, mark: u32) -> [u8; SEG_HEADER_LEN as usize] {
     let mut h = [0u8; SEG_HEADER_LEN as usize];
     h[0..8].copy_from_slice(SEG_MAGIC);
     h[8..10].copy_from_slice(&SEG_VERSION.to_le_bytes());
     h[16..24].copy_from_slice(&first.to_le_bytes());
+    h[24..28].copy_from_slice(&mark.to_le_bytes());
     let crc = crc32c::crc32c(&h[..28]);
     h[28..32].copy_from_slice(&crc.to_le_bytes());
     h
 }
 
-fn decode_header(h: &[u8]) -> Result<u64, String> {
+/// First index and mark.
+fn decode_header(h: &[u8]) -> Result<(u64, Option<u32>), String> {
     if h.len() < SEG_HEADER_LEN as usize {
         return Err("short header".into());
     }
@@ -156,12 +194,56 @@ fn decode_header(h: &[u8]) -> Result<u64, String> {
         return Err("bad magic".into());
     }
     let version = u16::from_le_bytes([h[8], h[9]]);
-    if version != SEG_VERSION {
-        return Err(format!("unsupported segment version {version}"));
-    }
+    let mark = match version {
+        1 => None,
+        SEG_VERSION => Some(u32_at(h, 24)),
+        _ => return Err(format!("unsupported segment version {version}")),
+    };
     let mut b = [0u8; 8];
     b.copy_from_slice(&h[16..24]);
-    Ok(u64::from_le_bytes(b))
+    Ok((u64::from_le_bytes(b), mark))
+}
+
+fn u32_at(b: &[u8], i: usize) -> u32 {
+    u32::from_le_bytes([b[i], b[i + 1], b[i + 2], b[i + 3]])
+}
+
+/// Frame `payload`; [`stamp`] completes the header when it is written.
+fn frame(payload: &[u8], mark: u32) -> io::Result<Vec<u8>> {
+    let len = u32::try_from(payload.len())
+        .ok()
+        .filter(|&l| l <= MAX_RECORD_LEN)
+        .ok_or_else(|| invalid("record too large"))?;
+    let mut out = Vec::with_capacity(HEADER + payload.len());
+    for v in [mark, len, 0, crc32c::crc32c(payload), 0] {
+        out.extend_from_slice(&v.to_le_bytes());
+    }
+    out.extend_from_slice(payload);
+    Ok(out)
+}
+
+fn stamp(record: &mut [u8], synced: u64) {
+    let synced = u32::try_from(synced).unwrap_or(u32::MAX);
+    record[8..12].copy_from_slice(&synced.to_le_bytes());
+    let crc = crc32c::crc32c(&record[..16]);
+    record[16..20].copy_from_slice(&crc.to_le_bytes());
+}
+
+/// `synced`, length and CRC of the payload, if `h` begins with a sound header.
+fn parse_record(h: &[u8], mark: u32) -> Option<(u32, u32, u32)> {
+    let h = h.get(..HEADER)?;
+    let sound = u32_at(h, 0) == mark && u32_at(h, 16) == crc32c::crc32c(&h[..16]);
+    (sound && u32_at(h, 4) <= MAX_RECORD_LEN).then(|| (u32_at(h, 8), u32_at(h, 4), u32_at(h, 12)))
+}
+
+/// Does a record in `rest`, which begins at `offset`, prove that something at
+/// `offset` had been flushed?
+fn proves_flushed(rest: &[u8], mark: u32, offset: u64) -> bool {
+    let first = mark.to_le_bytes();
+    (0..rest.len().saturating_sub(HEADER - 1))
+        .filter(|&i| rest[i] == first[0] && rest[i..i + 4] == first)
+        .filter_map(|i| parse_record(&rest[i..], mark))
+        .any(|(synced, ..)| u64::from(synced) > offset)
 }
 
 fn sync_dir(dir: &Path) -> io::Result<()> {
@@ -274,7 +356,7 @@ impl Inner {
         let mut header = [0u8; SEG_HEADER_LEN as usize];
         let header_ok = file_len >= SEG_HEADER_LEN
             && file.read_exact_at(&mut header, 0).is_ok()
-            && decode_header(&header).map(|f| f == first).unwrap_or(false);
+            && decode_header(&header).is_ok_and(|(f, _)| f == first);
         if !header_ok {
             if is_last && file_len <= SEG_HEADER_LEN {
                 // Crash while creating the segment: it holds no records.
@@ -286,27 +368,37 @@ impl Inner {
             return Err(corrupt("invalid header".into()));
         }
 
+        let (_, mark) = decode_header(&header).map_err(corrupt)?;
+        let frame_len = mark.map_or(RECORD_HEADER_LEN, |_| HEADER) as u64;
         let mut offset = SEG_HEADER_LEN;
         let mut last_index = None;
         let mut torn_at = None;
         while offset < file_len {
             let remaining = file_len - offset;
-            if remaining < RECORD_HEADER_LEN as u64 {
+            if remaining < frame_len {
                 torn_at = Some(offset);
                 break;
             }
-            let mut rh = [0u8; RECORD_HEADER_LEN];
-            file.read_exact_at(&mut rh, offset)?;
-            let (len, crc) = codec::parse_header(&rh);
-            let end = offset + RECORD_HEADER_LEN as u64 + u64::from(len);
+            let mut rh = [0u8; HEADER];
+            let rh = &mut rh[..usize::try_from(frame_len).unwrap_or(HEADER)];
+            file.read_exact_at(rh, offset)?;
+            let parsed = match mark {
+                None => Some((u32_at(rh, 0), u32_at(rh, 4))),
+                Some(m) => parse_record(rh, m).map(|(_, len, crc)| (len, crc)),
+            };
+            let Some((len, crc)) = parsed else {
+                torn_at = Some(offset);
+                break;
+            };
+            let end = offset + frame_len + u64::from(len);
             if len > MAX_RECORD_LEN || end > file_len {
                 torn_at = Some(offset);
                 break;
             }
             let mut payload = vec![0u8; len as usize];
-            file.read_exact_at(&mut payload, offset + RECORD_HEADER_LEN as u64)?;
+            file.read_exact_at(&mut payload, offset + frame_len)?;
             if crc32c::crc32c(&payload) != crc {
-                if end == file_len {
+                if end == file_len || mark.is_some() {
                     torn_at = Some(offset);
                     break;
                 }
@@ -342,24 +434,45 @@ impl Inner {
             last_index = Some(idx);
             offset = end;
         }
-        if let Some(at) = torn_at {
+        let len = torn_at.unwrap_or(file_len);
+        let mut rest = vec![0; usize::try_from(file_len - len).map_err(io::Error::other)?];
+        file.read_exact_at(&mut rest, len)?;
+        let mut prepared = file_len;
+        // The unused rest of the segment is not damage.
+        let unused = mark.is_some() && rest.iter().all(|b| *b == 0);
+        if let Some(at) = torn_at.filter(|_| !unused) {
             if !is_last {
                 return Err(corrupt(format!(
                     "damaged record at offset {at} in a non-final segment"
                 )));
             }
+            if mark.is_some_and(|m| proves_flushed(&rest, m, at)) {
+                return Err(corrupt(format!(
+                    "record at offset {at} is damaged, although it had been flushed"
+                )));
+            }
             tracing::warn!(path = %path.display(), offset = at, "truncating torn tail of raft log");
             file.set_len(at)?;
+            prepared = at;
+        }
+        if is_last {
+            // What was just read may never have been flushed.
             file.sync_all()?;
         }
-        let len = torn_at.unwrap_or(file_len);
         self.segments.insert(
             first,
             Segment {
+                file: Arc::new(SegmentFile {
+                    direct: direct::open(&path),
+                    file,
+                    synced: AtomicU64::new(len),
+                    prepared: AtomicU64::new(prepared),
+                    limit: self.segment_bytes,
+                }),
                 path,
-                file: Arc::new(file),
                 len,
                 last_index,
+                mark,
             },
         );
         Ok(())
@@ -387,22 +500,40 @@ impl Inner {
 
     fn rotate(&mut self, first: u64) -> io::Result<()> {
         self.drain()?;
+        if let Some((_, s)) = self.segments.last_key_value()
+            && s.mark.is_some()
+        {
+            // Give back what was prepared and not needed.
+            s.file.file.set_len(s.len)?;
+            s.file.prepared.store(s.len, Relaxed);
+        }
+        let mut mark = [0; 4];
+        getrandom::fill(&mut mark).map_err(|e| io::Error::other(e.to_string()))?;
+        // Never zero, which is what unused space looks like.
+        let mark = u32::from_le_bytes(mark) | 1;
         let path = self.dir.join(seg_name(first));
         let file = OpenOptions::new()
             .read(true)
             .write(true)
             .create_new(true)
             .open(&path)?;
-        file.write_all_at(&encode_header(first), 0)?;
+        file.write_all_at(&encode_header(first, mark), 0)?;
         file.sync_all()?;
         sync_dir(&self.dir)?;
         self.segments.insert(
             first,
             Segment {
+                file: Arc::new(SegmentFile {
+                    direct: direct::open(&path),
+                    file,
+                    synced: AtomicU64::new(SEG_HEADER_LEN),
+                    prepared: AtomicU64::new(SEG_HEADER_LEN),
+                    limit: self.segment_bytes,
+                }),
                 path,
-                file: Arc::new(file),
                 len: SEG_HEADER_LEN,
                 last_index: None,
+                mark: Some(mark),
             },
         );
         Ok(())
@@ -435,11 +566,13 @@ impl Inner {
                 )));
             }
         }
-        let record = codec::frame(&codec::encode(entry)?)?;
+        let payload = codec::encode(entry)?;
+        let size = (HEADER + payload.len()) as u64;
         let needs_new = match self.segments.last_key_value() {
             None => true,
             Some((_, s)) => {
-                s.len + record.len() as u64 > self.segment_bytes && s.last_index.is_some()
+                s.mark.is_none()
+                    || s.len + size > self.segment_bytes && s.last_index.is_some()
                     || s.last_index.is_some_and(|l| l + 1 != idx)
                     || s.last_index.is_none() && s.len > SEG_HEADER_LEN
             }
@@ -447,7 +580,7 @@ impl Inner {
         let empty_seg_mismatch = self
             .segments
             .last_key_value()
-            .is_some_and(|(f, s)| s.last_index.is_none() && *f != idx);
+            .is_some_and(|(f, s)| s.last_index.is_none() && (*f != idx || s.mark.is_none()));
         if needs_new || empty_seg_mismatch {
             if empty_seg_mismatch {
                 // An empty segment named for a different first index: replace it.
@@ -465,9 +598,8 @@ impl Inner {
         let Some((&seg_first, seg)) = self.segments.iter_mut().next_back() else {
             return Err(io::Error::other("no active segment"));
         };
-        let len = u32::try_from(record.len() - RECORD_HEADER_LEN)
-            .map_err(|_| invalid("record too large"))?;
-        let record = Arc::new(record);
+        let len = u32::try_from(payload.len()).map_err(|_| invalid("record too large"))?;
+        let record = Arc::new(frame(&payload, seg.mark.unwrap_or_default())?);
         out.push(PendingWrite {
             file: seg.file.clone(),
             offset: seg.len,
@@ -500,19 +632,21 @@ impl Inner {
             .get(&loc.log_id.index)
             .cloned();
         if let Some(record) = queued {
-            return codec::decode(&record[RECORD_HEADER_LEN..]);
+            return codec::decode(&record[HEADER..]);
         }
         let seg = self
             .segments
             .get(&loc.seg)
             .ok_or_else(|| io::Error::other("segment vanished"))?;
-        let mut buf = vec![0u8; RECORD_HEADER_LEN + loc.len as usize];
-        seg.file.read_exact_at(&mut buf, loc.offset)?;
-        let mut h = [0u8; RECORD_HEADER_LEN];
-        h.copy_from_slice(&buf[..RECORD_HEADER_LEN]);
-        let (len, crc) = codec::parse_header(&h);
-        let payload = &buf[RECORD_HEADER_LEN..];
-        if len != loc.len || crc32c::crc32c(payload) != crc {
+        let start = seg.mark.map_or(RECORD_HEADER_LEN, |_| HEADER);
+        let mut buf = vec![0u8; start + loc.len as usize];
+        seg.file.file.read_exact_at(&mut buf, loc.offset)?;
+        let (h, payload) = buf.split_at(start);
+        let header = match seg.mark {
+            None => Some((u32_at(h, 0), u32_at(h, 4))),
+            Some(m) => parse_record(h, m).map(|(_, len, crc)| (len, crc)),
+        };
+        if header != Some((loc.len, crc32c::crc32c(payload))) {
             return Err(invalid(format!(
                 "raft log record {} failed verification on read",
                 loc.log_id.index
@@ -540,8 +674,10 @@ impl Inner {
             }
         }
         if let Some(seg) = self.segments.get_mut(&cut.seg) {
-            seg.file.set_len(cut.offset)?;
-            seg.file.sync_all()?;
+            seg.file.file.set_len(cut.offset)?;
+            seg.file.file.sync_all()?;
+            seg.file.prepared.store(cut.offset, Relaxed);
+            seg.file.synced.store(cut.offset, Relaxed);
             seg.len = cut.offset;
             seg.last_index = from.checked_sub(1).filter(|&l| l >= cut.seg);
         }
@@ -570,39 +706,105 @@ impl Inner {
     }
 }
 
-/// The log IO thread: write queued records in order, one fsync per batch.
+/// Writes runs of records that follow each other in a segment.
+#[derive(Default)]
+struct RunWriter {
+    joined: Vec<u8>,
+    zeros: Option<Buffer>,
+}
+
+impl RunWriter {
+    /// Longest run that is still extended.
+    const JOIN: usize = 1024 * 1024;
+
+    /// Write a run from the start of `writes`; returns the rest of them.
+    fn write<'a>(&mut self, writes: &'a [&PendingWrite]) -> io::Result<&'a [&'a PendingWrite]> {
+        let Some(first) = writes.first() else {
+            return Ok(writes);
+        };
+        let s = &first.file;
+        let synced = s.synced.load(Relaxed);
+        self.joined.clear();
+        let mut n = 0;
+        while let Some(w) = writes.get(n)
+            && Arc::ptr_eq(&w.file, s)
+            && w.offset == first.offset + self.joined.len() as u64
+            && self.joined.len() < Self::JOIN
+        {
+            let at = self.joined.len();
+            self.joined.extend_from_slice(&w.record);
+            stamp(&mut self.joined[at..], synced);
+            n += 1;
+        }
+        s.file.write_all_at(&self.joined, first.offset)?;
+        self.prepare(s, first.offset + self.joined.len() as u64)?;
+        Ok(&writes[n..])
+    }
+
+    /// If the space filled with zeros is used up at `end`, prepare more. The
+    /// flush that follows makes both durable.
+    fn prepare(&mut self, s: &SegmentFile, end: u64) -> io::Result<()> {
+        if end <= s.prepared.load(Relaxed) {
+            return Ok(());
+        }
+        let more = end.clamp(*PREPARE.start(), *PREPARE.end());
+        let to = (end + more).next_multiple_of(direct::PAGE as u64);
+        let to = to.min(s.limit).max(end);
+        let zeros = self.zeros.get_or_insert_with(|| {
+            let mut b = Buffer::new(256 * 1024);
+            while b.room() > 0 {
+                b.push(&[0; 4096]);
+            }
+            b
+        });
+        let mut at = end;
+        while at < to {
+            // To the next page boundary first, then whole buffers.
+            let page = at.next_multiple_of(direct::PAGE as u64);
+            let n = if page > at { page - at } else { to - at };
+            let n = n.min(to - at).min(zeros.len() as u64);
+            let part = &zeros[..usize::try_from(n).unwrap_or(0)];
+            direct::write(&s.file, s.direct.as_ref(), &[part], at)?;
+            at += n;
+        }
+        s.prepared.store(to, Relaxed);
+        Ok(())
+    }
+}
+
+/// The log IO thread: write queued records in order, one flush per batch.
 fn io_loop(rx: mpsc::Receiver<IoReq>, pending: Pending) {
+    let mut runs = RunWriter::default();
     while let Ok(first) = rx.recv() {
         let mut batch = vec![first];
         while let Ok(more) = rx.try_recv() {
             batch.push(more);
         }
-        let mut failure: Option<(io::ErrorKind, String)> = None;
-        let mut files: Vec<Arc<File>> = Vec::new();
-        for req in &batch {
-            let IoReq::Write { writes, .. } = req else {
-                continue;
-            };
-            for w in writes {
-                if failure.is_some() {
-                    break;
-                }
-                if let Err(e) = w.file.write_all_at(&w.record, w.offset) {
-                    failure = Some((e.kind(), e.to_string()));
-                }
-                if !files.iter().any(|f| Arc::ptr_eq(f, &w.file)) {
-                    files.push(w.file.clone());
+        let writes: Vec<&PendingWrite> = batch
+            .iter()
+            .flat_map(|req| match req {
+                IoReq::Write { writes, .. } => &writes[..],
+                IoReq::Barrier(_) => &[],
+            })
+            .collect();
+        let mut write = || {
+            let mut rest = &writes[..];
+            while !rest.is_empty() {
+                rest = runs.write(rest)?;
+            }
+            // For each file, the last write tells how far it is flushed now.
+            for (i, w) in writes.iter().enumerate() {
+                let next = writes.get(i + 1);
+                if next.is_none_or(|n| !Arc::ptr_eq(&n.file, &w.file)) {
+                    w.file.file.sync_data()?;
+                    let end = w.offset + w.record.len() as u64;
+                    w.file.synced.store(end, Relaxed);
                 }
             }
-        }
-        if failure.is_none() {
-            for f in &files {
-                if let Err(e) = f.sync_data() {
-                    failure = Some((e.kind(), e.to_string()));
-                    break;
-                }
-            }
-        }
+            Ok(())
+        };
+        let failure: Option<(io::ErrorKind, String)> =
+            write().err().map(|e: io::Error| (e.kind(), e.to_string()));
         if failure.is_none()
             && let Ok(mut map) = pending.lock()
         {

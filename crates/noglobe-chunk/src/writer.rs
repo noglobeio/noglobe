@@ -1,17 +1,21 @@
 //! Streaming, crash-safe chunk writer.
 
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::os::unix::fs::FileExt;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::mpsc;
 
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::ChunkId;
+use noglobe_disk::direct::{self, Buffer, PAGE};
 
 use crate::ChunkError;
 use crate::format::{Footer, Header};
 use crate::pack::{PACK_MAX, Packs, Record};
+
+/// Bytes written to the file at a time.
+const WRITE_SIZE: usize = 1024 * 1024;
 
 /// Points at which a simulated crash can be injected (only with the
 /// `failpoints` feature). A crash leaves every file exactly as it is at that
@@ -51,8 +55,7 @@ pub struct ChunkInfo {
 
 /// Writes one chunk. Nothing is visible until [`ChunkWriter::finish`]
 /// succeeds. With packs, up to [`PACK_MAX`] bytes are held in memory; a longer
-/// chunk goes to a staging file, buffered one block at a time. Dropping an
-/// unfinished writer removes its staging file.
+/// chunk goes to a staging file in pieces of 1 MiB. Dropping an unfinished writer removes its staging file.
 #[derive(Debug)]
 pub struct ChunkWriter {
     header: Header,
@@ -62,9 +65,15 @@ pub struct ChunkWriter {
     dirs: [PathBuf; 2],
     /// None while the chunk may still fit into a pack.
     file: Option<File>,
+    direct: Option<File>,
+    /// Bytes for the file, and where they belong.
+    out: Buffer,
+    offset: u64,
+    /// CRC and length of the block being filled.
+    crc: u32,
+    filled: usize,
     packs: Option<Arc<Packs>>,
     held: Vec<u8>,
-    buf: Vec<u8>,
     max_len: u64,
     len: u64,
     blocks: u64,
@@ -85,7 +94,11 @@ impl ChunkWriter {
         packs: Option<Arc<Packs>>,
     ) -> Result<Self, ChunkError> {
         let mut w = Self {
-            buf: Vec::new(),
+            out: Buffer::new(0),
+            offset: 0,
+            crc: 0,
+            filled: 0,
+            direct: None,
             held: Vec::new(),
             packs,
             header,
@@ -111,7 +124,7 @@ impl ChunkWriter {
     /// Continue in a file of its own.
     fn start_file(&mut self) -> Result<(), ChunkError> {
         let path = &self.staging_path;
-        let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
+        let file = match OpenOptions::new().write(true).create_new(true).open(path) {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
                 self.finished = true; // the file is not ours
@@ -119,20 +132,43 @@ impl ChunkWriter {
             }
             Err(e) => return Err(ChunkError::io(path, e)),
         };
-        file.write_all(&self.header.encode())
-            .map_err(|e| ChunkError::io(path, e))?;
         self.file = Some(file);
-        self.buf = Vec::with_capacity(self.header.block_size as usize + 4);
+        self.direct = direct::open(path);
+        self.out = Buffer::new(WRITE_SIZE);
+        self.emit(&self.header.encode())?;
         let held = std::mem::take(&mut self.held);
         self.write_blocks(&held)
     }
 
-    fn file(&mut self) -> Result<&mut File, ChunkError> {
+    fn file(&self) -> Result<&File, ChunkError> {
         let missing = || std::io::Error::other("no staging file");
-        let path = &self.staging_path;
         self.file
-            .as_mut()
-            .ok_or_else(|| ChunkError::io(path, missing()))
+            .as_ref()
+            .ok_or_else(|| ChunkError::io(&self.staging_path, missing()))
+    }
+
+    /// Append raw bytes to the file, by way of the buffer.
+    fn emit(&mut self, mut data: &[u8]) -> Result<(), ChunkError> {
+        while !data.is_empty() {
+            if self.out.room() == 0 {
+                self.flush()?;
+            }
+            data = &data[self.out.push(data)..];
+        }
+        Ok(())
+    }
+
+    /// Write what is in the buffer. Only the last piece may be shorter than
+    /// the buffer, so all others begin at a page boundary.
+    fn flush(&mut self) -> Result<(), ChunkError> {
+        let (pages, rest) = self.out.split_at(self.out.len() / PAGE * PAGE);
+        let file = self.file()?;
+        direct::write(file, self.direct.as_ref(), &[pages], self.offset)
+            .and_then(|()| file.write_all_at(rest, self.offset + pages.len() as u64))
+            .map_err(|e| ChunkError::io(&self.staging_path, e))?;
+        self.offset += self.out.len() as u64;
+        self.out.clear();
+        Ok(())
     }
 
     /// Inject a simulated crash at `point` (tests only).
@@ -175,7 +211,7 @@ impl ChunkWriter {
     /// bound, independent of chunk size.
     #[must_use]
     pub fn buffer_capacity(&self) -> usize {
-        self.buf.capacity()
+        self.out.len() + self.out.room()
     }
 
     /// Append logical bytes. Fails without writing anything if the chunk
@@ -206,24 +242,21 @@ impl ChunkWriter {
     fn write_blocks(&mut self, mut data: &[u8]) -> Result<(), ChunkError> {
         let block = self.header.block_size as usize;
         while !data.is_empty() {
-            let take = (block - self.buf.len()).min(data.len());
-            self.buf.extend_from_slice(&data[..take]);
-            data = &data[take..];
-            if self.buf.len() == block {
-                self.flush_block()?;
+            let (now, rest) = data.split_at((block - self.filled).min(data.len()));
+            self.crc = crc32c::crc32c_append(self.crc, now);
+            self.emit(now)?;
+            self.filled += now.len();
+            data = rest;
+            if self.filled == block {
+                self.end_block()?;
             }
         }
         Ok(())
     }
 
-    fn flush_block(&mut self) -> Result<(), ChunkError> {
-        let crc = crc32c::crc32c(&self.buf);
-        self.buf.extend_from_slice(&crc.to_le_bytes());
-        let buf = std::mem::take(&mut self.buf);
-        let r = self.file()?.write_all(&buf);
-        r.map_err(|e| ChunkError::io(&self.staging_path, e))?;
-        self.buf = buf;
-        self.buf.clear();
+    fn end_block(&mut self) -> Result<(), ChunkError> {
+        self.emit(&self.crc.to_le_bytes())?;
+        (self.crc, self.filled) = (0, 0);
         self.blocks += 1;
         if self.blocks == 1 {
             self.failpoint(CrashPoint::AfterFirstBlock)?;
@@ -243,8 +276,8 @@ impl ChunkWriter {
         {
             return self.append_to(&packs);
         }
-        if !self.buf.is_empty() {
-            self.flush_block()?;
+        if self.filled > 0 {
+            self.end_block()?;
         }
         self.failpoint(CrashPoint::BeforeFooter)?;
         let digest = *self.hasher.finalize().as_bytes();
@@ -253,8 +286,8 @@ impl ChunkWriter {
             logical_len: self.len,
             blake3: digest,
         };
-        let r = self.file()?.write_all(&footer.encode());
-        r.map_err(|e| ChunkError::io(&self.staging_path, e))?;
+        self.emit(&footer.encode())?;
+        self.flush()?;
         self.failpoint(CrashPoint::BeforeSync)?;
         let r = self.file()?.sync_all();
         r.map_err(|e| ChunkError::io(&self.staging_path, e))?;

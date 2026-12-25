@@ -28,6 +28,9 @@
 //! * Removing punches a hole (the space is free at once) and deletes a pack
 //!   when nothing in it is alive. Without support for holes the record is
 //!   marked as dead, and its space returns with the whole pack.
+//! * Space ahead of the records is filled with zeros, because flushing data
+//!   into existing space is several times as fast as flushing a longer file.
+//!   Batches of 1 MiB and more do without.
 //! * Nothing damaged is ever deleted: a pack with an unreadable stretch is
 //!   kept, and appending continues in a new one.
 
@@ -40,6 +43,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use noglobe_core::id::{ChunkId, IntentId, ObjectId};
+use noglobe_disk::direct::{self, Buffer};
 use noglobe_disk::fsutil::sync_dir;
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
 
@@ -64,6 +68,10 @@ const CHECKPOINT_BYTES: u64 = 64 * 1024 * 1024;
 const INDEX_CACHE: usize = 16 * 1024 * 1024;
 /// Appended bytes that share one flush at most.
 const BATCH_BYTES: usize = 32 * 1024 * 1024;
+/// Pages filled with zeros at a time (4 MiB), and the batch size from which on
+/// that is not worth it.
+const PREPARE: u32 = 1024;
+const LARGE_BATCH: usize = 1024 * 1024;
 
 /// chunk id → pack ‖ page ‖ length (three u32, little endian).
 const PLACES: TableDefinition<&[u8; 16], &[u8; 12]> = TableDefinition::new("places");
@@ -138,7 +146,7 @@ fn array<const N: usize>(b: &[u8], o: usize) -> [u8; N] {
 pub struct Record {
     pub(crate) header: Header,
     pub(crate) footer: Footer,
-    bytes: Vec<u8>,
+    bytes: Buffer,
 }
 
 impl Record {
@@ -146,28 +154,27 @@ impl Record {
     pub(crate) fn new(header: Header, digest: [u8; 32], data: &[&[u8]]) -> Self {
         let len: usize = data.iter().map(|d| d.len()).sum();
         let block = header.block_size as usize;
-        let mut bytes = Vec::with_capacity(
-            usize::try_from(space(len as u64, header.block_size)).unwrap_or_default(),
-        );
-        bytes.resize(RECORD_HEADER, 0);
+        let mut bytes =
+            Buffer::new(usize::try_from(space(len as u64, header.block_size)).unwrap_or_default());
+        bytes.push(&[0; RECORD_HEADER]);
         let (mut crc, mut filled) = (0, 0);
         for mut part in data.iter().copied() {
             while !part.is_empty() {
                 let now = part.len().min(block - filled);
                 crc = crc32c::crc32c_append(crc, &part[..now]);
-                bytes.extend_from_slice(&part[..now]);
+                bytes.push(&part[..now]);
                 part = &part[now..];
                 filled += now;
                 if filled == block {
-                    bytes.extend_from_slice(&crc.to_le_bytes());
+                    bytes.push(&crc.to_le_bytes());
                     (crc, filled) = (0, 0);
                 }
             }
         }
         if filled > 0 {
-            bytes.extend_from_slice(&crc.to_le_bytes());
+            bytes.push(&crc.to_le_bytes());
         }
-        bytes.resize(bytes.len().next_multiple_of(PAGE as usize), 0);
+        bytes.pad();
         let footer = Footer {
             block_count: format::block_count(len as u64, header.block_size),
             logical_len: len as u64,
@@ -435,8 +442,10 @@ impl Shared {
 struct Scan {
     found: Vec<(ChunkId, Place)>,
     damaged: bool,
-    /// Position after the last page that was read.
+    /// Nothing but zeros from this page on.
     end: u32,
+    /// Length of the file.
+    pages: u32,
 }
 
 fn scan(p: &Pack, from: u32) -> Result<Scan, ChunkError> {
@@ -444,7 +453,8 @@ fn scan(p: &Pack, from: u32) -> Result<Scan, ChunkError> {
     let pages =
         u32::try_from(p.file.metadata().map_err(io)?.len().div_ceil(PAGE)).unwrap_or(u32::MAX);
     let mut s = Scan {
-        end: pages,
+        end: from.max(1),
+        pages,
         ..Scan::default()
     };
     let mut page = from.max(1);
@@ -455,6 +465,7 @@ fn scan(p: &Pack, from: u32) -> Result<Scan, ChunkError> {
             page,
             len,
         };
+        let mut empty = false;
         let step = match p.file.read_exact_at(&mut b, u64::from(page) * PAGE) {
             Err(e) if e.kind() == ErrorKind::UnexpectedEof => {
                 s.damaged = true; // a record that was not completed
@@ -462,7 +473,10 @@ fn scan(p: &Pack, from: u32) -> Result<Scan, ChunkError> {
             }
             Err(e) => return Err(io(e)),
             Ok(()) => match decode_header(&b, &p.salt) {
-                Ok(None) => 1,
+                Ok(None) => {
+                    empty = true;
+                    1
+                }
                 Ok(Some((h, f, dead))) => {
                     let place = place(u32::try_from(f.logical_len).unwrap_or(0));
                     let step = place.space(h.block_size) / PAGE;
@@ -480,6 +494,9 @@ fn scan(p: &Pack, from: u32) -> Result<Scan, ChunkError> {
             },
         };
         page = page.saturating_add(u32::try_from(step).unwrap_or(u32::MAX));
+        if !empty {
+            s.end = page.min(pages);
+        }
     }
     Ok(s)
 }
@@ -642,7 +659,31 @@ fn open_index(dir: &Path) -> Result<Database, ChunkError> {
 #[derive(Debug)]
 struct Active {
     pack: Arc<Pack>,
+    /// The same file, for writing past the page cache.
+    direct: Option<File>,
     page: u32,
+    /// Pages before this one exist; those from `page` on are zero.
+    prepared: u32,
+}
+
+impl Active {
+    /// Once the prepared pages are used up, add more. The flush that follows
+    /// makes them durable together with the records.
+    fn prepare(&mut self) -> io::Result<()> {
+        if self.page <= self.prepared {
+            return Ok(());
+        }
+        let limit = u32::try_from(PACK_BYTES / PAGE).unwrap_or(u32::MAX);
+        let to = (self.page + PREPARE).min(limit).max(self.page);
+        let mut zeros = Buffer::new((to - self.page) as usize * direct::PAGE);
+        while zeros.room() > 0 {
+            zeros.push(&[0; direct::PAGE]);
+        }
+        let at = u64::from(self.page) * PAGE;
+        direct::write(&self.pack.file, self.direct.as_ref(), &[&zeros], at)?;
+        self.prepared = to;
+        Ok(())
+    }
 }
 
 /// Index what was appended after the last checkpoint. Returns the pack to go
@@ -705,9 +746,11 @@ fn recover(s: &Shared) -> Result<Option<Active>, ChunkError> {
         if r.damaged {
             damaged.push(n);
         }
-        active = (!r.damaged && u64::from(r.end) * PAGE < PACK_BYTES).then_some(Active {
+        active = (!r.damaged && u64::from(r.end) * PAGE < PACK_BYTES).then(|| Active {
+            direct: direct::open(&p.path),
             pack: p,
-            page: r.end.max(1),
+            page: r.end,
+            prepared: r.pages,
         });
     }
     if !found.is_empty() || !damaged.is_empty() {
@@ -805,35 +848,46 @@ impl Appender {
         }
     }
 
-    fn write(&mut self, records: &mut [(Record, Done)]) -> Result<(), ChunkError> {
+    fn write(&mut self, mut records: &mut [(Record, Done)]) -> Result<(), ChunkError> {
         let mut placed = Vec::with_capacity(records.len());
-        for (r, _) in records {
-            let full = self
-                .active
-                .as_ref()
-                .is_none_or(|a| u64::from(a.page) * PAGE + r.bytes.len() as u64 > PACK_BYTES);
-            if full {
-                self.next_pack()?;
+        while !records.is_empty() {
+            let fitting = self.active.as_ref().map_or(0, |a| {
+                let mut end = u64::from(a.page) * PAGE;
+                let fits = |(r, _): &&(Record, Done)| {
+                    end += r.bytes.len() as u64;
+                    end <= PACK_BYTES
+                };
+                records.iter().take_while(fits).count()
+            });
+            let Some(a) = self.active.as_mut().filter(|_| fitting > 0) else {
+                self.next_pack()?; // any record fits into an empty one
+                continue;
+            };
+            let (now, later) = records.split_at_mut(fitting);
+            let from = u64::from(a.page) * PAGE;
+            for (r, _) in now.iter_mut() {
+                r.seal(&a.pack.salt);
+                let place = Place {
+                    pack: a.pack.number,
+                    page: a.page,
+                    len: u32::try_from(r.footer.logical_len).unwrap_or(0),
+                };
+                a.page += u32::try_from(r.bytes.len() as u64 / PAGE).unwrap_or(0);
+                self.since_checkpoint += r.bytes.len() as u64;
+                placed.push((r.header.chunk_id, place));
             }
-            let Some(a) = &mut self.active else {
-                return Err(ChunkError::io(
-                    &self.shared.dir,
-                    io::Error::other("no pack"),
-                ));
-            };
-            let place = Place {
-                pack: a.pack.number,
-                page: a.page,
-                len: u32::try_from(r.footer.logical_len).unwrap_or(0),
-            };
-            r.seal(&a.pack.salt);
-            a.pack
-                .file
-                .write_all_at(&r.bytes, place.offset())
+            let parts: Vec<&[u8]> = now.iter().map(|(r, _)| &r.bytes[..]).collect();
+            direct::write(&a.pack.file, a.direct.as_ref(), &parts, from)
+                .and_then(|()| {
+                    let bytes: usize = parts.iter().map(|p| p.len()).sum();
+                    if bytes < LARGE_BATCH {
+                        a.prepare()
+                    } else {
+                        Ok(())
+                    }
+                })
                 .map_err(|e| ChunkError::io(&a.pack.path, e))?;
-            a.page += u32::try_from(r.bytes.len() as u64 / PAGE).unwrap_or(0);
-            self.since_checkpoint += r.bytes.len() as u64;
-            placed.push((r.header.chunk_id, place));
+            records = later;
         }
         self.flush()?;
         let durability = if self.since_checkpoint >= CHECKPOINT_BYTES {
@@ -858,6 +912,11 @@ impl Appender {
 
     fn next_pack(&mut self) -> Result<(), ChunkError> {
         self.flush()?;
+        if let Some(a) = self.active.as_ref().filter(|a| a.prepared > a.page) {
+            // Give back what was prepared and not needed.
+            let r = a.pack.file.set_len(u64::from(a.page) * PAGE);
+            r.map_err(|e| ChunkError::io(&a.pack.path, e))?;
+        }
         let dir = &self.shared.dir;
         let mut last = self.active.take().map_or(0, |a| a.pack.number);
         for e in fs::read_dir(dir).map_err(|e| ChunkError::io(dir, e))? {
@@ -875,7 +934,12 @@ impl Appender {
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
         open.insert(pack.number, pack.clone());
-        self.active = Some(Active { pack, page: 1 });
+        self.active = Some(Active {
+            direct: direct::open(&pack.path),
+            pack,
+            page: 1,
+            prepared: 1,
+        });
         Ok(())
     }
 
@@ -939,7 +1003,11 @@ impl Appender {
             let mut alive = db!(&dir, t.open_table(ALIVE));
             for (id, p) in &places {
                 db!(&dir, by_id.remove(id.as_bytes()));
-                db!(&dir, alive.remove((p.pack, p.page)));
+                let at = (p.pack, p.page);
+                let same = db!(&dir, alive.get(at)).is_some_and(|v| v.value() == id.as_bytes());
+                if same {
+                    db!(&dir, alive.remove(at));
+                }
             }
             let damaged = db!(&dir, t.open_table(DAMAGED));
             for &n in touched.keys() {
