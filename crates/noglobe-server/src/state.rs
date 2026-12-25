@@ -28,12 +28,17 @@ pub struct AppState {
     pub oidc: crate::oidc::Oidc,
     /// Identity of this node in chunk placements.
     pub node_id: noglobe_core::id::NodeId,
-    /// Limits concurrent object writes (each needs a few MiB of memory).
+    /// Limits concurrent large object writes (each needs a few MiB of memory).
     pub uploads: Arc<tokio::sync::Semaphore>,
+    /// Memory for small uploads, which are received completely, in units of
+    /// [`UPLOAD_UNIT`] bytes.
+    pub small_uploads: Arc<tokio::sync::Semaphore>,
 }
 
 /// Objects received at the same time; further uploads wait for their turn.
 const MAX_UPLOADS: usize = 256;
+pub const UPLOAD_UNIT: u64 = 4096;
+const SMALL_UPLOAD_MEMORY: u64 = 256 * 1024 * 1024;
 
 /// Wall clock with an adjustable offset (tests advance time through it).
 #[derive(Debug, Default)]
@@ -83,6 +88,9 @@ impl AppState {
             oidc: crate::oidc::Oidc::default(),
             node_id: crate::objects::node_id(&stores, meta.id()),
             uploads: Arc::new(tokio::sync::Semaphore::new(MAX_UPLOADS)),
+            small_uploads: Arc::new(tokio::sync::Semaphore::new(
+                usize::try_from(SMALL_UPLOAD_MEMORY / UPLOAD_UNIT).unwrap_or(1),
+            )),
             config,
             stores,
             cluster,

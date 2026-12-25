@@ -6,6 +6,7 @@
 //!   noglobe.sb.backup   backup superblock
 //!   noglobe.lock        advisory exclusive lock, held while a process uses the disk
 //!   chunks/            committed chunk files
+//!   packs/             many small chunks in few files; made when first used
 //!   staging/           in-flight writes; never referenced by committed metadata
 //!   meta/              embedded metadata store (standalone mode)
 //!   quarantine/        corrupt or orphaned data moved aside; never auto-deleted
@@ -18,6 +19,7 @@ pub const SUPERBLOCK_BACKUP: &str = "noglobe.sb.backup";
 pub const LOCK_FILE: &str = "noglobe.lock";
 
 pub const CHUNKS_DIR: &str = "chunks";
+pub const PACKS_DIR: &str = "packs";
 pub const STAGING_DIR: &str = "staging";
 pub const META_DIR: &str = "meta";
 pub const QUARANTINE_DIR: &str = "quarantine";
@@ -63,6 +65,11 @@ impl Layout {
     #[must_use]
     pub fn chunks(&self) -> PathBuf {
         self.root.join(CHUNKS_DIR)
+    }
+
+    #[must_use]
+    pub fn packs(&self) -> PathBuf {
+        self.root.join(PACKS_DIR)
     }
 
     #[must_use]

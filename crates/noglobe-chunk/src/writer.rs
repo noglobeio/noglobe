@@ -3,12 +3,15 @@
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::mpsc;
 
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::ChunkId;
 
 use crate::ChunkError;
 use crate::format::{Footer, Header};
+use crate::pack::{PACK_MAX, Packs, Record};
 
 /// Points at which a simulated crash can be injected (only with the
 /// `failpoints` feature). A crash leaves every file exactly as it is at that
@@ -46,9 +49,10 @@ pub struct ChunkInfo {
     pub path: PathBuf,
 }
 
-/// Writes one chunk. Payload is buffered one block at a time; nothing is
-/// visible under `chunks/` until [`ChunkWriter::finish`] succeeds. Dropping
-/// an unfinished writer removes its staging file.
+/// Writes one chunk. Nothing is visible until [`ChunkWriter::finish`]
+/// succeeds. With packs, up to [`PACK_MAX`] bytes are held in memory; a longer
+/// chunk goes to a staging file, buffered one block at a time. Dropping an
+/// unfinished writer removes its staging file.
 #[derive(Debug)]
 pub struct ChunkWriter {
     header: Header,
@@ -56,7 +60,10 @@ pub struct ChunkWriter {
     final_path: PathBuf,
     /// Directories that may need creating (and fsyncing their parent) on commit.
     dirs: [PathBuf; 2],
-    file: File,
+    /// None while the chunk may still fit into a pack.
+    file: Option<File>,
+    packs: Option<Arc<Packs>>,
+    held: Vec<u8>,
     buf: Vec<u8>,
     max_len: u64,
     len: u64,
@@ -75,27 +82,17 @@ impl ChunkWriter {
         dirs: [PathBuf; 2],
         final_path: PathBuf,
         max_len: u64,
+        packs: Option<Arc<Packs>>,
     ) -> Result<Self, ChunkError> {
-        let mut file = match OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staging_path)
-        {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                return Err(ChunkError::AlreadyExists(header.chunk_id));
-            }
-            Err(e) => return Err(ChunkError::io(&staging_path, e)),
-        };
-        file.write_all(&header.encode())
-            .map_err(|e| ChunkError::io(&staging_path, e))?;
-        Ok(Self {
-            buf: Vec::with_capacity(header.block_size as usize + 4),
+        let mut w = Self {
+            buf: Vec::new(),
+            held: Vec::new(),
+            packs,
             header,
             staging_path,
             final_path,
             dirs,
-            file,
+            file: None,
             max_len,
             len: 0,
             blocks: 0,
@@ -104,7 +101,38 @@ impl ChunkWriter {
             crashed: false,
             #[cfg(feature = "failpoints")]
             crash_at: None,
-        })
+        };
+        if w.packs.is_none() {
+            w.start_file()?;
+        }
+        Ok(w)
+    }
+
+    /// Continue in a file of its own.
+    fn start_file(&mut self) -> Result<(), ChunkError> {
+        let path = &self.staging_path;
+        let mut file = match OpenOptions::new().write(true).create_new(true).open(path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                self.finished = true; // the file is not ours
+                return Err(ChunkError::AlreadyExists(self.header.chunk_id));
+            }
+            Err(e) => return Err(ChunkError::io(path, e)),
+        };
+        file.write_all(&self.header.encode())
+            .map_err(|e| ChunkError::io(path, e))?;
+        self.file = Some(file);
+        self.buf = Vec::with_capacity(self.header.block_size as usize + 4);
+        let held = std::mem::take(&mut self.held);
+        self.write_blocks(&held)
+    }
+
+    fn file(&mut self) -> Result<&mut File, ChunkError> {
+        let missing = || std::io::Error::other("no staging file");
+        let path = &self.staging_path;
+        self.file
+            .as_mut()
+            .ok_or_else(|| ChunkError::io(path, missing()))
     }
 
     /// Inject a simulated crash at `point` (tests only).
@@ -152,7 +180,7 @@ impl ChunkWriter {
 
     /// Append logical bytes. Fails without writing anything if the chunk
     /// would exceed its maximum length.
-    pub fn write(&mut self, mut data: &[u8]) -> Result<(), ChunkError> {
+    pub fn write(&mut self, data: &[u8]) -> Result<(), ChunkError> {
         let new_len = self
             .len
             .checked_add(data.len() as u64)
@@ -165,6 +193,17 @@ impl ChunkWriter {
         }
         self.hasher.update(data);
         self.len = new_len;
+        if self.file.is_none() {
+            if new_len <= PACK_MAX {
+                self.held.extend_from_slice(data);
+                return Ok(());
+            }
+            self.start_file()?;
+        }
+        self.write_blocks(data)
+    }
+
+    fn write_blocks(&mut self, mut data: &[u8]) -> Result<(), ChunkError> {
         let block = self.header.block_size as usize;
         while !data.is_empty() {
             let take = (block - self.buf.len()).min(data.len());
@@ -180,9 +219,10 @@ impl ChunkWriter {
     fn flush_block(&mut self) -> Result<(), ChunkError> {
         let crc = crc32c::crc32c(&self.buf);
         self.buf.extend_from_slice(&crc.to_le_bytes());
-        self.file
-            .write_all(&self.buf)
-            .map_err(|e| ChunkError::io(&self.staging_path, e))?;
+        let buf = std::mem::take(&mut self.buf);
+        let r = self.file()?.write_all(&buf);
+        r.map_err(|e| ChunkError::io(&self.staging_path, e))?;
+        self.buf = buf;
         self.buf.clear();
         self.blocks += 1;
         if self.blocks == 1 {
@@ -198,6 +238,11 @@ impl ChunkWriter {
         if self.len == 0 {
             return Err(ChunkError::Empty);
         }
+        if self.file.is_none()
+            && let Some(packs) = self.packs.take()
+        {
+            return self.append_to(&packs);
+        }
         if !self.buf.is_empty() {
             self.flush_block()?;
         }
@@ -208,13 +253,11 @@ impl ChunkWriter {
             logical_len: self.len,
             blake3: digest,
         };
-        self.file
-            .write_all(&footer.encode())
-            .map_err(|e| ChunkError::io(&self.staging_path, e))?;
+        let r = self.file()?.write_all(&footer.encode());
+        r.map_err(|e| ChunkError::io(&self.staging_path, e))?;
         self.failpoint(CrashPoint::BeforeSync)?;
-        self.file
-            .sync_all()
-            .map_err(|e| ChunkError::io(&self.staging_path, e))?;
+        let r = self.file()?.sync_all();
+        r.map_err(|e| ChunkError::io(&self.staging_path, e))?;
         self.failpoint(CrashPoint::BeforeLink)?;
 
         ensure_dir(&self.dirs)?;
@@ -244,6 +287,34 @@ impl ChunkWriter {
     }
 }
 
+impl ChunkWriter {
+    fn append_to(mut self, packs: &Packs) -> Result<ChunkInfo, ChunkError> {
+        self.finished = true; // there is no staging file to clean up
+        let id = self.header.chunk_id;
+        let digest = *self.hasher.finalize().as_bytes();
+        let record = Record::new(self.header, digest, &[&self.held]);
+        self.held = Vec::new();
+        let (tx, rx) = mpsc::sync_channel(1);
+        packs.append(
+            record,
+            Box::new(move |r| {
+                let _ = tx.send(r);
+            }),
+        );
+        rx.recv()
+            .map_err(|e| ChunkError::io(&self.final_path, std::io::Error::other(e)))??;
+        Ok(ChunkInfo {
+            chunk_id: id,
+            len: self.len,
+            digest: Checksum::new(ChecksumAlgorithm::Blake3, digest.to_vec())
+                .map_err(|e| ChunkError::InvalidArgument(e.to_string()))?,
+            path: packs
+                .find(id)?
+                .map_or_else(PathBuf::new, |(p, _)| p.path.clone()),
+        })
+    }
+}
+
 /// Create `chunks/xx` if missing and make its name durable. The common case
 /// (it exists) costs one failed system call.
 fn ensure_dir([parent, child]: &[PathBuf; 2]) -> Result<(), ChunkError> {
@@ -257,7 +328,7 @@ fn ensure_dir([parent, child]: &[PathBuf; 2]) -> Result<(), ChunkError> {
 
 impl Drop for ChunkWriter {
     fn drop(&mut self) {
-        if !self.finished && !self.crashed {
+        if !self.finished && !self.crashed && self.file.is_some() {
             let _ = fs::remove_file(&self.staging_path);
         }
     }

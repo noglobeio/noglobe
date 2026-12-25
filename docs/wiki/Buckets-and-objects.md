@@ -41,7 +41,8 @@ simultaneous requests wins; the others get `412 PreconditionFailed`.
 ## Deleting
 
 There is no trash and no versioning yet: a deleted object is gone for users at
-once. The space of large objects is freed after 24 hours; until then the chunk
+once. The space of large objects is freed after 24 hours, or sooner with
+[`keep_deleted_hours`](Configuration.md#storage); until then the chunk
 files still exist on disk, which can help in an emergency but is not a backup.
 
 ## Previews

@@ -1,0 +1,73 @@
+<main id="main">
+<section class="hero"><div class="wrap">
+<h1>Object storage for your own servers</h1>
+<p class="lead">noglobe stores files behind the S3 API that your tools already speak. One program holds the storage engine, the replicated metadata, the S3 API and the web console.</p>
+<div class="actions"><a class="btn" href="docs/quick-start.html">Start a server</a><a class="btn btn--quiet" href="docs/index.html">Read the documentation</a></div>
+<img class="shot shot--dark" src="console-dark.png" width="2560" height="1600" alt="The noglobe console showing the contents of a bucket" fetchpriority="high">
+<img class="shot shot--light" src="console-light.png" width="2560" height="1600" alt="The noglobe console showing the contents of a bucket" loading="lazy">
+</div></section>
+
+<section class="band"><div class="wrap split">
+<div><h2>Your S3 tools work unchanged</h2>
+<p>Point the AWS CLI, boto3, the AWS SDKs or rclone at your own address. Uploads in parts, presigned addresses, conditional writes, checksums and bucket policies behave as they do on S3.</p>
+<p>What is not supported is refused with a clear error, never silently ignored. <a href="docs/s3-api.html">See every operation</a></p></div>
+<div class="code"><button class="copy" type="button">Copy</button><pre><code>export AWS_ENDPOINT_URL=https://storage.example.com
+
+aws s3 mb s3://photos
+aws s3 cp holiday.jpg s3://photos/2026/
+aws s3 presign s3://photos/2026/holiday.jpg --expires-in 3600</code></pre></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+<h2>A server can die without taking data with it</h2>
+<p>In a cluster, every object is stored as three full copies on three different nodes. An upload is confirmed once two of them have it safely on disk. Any node answers any request, and when one fails the others elect a new leader and restore the missing copies on their own.</p>
+<svg class="diagram" viewBox="0 0 1060 300" role="img" aria-label="A client writes to one of three nodes. The data is copied to the other two nodes and confirmed when two nodes have it on disk.">
+<rect class="box" x="1" y="110" width="150" height="80" rx="8"/><text x="76" y="146" text-anchor="middle">Application</text><text class="dim" x="76" y="167" text-anchor="middle">any S3 client</text>
+<path class="flow" d="M151 150H360" stroke-width="2"/><path class="flow" d="M352 144l9 6-9 6" stroke-width="2"/><text class="dim" x="255" y="138" text-anchor="middle">1. upload</text>
+<rect class="box" x="362" y="90" width="230" height="120" rx="8"/><text x="382" y="120">Node 1</text>
+<rect class="hot" x="382" y="140" width="80" height="46" rx="5"/><text x="422" y="168" text-anchor="middle">object</text><text class="dim" x="478" y="168">on disk</text>
+<path class="flow" d="M592 130C700 130 700 60 800 60" stroke-width="2"/><path class="flow" d="M792 54l9 6-9 6" stroke-width="2"/><path class="flow" d="M592 170C700 170 700 240 800 240" stroke-width="2"/><path class="flow" d="M792 234l9 6-9 6" stroke-width="2"/><text class="dim" x="700" y="154" text-anchor="middle">2. copies over mutual TLS</text>
+<rect class="box" x="802" y="1" width="257" height="120" rx="8"/><text x="822" y="31">Node 2</text><rect class="hot" x="822" y="51" width="80" height="46" rx="5"/><text x="862" y="79" text-anchor="middle">object</text><text class="dim" x="918" y="79">3. confirmed</text>
+<rect class="box" x="802" y="179" width="257" height="120" rx="8"/><text x="822" y="209">Node 3</text><rect class="hot" x="822" y="229" width="80" height="46" rx="5"/><text x="862" y="257" text-anchor="middle">object</text><text class="dim" x="918" y="257">third copy</text>
+</svg>
+<p style="margin:40px 0 0"><a href="docs/cluster.html">How a cluster is set up, and what happens when a node fails</a></p>
+</div></section>
+
+<section class="band"><div class="wrap">
+<h2>Tested by killing it</h2>
+<p>We ended the server processes of a three-node cluster with <code>kill -9</code>, four times, while clients kept writing. Then every confirmed object was read back.</p>
+<div class="proof"><div><b>16,152</b><span>confirmed uploads during the test</span></div><div><b>0</b><span>of them lost or damaged</span></div><div><b>3.0 s</b><span>longest pause until writes went on</span></div></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+<h2>Fast, with every write flushed to disk</h2>
+<p>The same computer, the same limits, the same objects: one server with 4 CPUs and 4 GiB of memory, 32 parallel requests.</p>
+{{BARS}}
+<p class="note">Measured on {{BENCH_DATE}} with Grafana k6. Not every system flushes to disk before it confirms; the tables show which ones do, and where noglobe is slower. <a href="docs/performance.html">All results, limits and how to repeat them</a></p>
+</div></section>
+
+<section class="band"><div class="wrap split">
+<div><h2>The console comes with it</h2>
+<p>Browse and preview files, manage users and keys, write policies with live checking and try them out before anyone depends on them. It is part of the server and uses the same port, so there is nothing else to install.</p>
+<p><a href="docs/console.html">What the console can do</a></p></div>
+<div><img class="shot shot--dark" src="policy-dark.png" width="2560" height="1600" alt="Editing an access policy in the console" loading="lazy"><img class="shot shot--light" src="policy-light.png" width="2560" height="1600" alt="Editing an access policy in the console" loading="lazy"></div>
+</div></section>
+
+<section class="band"><div class="wrap">
+<h2>Security is on from the first start</h2>
+<div class="facts" style="margin-top:40px">
+<div><h3>No default password</h3><p>The first account is created on the server itself. Administrators must use a second factor.</p></div>
+<div><h3>Policies you know</h3><p>JSON policies in the AWS format for users, groups, buckets and service accounts, with a simulator.</p></div>
+<div><h3>Single sign-on</h3><p>OpenID Connect, with groups from your provider mapped to groups in noglobe.</p></div>
+<div><h3>Modern encryption in transit</h3><p>TLS 1.3 with a post-quantum key exchange for clients that support it, and mutual TLS between nodes.</p></div>
+<div><h3>Checked on every read</h3><p>Each block carries a checksum. A damaged copy is set aside and replaced from a good one.</p></div>
+<div><h3>Nothing deleted by accident</h3><p>Disks are never formatted on their own, and removing a node or a disk is always a person's decision.</p></div>
+</div>
+</div></section>
+
+<section class="band"><div class="wrap">
+<h2>What it does not do yet</h2>
+<p>noglobe is young. There is no versioning, object lock, lifecycle rules, encryption at rest or erasure coding yet, and it has no long history in production. If you need those today, choose a system that has them.</p>
+<div class="actions"><a class="btn" href="docs/comparison.html">Compare it with others</a><a class="btn btn--quiet" href="docs/limits.html">Read the full list of limits</a></div>
+</div></section>
+</main>

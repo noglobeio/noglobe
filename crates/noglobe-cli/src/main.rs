@@ -133,6 +133,7 @@ enum DiskCommand {
 }
 
 fn main() -> ExitCode {
+    noglobe_server::startup::keep_files_private();
     tracing_subscriber::fmt()
         .with_env_filter(
             tracing_subscriber::EnvFilter::try_from_env("NOGLOBE_LOG")

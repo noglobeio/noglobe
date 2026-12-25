@@ -4,9 +4,11 @@
 #
 #   ./ramp.sh noglobe rustfs minio seaweedfs garage
 #
-# Four phases, each on a fresh server: reading and writing 64 KiB with up to
-# 16,000 connections, reading 4 KiB, and writing 16 MiB with up to 1,024
-# connections, which puts pressure on memory.
+# Phases, each on a fresh server and an empty volume: reading and writing
+# 64 KiB and reading 4 KiB with up to 16,000 connections; reading and writing
+# 16 MiB with up to 1,024 and 256 MiB with up to 256, which puts pressure on
+# memory. What a step has written is deleted before the next one.
+# Choose some of them with PHASES="get-16m put-16m".
 # Results: results/ramp.jsonl, and live in Grafana ("Limits").
 cd "$(dirname "$0")"
 export LIB=1
@@ -22,9 +24,17 @@ phase() { # system, op, size, steps
   docker inspect -f "$1 $2 $3: running={{.State.Running}} out_of_memory={{.State.OOMKilled}} exit={{.State.ExitCode}}" bench-server | tee -a results/ramp-state.txt
   docker stats --no-stream --format "$1 $2 $3: memory after {{.MemUsage}}" bench-server | tee -a results/ramp-state.txt
 }
+HUGE=${HUGE:-1,4,16,64,256}
 for system in "$@"; do
-  phase "$system" get 65536 $SMALL
-  phase "$system" put 65536 $SMALL
-  phase "$system" get 4096 $SMALL
-  phase "$system" put 16777216 $LARGE
+  for p in ${PHASES:-get-64k put-64k get-4k get-16m put-16m get-256m put-256m}; do
+    case $p in
+      get-64k) phase "$system" get 65536 $SMALL ;;
+      put-64k) phase "$system" put 65536 $SMALL ;;
+      get-4k) phase "$system" get 4096 $SMALL ;;
+      get-16m) phase "$system" get 16777216 $LARGE ;;
+      put-16m) phase "$system" put 16777216 $LARGE ;;
+      get-256m) phase "$system" get 268435456 $HUGE ;;
+      put-256m) SECS=4 phase "$system" put 268435456 1,4,16,64 ;;
+    esac
+  done
 done

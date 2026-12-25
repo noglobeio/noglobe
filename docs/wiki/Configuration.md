@@ -63,6 +63,12 @@ placed:
 In a standalone server the metadata database lives on the **first** disk only.
 See [Backup and recovery](Backup-and-recovery.md).
 
+## `[storage]`
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `keep_deleted_hours` | 24 | Hours until the space of deleted and overwritten objects is freed, 1 to 24. Running downloads of a deleted object can finish in this time. Use the same value on every node |
+
 ## `[auth]`
 
 | Setting | Default | Meaning |

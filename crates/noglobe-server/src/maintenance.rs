@@ -10,14 +10,15 @@ use std::time::Duration;
 
 use noglobe_core::id::{ChunkId, DiskId, IntentId};
 use noglobe_core::manifest::{ChunkLayout, ChunkRef, VersionBody};
+use noglobe_core::time::Timestamp;
 use noglobe_core::topology::FailureDomainLevel;
-use noglobe_meta::apply::{DiskRef, GcEntry, missing_replicas};
+use noglobe_meta::apply::{DiskRef, GC_DELAY_NANOS, GcEntry, missing_replicas};
 use noglobe_meta::{Command, CommandError, Outcome};
 use tokio::runtime::Handle;
 
 use crate::cluster::{chunks_by_intent, verified};
 use crate::objects::{
-    Candidate, Place, candidates, copy_chunk, locate, remove_all, remove_replica,
+    Candidate, Place, candidates, copy_chunk, locate, remove_replica, remove_replicas,
 };
 use crate::state::AppState;
 
@@ -104,7 +105,10 @@ async fn collect_garbage(
     lost: &[DiskId],
     report: &mut Report,
 ) -> anyhow::Result<()> {
-    let now = state.clock.now();
+    // Entries fall due after GC_DELAY; a shorter time looks that much ahead.
+    let keep = i64::from(state.config.storage.keep_deleted_hours) * 3600 * 1_000_000_000;
+    let early = GC_DELAY_NANOS.saturating_sub(keep).max(0);
+    let now = Timestamp(state.clock.now().0.saturating_add(early));
     loop {
         let due = state.meta.read(move |v| v.gc_due(now, PAGE)).await?;
         let full = due.len() == PAGE;
@@ -112,13 +116,15 @@ async fn collect_garbage(
         let done = tokio::task::spawn_blocking(move || {
             // An entry stays queued until every replica is gone; a disk that
             // is only unreachable is asked again later.
-            let gone = |e: &GcEntry| {
+            let replicas = |e: &GcEntry| {
                 let targets = e.targets.iter().filter(|t| !lost.contains(&t.disk_id));
-                let replicas: Vec<_> = targets.map(|t| (t.disk_id, e.chunk_id)).collect();
-                remove_all(&s, &rt, &replicas)
+                let id = e.chunk_id;
+                targets.map(|t| (t.disk_id, id)).collect::<Vec<_>>()
             };
+            let all: Vec<_> = due.iter().flat_map(replicas).collect();
+            let left = remove_replicas(&s, &rt, &all);
             due.into_iter()
-                .filter(gone)
+                .filter(|e| !replicas(e).iter().any(|r| left.contains(r)))
                 .map(|e| (e.due, e.chunk_id))
                 .collect::<Vec<_>>()
         })

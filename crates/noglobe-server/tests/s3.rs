@@ -85,16 +85,18 @@ fn b64(b: &[u8]) -> String {
 async fn uploads_wait_for_their_turn() {
     let e = env().await;
     let c = root(&e).await;
-    let uploads = c.state.uploads.clone();
-    let all = u32::try_from(uploads.available_permits()).unwrap();
-    let busy = uploads.acquire_many_owned(all).await.unwrap();
+    let mut busy = Vec::new();
+    for s in [&c.state.uploads, &c.state.small_uploads] {
+        let all = u32::try_from(s.available_permits()).unwrap();
+        busy.push(s.clone().acquire_many_owned(all).await.unwrap());
+    }
     let small = tokio::spawn({
         let c = c.clone();
         async move { c.put("/bkt/small", b"x").await.status }
     });
     let large = tokio::spawn({
         let c = c.clone();
-        async move { c.put("/bkt/large", &data(100_000)).await.status }
+        async move { c.put("/bkt/large", &data(2_000_000)).await.status }
     });
     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
     assert!(!small.is_finished() && !large.is_finished());
@@ -667,6 +669,26 @@ async fn deleted_data_is_reclaimed_after_the_recovery_window() {
 }
 
 #[tokio::test]
+async fn deleted_data_can_be_kept_for_a_shorter_time() {
+    let e = env_with(
+        "[auth]\nip_threshold = 1000\n[storage]\nkeep_deleted_hours = 1\n",
+        true,
+    )
+    .await;
+    let c = root(&e).await;
+    c.put("/bkt/small", &data(20_000)).await;
+    c.put("/bkt/large", &data(2_000_000)).await;
+    c.send("DELETE", "/bkt/small", &[], b"").await;
+    c.send("DELETE", "/bkt/large", &[], b"").await;
+    e.state.clock.advance_secs(3500);
+    maintenance::run_once(&e.state).await.unwrap();
+    assert_eq!(files(&e), 2, "kept for the configured hour");
+    e.state.clock.advance_secs(200);
+    let r = maintenance::run_once(&e.state).await.unwrap();
+    assert_eq!((r.deleted_chunks, files(&e)), (2, 0));
+}
+
+#[tokio::test]
 async fn small_objects_live_in_the_metadata() {
     let e = env().await;
     let c = root(&e).await;
@@ -814,6 +836,8 @@ async fn two_disks_survive_damage_to_one() {
         flip(p);
     }
     std::fs::remove_file(&paths[0]).unwrap();
+    // While it is still open here, a deleted file keeps its (good) data.
+    state.stores[0].forget(id);
     assert!(c.get("/bkt/k").await.body == body);
     flip(&paths[1]);
     let r = c
@@ -825,4 +849,33 @@ async fn two_disks_survive_damage_to_one() {
     );
     // Losing the last good copy never returns wrong bytes.
     assert!(c.get("/bkt/k").await.body.len() < body.len());
+
+    // The same for an object inside a pack.
+    let body = data(200_000);
+    c.put("/bkt/small", &body).await;
+    let id = state.stores[0]
+        .list()
+        .unwrap()
+        .into_iter()
+        .find(|x| *x != id);
+    let places = [0, 1].map(|i| state.stores[i].locate(id.unwrap()).unwrap());
+    let flip = |(path, at): &(std::path::PathBuf, u64)| {
+        use std::os::unix::fs::FileExt;
+        let f = std::fs::File::options()
+            .read(true)
+            .write(true)
+            .open(path)
+            .unwrap();
+        let mut b = [0];
+        f.read_exact_at(&mut b, at + 70_000).unwrap();
+        f.write_all_at(&[b[0] ^ 1], at + 70_000).unwrap();
+    };
+    for p in &places {
+        flip(p);
+        assert!(c.get("/bkt/small").await.body == body);
+        flip(p);
+    }
+    places.iter().for_each(flip);
+    let r = c.get("/bkt/small").await;
+    assert!(r.status != StatusCode::OK || r.body.len() < body.len());
 }

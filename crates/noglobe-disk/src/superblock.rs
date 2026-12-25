@@ -24,8 +24,10 @@ pub const MAX_BODY_LEN: u32 = 64 * 1024;
 const HEADER_LEN: usize = 16;
 const TRAILER_LEN: usize = 4;
 
-/// Disk layout/format version this build reads and writes.
-pub const DISK_FORMAT_VERSION: u32 = 1;
+/// Disk layout/format version this build writes. Version 2 added `packs/`.
+pub const DISK_FORMAT_VERSION: u32 = 2;
+/// Oldest version this build opens; [`crate::Disk::upgrade`] brings it up to date.
+pub const OLDEST_FORMAT_VERSION: u32 = 1;
 /// Default size of an integrity block inside chunk files (CRC32C per block).
 pub const DEFAULT_CHUNK_BLOCK_SIZE: u32 = 64 * 1024;
 

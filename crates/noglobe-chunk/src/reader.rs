@@ -4,32 +4,83 @@ use std::fs::File;
 use std::io::{ErrorKind, Write};
 use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::ChunkId;
 
 use crate::ChunkError;
 use crate::format::{self, BLOCK_CRC_LEN, FOOTER_LEN, Footer, HEADER_LEN, Header};
+use crate::pack::{Pack, Place, RECORD_HEADER};
 
 /// An open, structurally validated chunk. Construction checks header CRC,
 /// identity, footer CRC and exact file length; every read additionally
 /// verifies the CRC of each block it touches.
 #[derive(Debug)]
 pub struct ChunkReader {
-    chunk: Opened,
+    chunk: Arc<Opened>,
     buf: Vec<u8>,
 }
 
+/// The part of an open chunk that several readers can share.
 #[derive(Debug)]
-struct Opened {
-    file: File,
+pub(crate) struct Opened {
+    file: Source,
     path: PathBuf,
+    /// Where block 0 begins.
+    body: u64,
     header: Header,
     footer: Footer,
 }
 
+#[derive(Debug)]
+enum Source {
+    Own(File),
+    Pack(Arc<Pack>),
+}
+
+impl Source {
+    fn file(&self) -> &File {
+        match self {
+            Self::Own(f) => f,
+            Self::Pack(p) => &p.file,
+        }
+    }
+}
+
 impl Opened {
-    fn open(path: &Path, expected: ChunkId) -> Result<Self, ChunkError> {
+    /// A chunk inside a pack; `None` if its space was freed.
+    pub(crate) fn in_pack(
+        pack: Arc<Pack>,
+        place: Place,
+        expected: ChunkId,
+    ) -> Result<Option<Self>, ChunkError> {
+        let path = pack.path.clone();
+        let corrupt = |reason| ChunkError::Corrupt {
+            chunk_id: expected,
+            path: path.clone(),
+            reason,
+        };
+        let found = pack
+            .header(place.offset())
+            .map_err(|e| ChunkError::io(&path, e))?
+            .map_err(corrupt)?;
+        let Some((header, footer)) = found else {
+            return Ok(None);
+        };
+        if header.chunk_id != expected {
+            return Err(corrupt(format!("record holds chunk {}", header.chunk_id)));
+        }
+        Ok(Some(Self {
+            file: Source::Pack(pack),
+            path,
+            body: place.offset() + RECORD_HEADER as u64,
+            header,
+            footer,
+        }))
+    }
+
+    pub(crate) fn open(path: &Path, expected: ChunkId) -> Result<Self, ChunkError> {
         let file = match File::open(path) {
             Ok(f) => f,
             Err(e) if e.kind() == ErrorKind::NotFound => {
@@ -71,8 +122,9 @@ impl Opened {
             )));
         }
         Ok(Self {
-            file,
+            file: Source::Own(file),
             path: path.to_path_buf(),
+            body: HEADER_LEN as u64,
             header,
             footer,
         })
@@ -89,16 +141,21 @@ impl Opened {
     /// Append the data of block `i` to `out` after checking its CRC. On an
     /// error `out` may contain unchecked bytes.
     fn append_block(&self, i: u64, out: &mut Vec<u8>) -> Result<(), ChunkError> {
+        self.append_block_with(i, out, File::read_exact_at)
+    }
+
+    fn append_block_with(
+        &self,
+        i: u64,
+        out: &mut Vec<u8>,
+        read: impl FnOnce(&File, &mut [u8], u64) -> std::io::Result<()>,
+    ) -> Result<(), ChunkError> {
         let b = u64::from(self.header.block_size);
         let data_len = (self.footer.logical_len - i * b).min(b) as usize;
         let start = out.len();
         out.resize(start + data_len + BLOCK_CRC_LEN, 0);
-        self.file
-            .read_exact_at(
-                &mut out[start..],
-                format::block_offset(i, self.header.block_size),
-            )
-            .map_err(|e| ChunkError::io(&self.path, e))?;
+        let at = self.body + i * (b + BLOCK_CRC_LEN as u64);
+        read(self.file.file(), &mut out[start..], at).map_err(|e| ChunkError::io(&self.path, e))?;
         let (data, crc) = out[start..].split_at(data_len);
         if crc != crc32c::crc32c(data).to_le_bytes() {
             return Err(self.corrupt(format!("block {i} checksum mismatch")));
@@ -108,12 +165,31 @@ impl Opened {
     }
 }
 
+#[cfg(target_os = "linux")]
+fn read_without_waiting(file: &File, buf: &mut [u8], at: u64) -> std::io::Result<()> {
+    use rustix::io::{ReadWriteFlags, preadv2};
+    let wanted = buf.len();
+    let mut parts = [std::io::IoSliceMut::new(buf)];
+    // Fails, or returns less, when something would have to come from the disk.
+    let n = preadv2(file, &mut parts, at, ReadWriteFlags::NOWAIT)?;
+    if n == wanted {
+        Ok(())
+    } else {
+        Err(ErrorKind::WouldBlock.into())
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+fn read_without_waiting(_: &File, _: &mut [u8], _: u64) -> std::io::Result<()> {
+    Err(ErrorKind::Unsupported.into())
+}
+
 impl ChunkReader {
-    pub(crate) fn open(path: &Path, expected: ChunkId) -> Result<Self, ChunkError> {
-        Ok(Self {
-            chunk: Opened::open(path, expected)?,
+    pub(crate) fn new(chunk: Arc<Opened>) -> Self {
+        Self {
+            chunk,
             buf: Vec::new(),
-        })
+        }
     }
 
     #[must_use]
@@ -166,6 +242,23 @@ impl ChunkReader {
 
     /// Verified bytes `[offset, offset + len)`.
     pub fn read(&self, offset: u64, len: u64) -> Result<Vec<u8>, ChunkError> {
+        self.read_with(offset, len, File::read_exact_at)
+    }
+
+    /// Like [`Self::read`], but only if the operating system has the data in
+    /// memory, so that this never waits for the disk. `None` means "read it
+    /// the normal way", whatever the reason.
+    #[must_use]
+    pub fn read_from_memory(&self, offset: u64, len: u64) -> Option<Vec<u8>> {
+        self.read_with(offset, len, read_without_waiting).ok()
+    }
+
+    fn read_with(
+        &self,
+        offset: u64,
+        len: u64,
+        read: impl Fn(&File, &mut [u8], u64) -> std::io::Result<()>,
+    ) -> Result<Vec<u8>, ChunkError> {
         let blocks = self.blocks(offset, len)?;
         if len == 0 {
             return Ok(Vec::new());
@@ -176,7 +269,7 @@ impl ChunkReader {
         let span = (blocks.end - blocks.start) * b;
         let mut out = Vec::with_capacity(span as usize + BLOCK_CRC_LEN);
         for i in blocks {
-            self.chunk.append_block(i, &mut out)?;
+            self.chunk.append_block_with(i, &mut out, &read)?;
         }
         out.truncate(skip + len as usize);
         if skip > 0 {

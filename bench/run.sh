@@ -125,8 +125,8 @@ run_ab() { # needs PYTHON with boto3 for presigned addresses
       f0=$(flushes)
       load -v "$PWD/tmp:/b:ro" httpd:2.4-alpine ab -q -k -t "${SECS:-4}" -n 100000000 -c $c "${extra[@]}" "$url" > tmp/ab.out 2>&1 || true
       f1=$(flushes)
-      awk -v l="$1" -v op=$op -v s=$size -v c=$c -v fl=$((f1 - f0)) '/^Requests per/{r=$4}/^Failed/{f=$3}/^Non-2xx/{n=$3}/^ *50%/{a=$2}/^ *99%/{b=$2}/^Complete req/{q=$3}
-        END{printf "%-18s %-3s %8d B  c=%-3d %9.0f req/s  p50 %4d ms  p99 %5d ms  bad %d  flushes/req %.2f\n",l,op,s,c,r,a,b,f+n,(q?fl/q:0)}' tmp/ab.out | tee -a results/ab.txt
+      awk -v l="$1" -v op=$op -v s=$size -v c=$c -v fl=$((f1 - f0)) '/^Requests per/{r=$4}/^Failed/{f=$3}/^Non-2xx/{n=$3}/^ *50%/{a=$2}/^ *99%/{b=$2}/^Complete req/{q=$3}/^Time per request.*\(mean\)$/{m=$4}
+        END{printf "%-18s %-3s %8d B  c=%-3d %9.0f req/s  mean %8.2f ms  p50 %4d ms  p99 %5d ms  bad %d  flushes/req %.2f\n",l,op,s,c,r,m,a,b,f+n,(q?fl/q:0)}' tmp/ab.out | tee -a results/ab.txt
     done; done
   done
 }

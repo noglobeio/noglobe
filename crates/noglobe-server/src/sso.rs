@@ -400,15 +400,26 @@ async fn finish(
         .filter(|g| p.group_mappings.contains_key(g))
         .collect();
 
+    // An unusable name (empty here) ends in `invalid_name` if a user would have
+    // to be created; for known users it does not matter.
+    let user_name = noglobe_iam::model::new_name("user", &user_name).unwrap_or_default();
+    let users = state.meta.read(|v| v.users()).await?;
+    // A name that differs from an existing one only in case counts as that
+    // one, and is therefore taken.
+    let user_name = match users
+        .iter()
+        .find(|u| u.name != user_name && u.name.to_lowercase() == user_name.to_lowercase())
+    {
+        Some(u) => u.name.to_string(),
+        None => user_name,
+    };
     let out = iam(
         state,
         IamCommand::SsoSignIn {
             provider: id.to_string(),
             issuer: p.issuer.clone(),
             subject,
-            // Only used when a user is created; an unusable name (empty
-            // here) then ends in `invalid_name`.
-            user_name: noglobe_iam::model::new_name("user", &user_name).unwrap_or_default(),
+            user_name,
             external_groups,
             at,
         },

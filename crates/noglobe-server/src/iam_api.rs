@@ -262,6 +262,24 @@ struct CreateUserBody {
     groups: Vec<String>,
 }
 
+/// Names keep their case, but `Root` next to `root` would only help to
+/// mislead whoever reads a list or a log.
+fn lookalike<'a>(name: &str, mut existing: impl Iterator<Item = &'a str>) -> bool {
+    let lower = name.to_lowercase();
+    existing.any(|e| e != name && e.to_lowercase() == lower)
+}
+
+fn refuse_lookalike<'a>(name: &str, existing: impl Iterator<Item = &'a str>) -> ApiResult<()> {
+    if lookalike(name, existing) {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            "EntityAlreadyExists",
+            format!("a name that differs from {name:?} only in upper and lower case exists"),
+        ));
+    }
+    Ok(())
+}
+
 async fn create_user(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
     let c = split(req).await?;
     let a = authn(&state, &c).await?;
@@ -275,6 +293,8 @@ async fn create_user(State(state): State<Arc<AppState>>, req: Request) -> ApiRes
     for g in &b.groups {
         authorize_admin(&state, &a, c.ip, "iam:AddUserToGroup", &group_arn(g)).await?;
     }
+    let users = state.meta.read(|v| v.users()).await?;
+    refuse_lookalike(&b.name, users.iter().map(|u| u.name.as_str()))?;
     let now = state.clock.now();
     let mut user = UserRecord::new(&b.name, now);
     if let Some(pw) = b.password {
@@ -805,6 +825,8 @@ async fn create_group(State(state): State<Arc<AppState>>, req: Request) -> ApiRe
     let mut b: NameBody = parse(&c.body)?;
     b.name = new_name("group", &b.name).map_err(ApiError::bad_request)?;
     let a = require(&state, &c, a, "CreateGroup", &group_arn(&b.name)).await?;
+    let groups = state.meta.read(|v| v.groups()).await?;
+    refuse_lookalike(&b.name, groups.iter().map(|g| g.name.as_str()))?;
     run(
         &state,
         &a,

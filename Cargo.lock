@@ -1548,6 +1548,8 @@ dependencies = [
  "noglobe-core",
  "noglobe-disk",
  "proptest",
+ "redb",
+ "rustix",
  "tempfile",
  "thiserror",
  "tracing",

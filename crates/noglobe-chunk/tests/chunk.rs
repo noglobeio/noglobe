@@ -198,7 +198,7 @@ fn dropping_unfinished_writer_removes_staging() {
     w.write(&[1; 200_000]).unwrap();
     drop(w);
     assert_eq!(count_files(&d.path().join("staging")), 0);
-    assert!(!s.contains(id));
+    assert!(!s.contains(id).unwrap());
 }
 
 #[test]
@@ -303,6 +303,50 @@ fn whole_and_partial_reads_agree() {
 }
 
 #[test]
+fn chunks_kept_open_are_still_verified_and_forgotten_in_time() {
+    let d = tempfile::tempdir().unwrap();
+    let s = store(d.path()).keep_open(4);
+    let data = payload(200_000, 3);
+    let infos: Vec<_> = (0..20).map(|_| write_chunk(&s, &data, 9000)).collect();
+    for _ in 0..3 {
+        for i in &infos {
+            let r = s.open_shared(i.chunk_id).unwrap();
+            assert_eq!(r.read(0, r.len()).unwrap(), data);
+            let r = s.already_open(i.chunk_id).unwrap();
+            // Whether it is in memory is up to the system; never wrong data.
+            assert!(
+                r.read_from_memory(5, 150_000)
+                    .is_none_or(|b| b == data[5..150_005])
+            );
+        }
+    }
+    let open = infos
+        .iter()
+        .filter(|i| s.already_open(i.chunk_id).is_some());
+    assert!(open.count() <= 4);
+
+    // Damage to a file that is open is noticed by the next read.
+    let damaged = infos.last().unwrap();
+    let mut bytes = fs::read(&damaged.path).unwrap();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 1;
+    fs::write(&damaged.path, &bytes).unwrap();
+    let r = s.open_shared(damaged.chunk_id).unwrap();
+    assert!(r.read(0, r.len()).unwrap_err().is_corruption());
+    assert!(r.read_from_memory(0, r.len()).is_none());
+
+    // Neither quarantined nor removed chunks are served from an open file.
+    s.quarantine(damaged.chunk_id, "test").unwrap();
+    let removed = infos[18].chunk_id;
+    s.open_shared(removed).unwrap();
+    s.remove(removed).unwrap();
+    for id in [damaged.chunk_id, removed] {
+        assert!(s.already_open(id).is_none());
+        assert!(matches!(s.open_shared(id), Err(ChunkError::NotFound(_))));
+    }
+}
+
+#[test]
 fn missing_chunk_is_not_found() {
     let d = tempfile::tempdir().unwrap();
     let s = store(d.path());
@@ -374,7 +418,7 @@ fn crash_at_every_point_preserves_invariants() {
             point,
             CrashPoint::AfterLinkBeforeDirSync | CrashPoint::BeforeStagingUnlink
         );
-        assert_eq!(s.contains(id), linked, "{point:?}");
+        assert_eq!(s.contains(id).unwrap(), linked, "{point:?}");
         if linked {
             assert_eq!(read_all(&s, id).unwrap(), data);
         }

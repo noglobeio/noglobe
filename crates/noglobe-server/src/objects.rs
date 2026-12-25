@@ -16,14 +16,14 @@
 //! In a cluster a replica may live on another node; the writer and reader
 //! below treat both kinds alike.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::{Body, BodyDataStream};
 use bytes::Bytes;
 use futures_util::StreamExt;
-use noglobe_chunk::{ChunkReader, ChunkStore, ChunkWriter};
+use noglobe_chunk::{ChunkReader, ChunkStore, ChunkWriter, PACK_MAX};
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::{ChunkId, DiskId, IntentId, NodeId, ObjectId, UploadId};
 use noglobe_core::manifest::{
@@ -43,7 +43,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::cluster::{NewChunk, Peer, RemoteWriter};
-use crate::state::AppState;
+use crate::state::{AppState, UPLOAD_UNIT};
 
 /// Bytes handed to the disk thread at a time.
 const BATCH: usize = 1024 * 1024;
@@ -214,20 +214,7 @@ pub fn candidates(state: &AppState, chunk: ChunkId, spread: FailureDomainLevel) 
 
 /// Delete one replica. `false` means it may still exist.
 pub fn remove_replica(state: &AppState, rt: &Handle, disk: DiskId, chunk: ChunkId) -> bool {
-    let r = match locate(state, disk) {
-        None => Err("the disk is not reachable".to_string()),
-        Some(Place::Here(i)) => state.stores[i]
-            .remove(chunk)
-            .map(|_| ())
-            .map_err(|e| e.to_string()),
-        Some(Place::There(p)) => rt
-            .block_on(p.remove_chunk(disk, chunk))
-            .map_err(|e| e.to_string()),
-    };
-    if let Err(e) = &r {
-        tracing::warn!(error = %e, disk_id = %disk, chunk_id = %chunk, "cannot delete a replica now");
-    }
-    r.is_ok()
+    remove_all(state, rt, &[(disk, chunk)])
 }
 
 // ------------------------------------------------------------- payload in
@@ -404,23 +391,33 @@ impl Source {
     }
 
     /// Receive a small payload completely and verify it.
-    async fn collect(mut self) -> Result<(Bytes, Checksum, Option<Checksum>), S3Error> {
-        let mut verifier = self.take_verifier();
-        let mut data = Vec::with_capacity(usize::try_from(self.len()).unwrap_or(0));
+    async fn collect(mut self) -> Result<Small, S3Error> {
+        let verifier = self.take_verifier();
         let mut pieces = Vec::new();
-        loop {
-            let more = self.next(&mut pieces).await?;
-            for b in pieces.drain(..) {
-                verifier.update(&b);
-                data.extend_from_slice(&b);
-            }
-            if !more {
-                break;
-            }
-        }
+        while self.next(&mut pieces).await? {}
         let trailers = self.trailers()?;
-        let (md5, checksum) = verifier.finish(&trailers)?;
-        Ok((data.into(), md5, checksum))
+        let len: usize = pieces.iter().map(Bytes::len).sum();
+        let check = move || {
+            let mut verifier = verifier;
+            let mut digest = blake3::Hasher::new();
+            for b in &pieces {
+                verifier.update(b);
+                digest.update(b);
+            }
+            let (md5, checksum) = verifier.finish(&trailers)?;
+            Ok(Small {
+                len: len as u64,
+                pieces,
+                md5,
+                checksum,
+                digest: *digest.finalize().as_bytes(),
+            })
+        };
+        if len < PARALLEL {
+            check()
+        } else {
+            tokio::task::spawn_blocking(check).await.map_err(internal)?
+        }
     }
 
     async fn next(&mut self, out: &mut Vec<Bytes>) -> Result<bool, S3Error> {
@@ -433,6 +430,32 @@ impl Source {
                 }
                 None => Ok(false),
             },
+        }
+    }
+}
+
+/// A verified payload in memory.
+struct Small {
+    pieces: Vec<Bytes>,
+    len: u64,
+    md5: Checksum,
+    checksum: Option<Checksum>,
+    /// BLAKE3
+    digest: [u8; 32],
+}
+
+impl Small {
+    fn into_bytes(mut self) -> Bytes {
+        match self.pieces.len() {
+            1 => self.pieces.remove(0),
+            _ => self.pieces.concat().into(),
+        }
+    }
+
+    fn digest(&self) -> Checksum {
+        Checksum {
+            algorithm: ChecksumAlgorithm::Blake3,
+            digest: self.digest.to_vec(),
         }
     }
 }
@@ -517,27 +540,12 @@ impl Sink {
                 Err(e) => tracing::warn!(error = %e, disk_id = %c.disk, "cannot create chunk"),
             }
         }
-        self.require(writers.len())?;
+        require(self.quorum, writers.len())?;
         Ok(OpenChunk {
             id: chunk.id,
             writers,
             len: 0,
         })
-    }
-
-    fn require(&self, replicas: usize) -> Result<(), S3Error> {
-        if replicas < self.quorum {
-            tracing::error!(
-                replicas,
-                required = self.quorum,
-                "too few replicas can be written"
-            );
-            return Err(S3Error::new(
-                Code::SlowDown,
-                "not enough disks are available to store the object safely; please retry",
-            ));
-        }
-        Ok(())
     }
 
     fn write(&mut self, mut data: Bytes) -> Result<(), S3Error> {
@@ -575,7 +583,7 @@ impl Sink {
                 }
                 _ => true,
             });
-            self.require(c.writers.len())?;
+            require(self.quorum, c.writers.len())?;
             c.len += now.len() as u64;
             if c.len == self.chunk_size {
                 self.close(c)?;
@@ -625,7 +633,7 @@ impl Sink {
                 Err(e) => tracing::warn!(error = %e, %disk_id, "chunk not durable"),
             }
         }
-        self.require(replicas.len())?;
+        require(self.quorum, replicas.len())?;
         if let Some(digest) = digest {
             self.chunks.push(ChunkRef {
                 chunk_id: c.id,
@@ -648,11 +656,50 @@ impl Sink {
 
 /// Try to delete every one of `replicas`; `true` if all are gone.
 pub fn remove_all(state: &AppState, rt: &Handle, replicas: &[(DiskId, ChunkId)]) -> bool {
-    let mut gone = true;
-    for (disk, chunk) in replicas {
-        gone &= remove_replica(state, rt, *disk, *chunk);
+    remove_replicas(state, rt, replicas).is_empty()
+}
+
+/// Delete many replicas; returns those that may still exist.
+pub fn remove_replicas(
+    state: &AppState,
+    rt: &Handle,
+    replicas: &[(DiskId, ChunkId)],
+) -> HashSet<(DiskId, ChunkId)> {
+    let mut left = HashSet::new();
+    let mut here: HashMap<usize, Vec<(DiskId, ChunkId)>> = HashMap::new();
+    let mut there = Vec::new();
+    for &(disk, chunk) in replicas {
+        match locate(state, disk) {
+            Some(Place::Here(i)) => here.entry(i).or_default().push((disk, chunk)),
+            Some(Place::There(p)) => there.push((p, disk, chunk)),
+            None => {
+                left.insert((disk, chunk));
+            }
+        }
     }
-    gone
+    for (i, of_disk) in here {
+        let ids: Vec<ChunkId> = of_disk.iter().map(|(_, c)| *c).collect();
+        if let Err(e) = state.stores[i].remove_all(&ids) {
+            tracing::warn!(error = %e, chunks = ids.len(), "cannot delete replicas now");
+            left.extend(of_disk);
+        }
+    }
+    // Several at once, so that the node can share flushes between them.
+    let failed = rt.block_on(
+        futures_util::stream::iter(there)
+            .map(|(p, disk, chunk)| async move {
+                let r = p.remove_chunk(disk, chunk).await;
+                r.err().map(|e| (e, disk, chunk))
+            })
+            .buffer_unordered(32)
+            .filter_map(std::future::ready)
+            .collect::<Vec<_>>(),
+    );
+    for (e, disk, chunk) in failed {
+        tracing::warn!(error = %e, disk_id = %disk, chunk_id = %chunk, "cannot delete a replica now");
+        left.insert((disk, chunk));
+    }
+    left
 }
 
 type WriteJob = JoinHandle<(Sink, Result<(), S3Error>)>;
@@ -742,6 +789,11 @@ async fn store(
         );
         return Err((e, true));
     };
+    let (copies, quorum) = (usize::from(copies), usize::from(write_quorum));
+    if (1..=PACK_MAX).contains(&source.len()) {
+        let wanted = (copies, quorum);
+        return store_small(state, source, object_id, intent_id, intent, policy, wanted).await;
+    }
     let mut pump = Pump {
         writing: None,
         hashing: None,
@@ -753,8 +805,8 @@ async fn store(
             intent_id,
             intent: Some(intent),
             policy,
-            copies: usize::from(copies),
-            quorum: usize::from(write_quorum),
+            copies,
+            quorum,
             chunk_size: chunk_size(source.len()),
             open: None,
             chunks: Vec::new(),
@@ -815,11 +867,143 @@ async fn store(
     done.await.unwrap_or_else(|e| Err((internal(e), false)))
 }
 
+/// Like [`store`] for a payload that fits into a pack: no thread waits for
+/// the network or the disk, and every replica is written at the same time.
+async fn store_small(
+    state: &Arc<AppState>,
+    source: Source,
+    object_id: ObjectId,
+    intent_id: IntentId,
+    intent: oneshot::Receiver<Result<(), S3Error>>,
+    policy: DurabilityPolicy,
+    (copies, quorum): (usize, usize),
+) -> Result<Stored, (S3Error, bool)> {
+    let begun = async {
+        let small = source.collect().await?;
+        intent.await.map_err(|_| internal("intent task ended"))??;
+        Ok(small)
+    };
+    let small = begun.await.map_err(|e| (e, true))?;
+    let chunk = NewChunk {
+        id: ChunkId::generate(),
+        object: object_id,
+        intent: intent_id,
+        max: PACK_MAX,
+    };
+    let digest = small.digest();
+    let (len, md5, checksum) = (small.len, small.md5.clone(), small.checksum.clone());
+    let small = Arc::new(small);
+    let mut whole: Option<Bytes> = None;
+    let mut all = candidates(state, chunk.id, policy.spread).into_iter();
+    let (mut touched, mut replicas, mut failed) = (Vec::new(), Vec::new(), Vec::new());
+    // A replica that fails is replaced while there are other disks.
+    while replicas.len() < copies {
+        let round: Vec<_> = all.by_ref().take(copies - replicas.len()).collect();
+        if round.is_empty() {
+            break;
+        }
+        let mut jobs = futures_util::stream::FuturesUnordered::new();
+        for c in round {
+            touched.push((c.disk, chunk.id));
+            let job = match c.place {
+                Place::Here(i) => {
+                    let (tx, rx) = oneshot::channel();
+                    let pieces: Vec<&[u8]> = small.pieces.iter().map(|b| &b[..]).collect();
+                    let done = Box::new(move |r| {
+                        let _ = tx.send(r);
+                    });
+                    let ids = (chunk.id, chunk.object, chunk.intent);
+                    state.stores[i].append(ids, small.digest, &pieces, done);
+                    futures_util::future::Either::Left(async move {
+                        let r = rx.await.map_err(|e| e.to_string());
+                        r.and_then(|r| r.map_err(|e| e.to_string()))
+                    })
+                }
+                Place::There(p) => {
+                    let data = whole
+                        .get_or_insert_with(|| match &small.pieces[..] {
+                            [one] => one.clone(),
+                            many => many.concat().into(),
+                        })
+                        .clone();
+                    let want = digest.clone();
+                    futures_util::future::Either::Right(async move {
+                        match p.put_chunk(c.disk, chunk, data).await {
+                            Ok(got) if got == want => Ok(()),
+                            Ok(_) => Err("the node stored different bytes".into()),
+                            Err(e) => Err(e.to_string()),
+                        }
+                    })
+                }
+            };
+            jobs.push(async move { (c.disk, job.await) });
+        }
+        while let Some((disk, r)) = jobs.next().await {
+            match r {
+                Ok(()) => replicas.push(state.target(disk)),
+                Err(e) => {
+                    tracing::warn!(error = %e, disk_id = %disk, "chunk not durable");
+                    failed.push((disk, chunk.id));
+                }
+            }
+        }
+    }
+    if let Err(e) = require(quorum, replicas.len()) {
+        let (s, rt) = (state.clone(), Handle::current());
+        let gone = tokio::task::spawn_blocking(move || remove_all(&s, &rt, &touched)).await;
+        return Err((e, gone.unwrap_or(false)));
+    }
+    if !failed.is_empty() {
+        // It may exist after all, for example when only the answer was lost.
+        let (s, rt) = (state.clone(), Handle::current());
+        tokio::task::spawn_blocking(move || remove_all(&s, &rt, &failed));
+    }
+    Ok(Stored {
+        size: len,
+        md5,
+        checksum,
+        chunks: vec![ChunkRef {
+            chunk_id: chunk.id,
+            offset: 0,
+            len,
+            digest,
+            layout: ChunkLayout::Replicated { replicas },
+        }],
+        touched,
+    })
+}
+
+/// Fails unless enough replicas could be written.
+fn require(quorum: usize, replicas: usize) -> Result<(), S3Error> {
+    if replicas < quorum {
+        tracing::error!(
+            replicas,
+            required = quorum,
+            "too few replicas can be written"
+        );
+        return Err(S3Error::new(
+            Code::SlowDown,
+            "not enough disks are available to store the object safely; please retry",
+        ));
+    }
+    Ok(())
+}
+
 /// Wait for permission to receive an upload. The body is not read meanwhile,
 /// so waiting clients cost next to no memory. They are served in order, and
 /// turned away only when the wait would exceed what clients accept.
-async fn upload_slot(state: &AppState) -> Result<tokio::sync::OwnedSemaphorePermit, S3Error> {
-    let slot = state.uploads.clone().acquire_owned();
+async fn upload_slot(
+    state: &AppState,
+    len: u64,
+) -> Result<tokio::sync::OwnedSemaphorePermit, S3Error> {
+    let slot = if len <= PACK_MAX {
+        // Received pieces, the record made of them, and bookkeeping.
+        let units = (2 * len).div_ceil(UPLOAD_UNIT) + 1;
+        let units = u32::try_from(units).unwrap_or(1);
+        state.small_uploads.clone().acquire_many_owned(units)
+    } else {
+        state.uploads.clone().acquire_many_owned(1)
+    };
     match tokio::time::timeout(UPLOAD_WAIT, slot).await {
         Ok(Ok(slot)) => Ok(slot),
         _ => Err(Code::SlowDown.into()),
@@ -835,7 +1019,7 @@ async fn write_with_intent<T>(
     policy: DurabilityPolicy,
     publish: impl FnOnce(IntentId, Stored) -> (Command, T),
 ) -> Result<T, S3Error> {
-    let _slot = upload_slot(state).await?;
+    let _slot = upload_slot(state, source.len()).await?;
     let intent_id = IntentId::generate();
     let begin = Command::BeginIntent {
         intent_id,
@@ -964,15 +1148,17 @@ async fn put_inline(
     condition: Option<WriteCondition>,
     source: Source,
 ) -> Result<Written, S3Error> {
-    let _slot = upload_slot(state).await?;
-    let (payload, md5, checksum) = source.collect().await?;
-    let size = payload.len() as u64;
+    let _slot = upload_slot(state, source.len()).await?;
+    let small = source.collect().await?;
+    let (size, md5, checksum) = (small.len, small.md5.clone(), small.checksum.clone());
     let chunk = ChunkRef {
         chunk_id: ChunkId::generate(),
         offset: 0,
         len: size,
-        digest: digest(&payload),
-        layout: ChunkLayout::Inline { payload },
+        digest: small.digest(),
+        layout: ChunkLayout::Inline {
+            payload: small.into_bytes(),
+        },
     };
     let created_at = new.at;
     let (data, written) = new.finish(size, md5, checksum, vec![chunk]);
@@ -1190,6 +1376,16 @@ impl ObjectReader {
             self.pieces.pop_front();
             return Some(r);
         }
+        if self.job.is_none()
+            && let Some(b) = self
+                .pieces
+                .front()
+                .and_then(|p| from_memory(&self.state, p))
+        {
+            self.pieces.pop_front();
+            self.remaining -= b.len() as u64;
+            return Some(Ok(b));
+        }
         self.start();
         let r = match self.job.take()?.await {
             Ok((cursor, r)) => {
@@ -1238,6 +1434,30 @@ fn inline_piece(c: &ChunkRef, payload: &Bytes, offset: u64, len: u64) -> Result<
     Ok(payload.slice(at..at + len))
 }
 
+/// Largest piece that is checked and copied without a thread of its own.
+const AT_ONCE: u64 = 256 * 1024;
+
+/// A piece of a chunk that was read recently and is still in memory. Handing
+/// such a read to another thread costs more than the read itself.
+fn from_memory(state: &AppState, p: &Piece) -> Option<Bytes> {
+    let ChunkLayout::Replicated { replicas } = &p.chunk.layout else {
+        return None;
+    };
+    if p.len > AT_ONCE {
+        return None;
+    }
+    replicas.iter().find_map(|t| {
+        let Place::Here(i) = locate(state, t.disk_id)? else {
+            return None;
+        };
+        let r = state.stores[i].already_open(p.chunk.chunk_id)?;
+        if r.len() != p.chunk.len || r.digest() != p.chunk.digest {
+            return None;
+        }
+        r.read_from_memory(p.offset, p.len).map(Bytes::from)
+    })
+}
+
 /// Open some replica that has not failed yet, preferring this node's own.
 fn open_replica(
     state: &AppState,
@@ -1263,7 +1483,7 @@ fn open_replica(
             Place::There(p) => return Ok((disk, Replica::There(p))),
             Place::Here(i) => i,
         };
-        match state.stores[i].open(id) {
+        match state.stores[i].open_shared(id) {
             Ok(r) if r.len() == chunk.len && r.digest() == chunk.digest => {
                 return Ok((disk, Replica::Here(Box::new(r))));
             }
@@ -1305,6 +1525,9 @@ fn read_piece(
             }
             Err(e) => {
                 tracing::error!(error = %e, disk_id = %disk, "replica failed");
+                if let Some(Place::Here(i)) = locate(state, disk) {
+                    state.stores[i].forget(id);
+                }
                 cursor.failed.push((id, disk));
             }
         }

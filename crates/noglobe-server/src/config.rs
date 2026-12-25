@@ -21,11 +21,30 @@ pub struct Config {
     #[serde(default)]
     pub log: LogConfig,
     #[serde(default)]
+    pub storage: StorageConfig,
+    #[serde(default)]
     pub security: SecurityConfig,
     #[serde(default)]
     pub auth: AuthConfig,
     /// Required with `mode = "distributed"`, refused otherwise.
     pub cluster: Option<ClusterConfig>,
+}
+
+#[derive(Debug, Clone, Copy, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct StorageConfig {
+    /// Hours before the data of deleted and overwritten objects is removed
+    /// from the disks, 1 to 24. Downloads that were already running when the
+    /// object was deleted can finish in this time. The same on every node.
+    pub keep_deleted_hours: u8,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            keep_deleted_hours: 24,
+        }
+    }
 }
 
 /// Membership of this node in a cluster (ADR-016).
@@ -239,6 +258,9 @@ impl Config {
                 return invalid("mode = \"distributed\" needs a [cluster] section");
             }
             (Some(c), Mode::Distributed) => c.validate().map_err(ConfigError::Invalid)?,
+        }
+        if !(1..=24).contains(&self.storage.keep_deleted_hours) {
+            return invalid("storage.keep_deleted_hours must be between 1 and 24");
         }
         if self.s3.tls_cert_file.is_some() != self.s3.tls_key_file.is_some() {
             return invalid("s3.tls_cert_file and s3.tls_key_file belong together");

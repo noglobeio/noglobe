@@ -142,9 +142,9 @@ export function handleSummary(data) {
     const failed = (m[`http_req_failed{scenario:${n}}`] || { values: { rate: 0 } }).values.rate;
     const rps = count / SECS;
     const bytes = ["PUT", "GET", "MIXED"].includes(op) ? SIZES[size] : 0;
-    return { system: E.SYSTEM, op, size, vus: vus(size), rps, mib_s: (rps * bytes) / (1 << 20), p50: t["p(50)"], p95: t["p(95)"], p99: t["p(99)"], max: t.max, failed };
+    return { system: E.SYSTEM, op, size, vus: vus(size), rps, mib_s: (rps * bytes) / (1 << 20), mean: t.avg, p50: t["p(50)"], p95: t["p(95)"], p99: t["p(99)"], max: t.max, failed };
   });
   const f = (x, w, d = 0) => (x === undefined ? "–" : x.toFixed(d)).padStart(w);
-  const text = rows.map((r) => `${(r.system || "").padEnd(18)} ${(r.op + " " + r.size).padEnd(15)} ${f(r.rps, 8)} req/s ${f(r.mib_s, 7)} MiB/s  p50 ${f(r.p50, 7, 1)}  p95 ${f(r.p95, 7, 1)}  p99 ${f(r.p99, 7, 1)} ms  failed ${f(r.failed * 100, 5, 2)} %`).join("\n");
+  const text = rows.map((r) => `${(r.system || "").padEnd(18)} ${(r.op + " " + r.size).padEnd(15)} ${f(r.rps, 8)} req/s ${f(r.mib_s, 7)} MiB/s  mean ${f(r.mean, 7, 1)}  p50 ${f(r.p50, 7, 1)}  p95 ${f(r.p95, 7, 1)}  p99 ${f(r.p99, 7, 1)} ms  failed ${f(r.failed * 100, 5, 2)} %`).join("\n");
   return { stdout: `${text}\n`, [E.OUT || "/results/last.json"]: JSON.stringify(rows) };
 }

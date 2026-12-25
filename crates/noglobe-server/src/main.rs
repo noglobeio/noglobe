@@ -26,6 +26,7 @@ struct Args {
 
 fn main() -> ExitCode {
     let args = Args::parse();
+    startup::keep_files_private();
     let config = match Config::load(&args.config) {
         Ok(c) => c,
         Err(e) => {

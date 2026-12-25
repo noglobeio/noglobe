@@ -11,17 +11,21 @@
 //!   durable by fsyncing the parent directory before `finish` returns.
 //! * Publication into `chunks/` never replaces an existing file.
 //! * Every byte returned by a read has been verified against its block CRC.
-//! * Writers hold at most one block of payload in memory.
+//! * Chunks up to 1 MiB are collected in memory and appended to a *pack*, where
+//!   many of them share one flush ([`pack`]). Larger ones are written as they
+//!   arrive, with one block of payload in memory.
 //!
 //! The API is synchronous; async callers run it on a blocking pool.
 
 pub mod error;
 pub mod format;
+pub mod pack;
 pub mod reader;
 pub mod store;
 pub mod writer;
 
 pub use error::ChunkError;
+pub use pack::PACK_MAX;
 pub use reader::ChunkReader;
 pub use store::{ChunkStore, StagingReport};
 pub use writer::{ChunkInfo, ChunkWriter, CrashPoint};

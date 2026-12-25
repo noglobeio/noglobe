@@ -162,6 +162,19 @@ writeFileSync(`${out}docs/search.json`, JSON.stringify(index));
 
 // ---------------------------------------------------------- landing page
 
-writeFileSync(`${out}index.html`, page({ title: "noglobe – self-hosted S3 object storage", description: "Object storage for your own servers: S3-compatible, replicated, consistent, with a console built in. One program, written in Rust.", body: read(`${here}src/index.html`) }));
+// Bars come from the published measurements, never typed in by hand.
+const csv = read(`${root}docs/benchmarks/results.csv`).trim().split("\n").map((l) => l.match(/("([^"]|"")*"|[^,]*)(,|$)/g).map((c) => c.replace(/,$/, "").replace(/^"|"$/g, "")));
+const col = (r, n) => r[csv[0].indexOf(n)];
+const NAMES = { noglobe: "noglobe", rustfs: "RustFS", minio: "MinIO", garage: "Garage", seaweedfs: "SeaweedFS" };
+const chart = (title, op, size) => {
+  const rows = csv.slice(1).filter((r) => col(r, "setup") === "1 node" && col(r, "tool") === "k6" && col(r, "operation") === op && col(r, "object_size") === size && NAMES[col(r, "system")])
+    .map((r) => [col(r, "system"), +col(r, "requests_per_second")]).sort((a, b) => b[1] - a[1]);
+  if (!rows.length) throw new Error(`no measurements for ${op} ${size}`);
+  return `<div><h3>${title}</h3>${rows.map(([s, v]) => `<div class="bar${s === "noglobe" ? " bar--us" : ""}"><span>${NAMES[s]}</span><i style="--v:${((100 * v) / rows[0][1]).toFixed(1)}"></i><em>${Math.round(v).toLocaleString("en")}</em></div>`).join("")}</div>`;
+};
+const bars = `<div class="bars">${chart("Uploads per second, 4 KiB", "PUT", "4KiB")}${chart("Downloads per second, 4 KiB", "GET", "4KiB")}${chart("Uploads per second, 1 MiB", "PUT", "1MiB")}${chart("Downloads per second, 1 MiB", "GET", "1MiB")}</div>`;
+const benchDate = read(`${root}docs/benchmarks/date.txt`).trim();
+
+writeFileSync(`${out}index.html`, page({ title: "noglobe – self-hosted S3 object storage", description: "Object storage for your own servers: S3-compatible, replicated, consistent, with a console built in. One program, written in Rust.", body: read(`${here}src/index.html`).replace("{{BARS}}", bars).replace("{{BENCH_DATE}}", benchDate) }));
 writeFileSync(`${out}404.html`, page({ title: "Not found – noglobe", description: "This page does not exist.", body: `<main id="main" class="wrap lost"><h1>This page does not exist</h1><p>The address may have changed.</p><a class="btn" href="/docs/index.html">Open the documentation</a></main>` }));
 console.log(`${files.length + 3} pages`);

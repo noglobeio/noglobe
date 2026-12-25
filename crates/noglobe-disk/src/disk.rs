@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 
 use crate::DiskError;
+use crate::fsutil::write_atomic;
 use crate::layout::{LAYOUT_DIRS, Layout};
-use crate::superblock::{DISK_FORMAT_VERSION, Superblock};
+use crate::layout::{SUPERBLOCK_BACKUP, SUPERBLOCK_PRIMARY};
+use crate::superblock::{DISK_FORMAT_VERSION, OLDEST_FORMAT_VERSION, Superblock};
 
 /// Result of reading one superblock slot.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -98,6 +100,47 @@ impl Disk {
     pub fn health(&self) -> &SuperblockHealth {
         &self.health
     }
+
+    /// Record in the superblock that the disk may contain everything version
+    /// [`DISK_FORMAT_VERSION`] allows, so that older builds refuse it instead
+    /// of overlooking data. Changes no data. A missing or damaged copy of the
+    /// superblock stays as it is.
+    pub fn upgrade(&mut self) -> Result<(), DiskError> {
+        if self.superblock.format_version == DISK_FORMAT_VERSION {
+            return Ok(());
+        }
+        let from = self.superblock.format_version;
+        let mut new = self.superblock.clone();
+        new.format_version = DISK_FORMAT_VERSION;
+        let root = self.layout.root();
+        let bytes = new.encode().map_err(|e| DiskError::CorruptSuperblock {
+            path: root.to_path_buf(),
+            reason: e.to_string(),
+        })?;
+        for name in [SUPERBLOCK_PRIMARY, SUPERBLOCK_BACKUP] {
+            if SlotStatus::read(&root.join(name))?.valid().is_some() {
+                write_atomic(root, name, &bytes)?;
+            }
+        }
+        tracing::info!(target: "audit", event = "disk.upgrade", path = %root.display(), from, to = DISK_FORMAT_VERSION, "disk format upgraded");
+        self.superblock = new;
+        Ok(())
+    }
+}
+
+/// A crash during [`Disk::upgrade`] leaves copies that differ only in their
+/// version; the newer one counts.
+fn newer<'a>(a: &'a Superblock, b: &'a Superblock) -> Option<&'a Superblock> {
+    let (old, new) = if a.format_version <= b.format_version {
+        (a, b)
+    } else {
+        (b, a)
+    };
+    let same = Superblock {
+        format_version: new.format_version,
+        ..old.clone()
+    };
+    (same == *new).then_some(new)
 }
 
 /// Open a formatted disk. Never formats, repairs or creates layout entries
@@ -109,8 +152,11 @@ pub fn open(path: &Path) -> Result<Disk, DiskError> {
     }
     let report = inspect(&root)?;
     let superblock = match (report.primary.valid(), report.backup.valid()) {
-        (Some(p), Some(b)) if p != b => return Err(DiskError::SuperblockMismatch(root)),
-        (Some(sb), _) | (None, Some(sb)) => sb.clone(),
+        (Some(p), Some(b)) => match newer(p, b) {
+            Some(sb) => sb.clone(),
+            None => return Err(DiskError::SuperblockMismatch(root)),
+        },
+        (Some(sb), None) | (None, Some(sb)) => sb.clone(),
         (None, None) => {
             if let SlotStatus::Corrupt { reason } = &report.primary {
                 return Err(DiskError::CorruptSuperblock {
@@ -127,7 +173,7 @@ pub fn open(path: &Path) -> Result<Disk, DiskError> {
             return Err(DiskError::NotFormatted(root));
         }
     };
-    if superblock.format_version != DISK_FORMAT_VERSION {
+    if !(OLDEST_FORMAT_VERSION..=DISK_FORMAT_VERSION).contains(&superblock.format_version) {
         return Err(DiskError::UnsupportedFormat {
             path: root,
             found: superblock.format_version,

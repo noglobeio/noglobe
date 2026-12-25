@@ -24,8 +24,8 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use futures_util::{StreamExt, TryStreamExt};
-use noglobe_chunk::{ChunkError, ChunkStore, ChunkWriter};
-use noglobe_core::checksum::Checksum;
+use noglobe_chunk::{ChunkError, ChunkStore, ChunkWriter, PACK_MAX};
+use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::{ChunkId, ClusterId, DiskId, IntentId, ObjectId};
 use noglobe_meta::group::{Barrier, BoxFuture, Forward, GroupConfig, Reply};
 use noglobe_meta::state_machine::Snapshot;
@@ -198,6 +198,31 @@ impl Peer {
         self.call(&path, &intents, Duration::from_secs(120)).await
     }
 
+    /// Write a small replica on this node; returns the digest it stored.
+    pub async fn put_chunk(
+        &self,
+        disk: DiskId,
+        chunk: NewChunk,
+        data: Bytes,
+    ) -> Result<Checksum, CallError> {
+        let url = self.new_chunk_url(disk, chunk);
+        let r = self
+            .send(self.http.put(url).timeout(IO_TIMEOUT).body(data))
+            .await?;
+        let bytes = r.bytes().await.map_err(|e| self.error(&e))?;
+        postcard::from_bytes(&bytes).map_err(|e| CallError::Transport(self.id, e.to_string()))
+    }
+
+    fn new_chunk_url(&self, disk: DiskId, chunk: NewChunk) -> String {
+        format!(
+            "{}?object={}&intent={}&max={}",
+            self.chunk_url(disk, chunk.id),
+            chunk.object,
+            chunk.intent,
+            chunk.max
+        )
+    }
+
     /// Start writing a replica on this node.
     pub fn write_chunk(
         self: &Arc<Self>,
@@ -217,13 +242,7 @@ impl Peer {
                     None => Some((Err(std::io::Error::other("abandoned")), rx)),
                 }
             });
-            let url = format!(
-                "{}?object={}&intent={}&max={}",
-                me.chunk_url(disk, chunk.id),
-                chunk.object,
-                chunk.intent,
-                chunk.max
-            );
+            let url = me.new_chunk_url(disk, chunk);
             let r = me
                 .send(me.http.put(url).body(reqwest::Body::wrap_stream(body)))
                 .await?;
@@ -875,14 +894,16 @@ async fn on_disk<T: Send + 'static>(
     f: impl FnOnce() -> Result<T, ChunkError> + Send + 'static,
 ) -> Answer<T> {
     let r = tokio::task::spawn_blocking(f).await.map_err(failed)?;
-    r.map_err(|e| {
-        let status = match e {
-            ChunkError::NotFound(_) => StatusCode::NOT_FOUND,
-            ChunkError::AlreadyExists(_) => StatusCode::CONFLICT,
-            _ => StatusCode::INTERNAL_SERVER_ERROR,
-        };
-        Refusal(status, e.to_string())
-    })
+    r.map_err(refusal)
+}
+
+fn refusal(e: ChunkError) -> Refusal {
+    let status = match e {
+        ChunkError::NotFound(_) => StatusCode::NOT_FOUND,
+        ChunkError::AlreadyExists(_) => StatusCode::CONFLICT,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    Refusal(status, e.to_string())
 }
 
 async fn put_chunk(
@@ -897,6 +918,21 @@ async fn put_chunk(
     let object: ObjectId = arg("object")?.parse().map_err(bad)?;
     let intent: IntentId = arg("intent")?.parse().map_err(bad)?;
     let max: u64 = arg("max")?.parse().map_err(bad)?;
+    if max <= PACK_MAX {
+        let limit = usize::try_from(max).map_err(bad)?;
+        let data = axum::body::to_bytes(body, limit).await.map_err(bad)?;
+        let digest = blake3::hash(&data);
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let done = Box::new(move |r| {
+            let _ = tx.send(r);
+        });
+        l.stores[i].append((chunk, object, intent), *digest.as_bytes(), &[&data], done);
+        rx.await.map_err(failed)?.map_err(refusal)?;
+        return encode(&Checksum {
+            algorithm: ChecksumAlgorithm::Blake3,
+            digest: digest.as_bytes().to_vec(),
+        });
+    }
     let s = l.stores.clone();
     let mut w = on_disk(move || s[i].create(chunk, object, intent, max)).await?;
     let mut stream = body.into_data_stream();
@@ -943,7 +979,7 @@ async fn read(
         (Some(o), Some(n)) if *n <= 16 << 20 => (*o, *n),
         _ => return Err(bad("offset and len are required")),
     };
-    let data = on_disk(move || l.stores[i].open(chunk)?.read(offset, len)).await?;
+    let data = on_disk(move || l.stores[i].open_shared(chunk)?.read(offset, len)).await?;
     Ok(data.into_response())
 }
 

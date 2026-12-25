@@ -29,6 +29,10 @@ struct Args {
     /// Server as host:port.
     #[arg(long)]
     host: String,
+    /// Nodes of a cluster as host:port; connections are spread over them and
+    /// move on to the next one when a node fails. Default: only `--host`.
+    #[arg(long, value_delimiter = ',')]
+    nodes: Vec<String>,
     #[arg(long, env = "ACCESS_KEY")]
     access_key: String,
     #[arg(long, env = "SECRET_KEY")]
@@ -151,8 +155,11 @@ impl Load {
             .body(Full::new(body))?)
     }
 
-    async fn connect(&self) -> anyhow::Result<SendRequest<Full<Bytes>>> {
-        let tcp = timeout(CONNECT, TcpStream::connect(&self.args.host)).await??;
+    async fn connect(&self, slot: usize) -> anyhow::Result<SendRequest<Full<Bytes>>> {
+        let nodes = &self.args.nodes;
+        let to = nodes.get(slot % nodes.len().max(1));
+        let tcp = TcpStream::connect(to.unwrap_or(&self.args.host));
+        let tcp = timeout(CONNECT, tcp).await??;
         tcp.set_nodelay(true)?;
         let (sender, conn) = timeout(CONNECT, http1::handshake(TokioIo::new(tcp))).await??;
         tokio::spawn(conn);
@@ -182,16 +189,18 @@ impl Load {
         let window = &self.window[slot % self.window.len()];
         let fail = |why| *lock(window).failed.entry(why).or_default() += 1;
         let mut open: Option<SendRequest<Full<Bytes>>> = None;
+        let mut node = slot;
         while !self.stop.load(Ordering::Relaxed) {
             let mut c = match open.take() {
                 Some(c) => c,
-                None => match self.connect().await {
+                None => match self.connect(node).await {
                     Ok(c) => {
                         self.connected.fetch_add(1, Ordering::Relaxed);
                         c
                     }
                     Err(_) => {
                         fail("no connection");
+                        node += 1;
                         tokio::time::sleep(Duration::from_millis(200)).await;
                         continue;
                     }
@@ -206,7 +215,7 @@ impl Load {
             let (bucket, size) = (&self.args.bucket, self.args.size);
             let begun = Instant::now();
             let r = if read {
-                let path = format!("/{bucket}/ramp-{size}/{}", n % 64);
+                let path = format!("/{bucket}/ramp-{size}/{}", n % self.objects());
                 timeout(REQUEST, self.send(&mut c, Method::GET, &path, Bytes::new())).await
             } else {
                 let path = format!("/{bucket}/ramp-new/{n}");
@@ -245,6 +254,7 @@ impl Load {
                 open = Some(c);
             } else {
                 self.connected.fetch_sub(1, Ordering::Relaxed);
+                node += 1;
             }
         }
         if open.is_some() {
@@ -290,9 +300,42 @@ impl Load {
         *lock(&self.live) = s;
     }
 
+    /// How many different objects are read: 64, but at most 2 GiB in total.
+    fn objects(&self) -> u64 {
+        ((2 << 30) / self.args.size.max(1) as u64).clamp(1, 64)
+    }
+
+    /// Delete what a step has written, so that long tests do not fill the
+    /// disk. Not part of any measurement.
+    async fn clean(self: &Arc<Self>, written: std::ops::Range<u64>) {
+        let next = Arc::new(AtomicU64::new(written.start));
+        let tasks: Vec<_> = (0..32)
+            .map(|slot| {
+                let (load, next) = (self.clone(), next.clone());
+                tokio::spawn(async move {
+                    let mut c = load.connect(slot).await?;
+                    loop {
+                        let n = next.fetch_add(1, Ordering::Relaxed);
+                        if n >= written.end {
+                            return anyhow::Ok(());
+                        }
+                        let path = format!("/{}/ramp-new/{n}", load.args.bucket);
+                        let r = load.send(&mut c, Method::DELETE, &path, Bytes::new());
+                        if !matches!(timeout(REQUEST, r).await, Ok(Ok(_))) {
+                            c = load.connect(slot).await?;
+                        }
+                    }
+                })
+            })
+            .collect();
+        for t in tasks {
+            let _ = t.await;
+        }
+    }
+
     /// Create the bucket and the objects that are read.
     async fn prepare(&self) -> anyhow::Result<()> {
-        let mut c = self.connect().await.context("connecting")?;
+        let mut c = self.connect(0).await.context("connecting")?;
         let bucket = format!("/{}", self.args.bucket);
         let (s, _) = self
             .send(&mut c, Method::PUT, &bucket, Bytes::new())
@@ -301,7 +344,7 @@ impl Load {
             bail!("creating the bucket: {s}");
         }
         if self.args.op != "put" {
-            for i in 0..64 {
+            for i in 0..self.objects() {
                 let path = format!("{bucket}/ramp-{}/{i}", self.args.size);
                 let (s, _) = self
                     .send(&mut c, Method::PUT, &path, self.body.clone())
@@ -318,8 +361,11 @@ impl Load {
     async fn answers(&self) -> bool {
         let deadline = Instant::now() + Duration::from_secs(10);
         let bucket = format!("/{}", self.args.bucket);
-        while Instant::now() < deadline {
-            if let Ok(mut c) = self.connect().await {
+        for node in 0.. {
+            if Instant::now() >= deadline {
+                break;
+            }
+            if let Ok(mut c) = self.connect(node).await {
                 let r = self.send(&mut c, Method::HEAD, &bucket, Bytes::new());
                 if matches!(timeout(Duration::from_secs(5), r).await, Ok(Ok((s, _))) if s.is_success())
                 {
@@ -334,6 +380,7 @@ impl Load {
     async fn step(self: &Arc<Self>, clients: usize) -> anyhow::Result<bool> {
         self.stop.store(false, Ordering::Relaxed);
         self.take_window();
+        let first = self.serial.load(Ordering::Relaxed);
         let tasks: Vec<_> = (0..clients)
             .map(|i| tokio::spawn(self.clone().client(i)))
             .collect();
@@ -419,6 +466,9 @@ impl Load {
                 "  SERVER DOES NOT ANSWER ANY MORE"
             }
         );
+        if alive && self.args.op != "get" && self.args.size >= 1 << 20 {
+            self.clean(first..self.serial.load(Ordering::Relaxed)).await;
+        }
         Ok(alive && share < 50.0)
     }
 }
