@@ -39,7 +39,33 @@ pub struct AppState {
 /// Objects received at the same time; further uploads wait for their turn.
 const MAX_UPLOADS: usize = 256;
 pub const UPLOAD_UNIT: u64 = 4096;
-const SMALL_UPLOAD_MEMORY: u64 = 256 * 1024 * 1024;
+
+/// Memory for small uploads: a quarter of what this process may use.
+/// Clients that have to wait keep their data in buffers of the kernel, which
+/// are limited for the whole machine, so it must not be too little.
+fn small_upload_memory() -> u64 {
+    const MIB: u64 = 1024 * 1024;
+    (memory_limit().unwrap_or(1024 * MIB) / 4).clamp(64 * MIB, 4096 * MIB)
+}
+
+/// Limit of the control group (container, systemd unit) or of the machine.
+fn memory_limit() -> Option<u64> {
+    let read = |p: &str| std::fs::read_to_string(p).ok();
+    let group = [
+        "/sys/fs/cgroup/memory.max",
+        "/sys/fs/cgroup/memory/memory.limit_in_bytes",
+    ]
+    .iter()
+    .find_map(|p| read(p)?.trim().parse::<u64>().ok());
+    let machine = read("/proc/meminfo").and_then(|m| {
+        let kib = m.strip_prefix("MemTotal:")?.split_whitespace().next()?;
+        Some(kib.parse::<u64>().ok()? * 1024)
+    });
+    match (group, machine) {
+        (Some(a), Some(b)) => Some(a.min(b)),
+        (a, b) => a.or(b),
+    }
+}
 
 /// Wall clock with an adjustable offset (tests advance time through it).
 #[derive(Debug, Default)]
@@ -91,7 +117,7 @@ impl AppState {
             uploads: Arc::new(tokio::sync::Semaphore::new(MAX_UPLOADS)),
             md5: crate::hashing::Md5Queue::default(),
             small_uploads: Arc::new(tokio::sync::Semaphore::new(
-                usize::try_from(SMALL_UPLOAD_MEMORY / UPLOAD_UNIT).unwrap_or(1),
+                usize::try_from(small_upload_memory() / UPLOAD_UNIT).unwrap_or(1),
             )),
             config,
             stores,

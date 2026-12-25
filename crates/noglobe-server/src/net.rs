@@ -149,7 +149,7 @@ pub async fn serve(
     http.http1()
         .timer(TokioTimer::new())
         .header_read_timeout(HEADER_TIMEOUT)
-        .max_buf_size(64 * 1024);
+        .max_buf_size(16 * 1024);
     http.http2()
         .timer(TokioTimer::new())
         .max_concurrent_streams(256)

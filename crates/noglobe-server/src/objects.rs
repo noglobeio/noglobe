@@ -404,28 +404,30 @@ impl Source {
     /// Receive a small payload completely and verify it.
     async fn collect(mut self, state: &AppState) -> Result<Small, S3Error> {
         let mut verifier = self.take_verifier();
+        let len = usize::try_from(self.len()).unwrap_or(0);
+        // One allocation of the right size: the pieces are parts of larger
+        // buffers, which would stay in memory with them.
+        let mut data = Vec::with_capacity(len);
         let mut pieces = Vec::new();
-        while self.next(&mut pieces).await? {}
+        while self.next(&mut pieces).await? {
+            pieces.drain(..).for_each(|b| data.extend_from_slice(&b));
+        }
         let trailers = self.trailers()?;
-        let len: usize = pieces.iter().map(Bytes::len).sum();
+        let data = Bytes::from(data);
         let md5 = state
             .md5
-            .update(std::mem::take(&mut verifier.md5), pieces.clone());
+            .update(std::mem::take(&mut verifier.md5), data.clone());
         verifier.md5 = md5.await.ok_or_else(|| internal("lost hasher"))?;
         let check = move || {
             let mut verifier = verifier;
-            let mut digest = blake3::Hasher::new();
-            for b in &pieces {
-                verifier.update_rest(b);
-                digest.update(b);
-            }
+            verifier.update_rest(&data);
+            let digest = *blake3::hash(&data).as_bytes();
             let (md5, checksum) = verifier.finish(&trailers)?;
             Ok(Small {
-                len: len as u64,
-                pieces,
+                data,
                 md5,
                 checksum,
-                digest: *digest.finalize().as_bytes(),
+                digest,
             })
         };
         if len < PARALLEL {
@@ -451,8 +453,7 @@ impl Source {
 
 /// A verified payload in memory.
 struct Small {
-    pieces: Vec<Bytes>,
-    len: u64,
+    data: Bytes,
     md5: Checksum,
     checksum: Option<Checksum>,
     /// BLAKE3
@@ -460,13 +461,6 @@ struct Small {
 }
 
 impl Small {
-    fn into_bytes(mut self) -> Bytes {
-        match self.pieces.len() {
-            1 => self.pieces.remove(0),
-            _ => self.pieces.concat().into(),
-        }
-    }
-
     fn digest(&self) -> Checksum {
         Checksum {
             algorithm: ChecksumAlgorithm::Blake3,
@@ -742,7 +736,7 @@ impl Pump {
         Ok(())
     }
 
-    async fn push(&mut self, batch: Vec<Bytes>, size: usize) -> Result<(), S3Error> {
+    async fn push(&mut self, batch: Bytes) -> Result<(), S3Error> {
         self.settle().await?;
         let lost = || internal("lost writer");
         let mut sink = self.sink.take().ok_or_else(lost)?;
@@ -754,15 +748,15 @@ impl Pump {
             let md5 = state.md5.update(md5, data);
             let rest = async {
                 match rest {
-                    Some(data) if size >= PARALLEL => {
+                    Some(data) if data.len() >= PARALLEL => {
                         let job = tokio::task::spawn_blocking(move || {
-                            data.iter().for_each(|b| verifier.update_rest(b));
+                            verifier.update_rest(&data);
                             verifier
                         });
                         job.await.ok()
                     }
                     Some(data) => {
-                        data.iter().for_each(|b| verifier.update_rest(b));
+                        verifier.update_rest(&data);
                         Some(verifier)
                     }
                     None => Some(verifier),
@@ -774,7 +768,7 @@ impl Pump {
             Some(verifier)
         }));
         self.writing = Some(tokio::task::spawn_blocking(move || {
-            let r = batch.into_iter().try_for_each(|b| sink.write(b));
+            let r = sink.write(batch);
             (sink, r)
         }));
         Ok(())
@@ -847,18 +841,23 @@ async fn store(
         }),
     };
     let received = async {
-        let (mut batch, mut queued) = (Vec::new(), 0usize);
-        loop {
-            let before = batch.len();
-            let more = source.next(&mut batch).await?;
-            queued += batch[before..].iter().map(Bytes::len).sum::<usize>();
-            if queued >= BATCH || (!more && queued > 0) {
-                pump.push(std::mem::take(&mut batch), queued).await?;
-                queued = 0;
+        // Batches are copied together: the pieces are parts of larger
+        // buffers, and hashing is faster without seams.
+        let (mut batch, mut pieces) = (Vec::with_capacity(BATCH), Vec::new());
+        while source.next(&mut pieces).await? {
+            for mut b in pieces.drain(..) {
+                while !b.is_empty() {
+                    let now = b.split_to(b.len().min(BATCH - batch.len()));
+                    batch.extend_from_slice(&now);
+                    if batch.len() == BATCH {
+                        let full = std::mem::replace(&mut batch, Vec::with_capacity(BATCH));
+                        pump.push(full.into()).await?;
+                    }
+                }
             }
-            if !more {
-                break;
-            }
+        }
+        if !batch.is_empty() {
+            pump.push(batch.into()).await?;
         }
         pump.settle().await?;
         source.trailers()
@@ -923,9 +922,7 @@ async fn store_small(
         max: PACK_MAX,
     };
     let digest = small.digest();
-    let (len, md5, checksum) = (small.len, small.md5.clone(), small.checksum.clone());
-    let small = Arc::new(small);
-    let mut whole: Option<Bytes> = None;
+    let len = small.data.len() as u64;
     let mut all = candidates(state, chunk.id, policy.spread).into_iter();
     let (mut touched, mut replicas, mut failed) = (Vec::new(), Vec::new(), Vec::new());
     // A replica that fails is replaced while there are other disks.
@@ -940,24 +937,18 @@ async fn store_small(
             let job = match c.place {
                 Place::Here(i) => {
                     let (tx, rx) = oneshot::channel();
-                    let pieces: Vec<&[u8]> = small.pieces.iter().map(|b| &b[..]).collect();
                     let done = Box::new(move |r| {
                         let _ = tx.send(r);
                     });
                     let ids = (chunk.id, chunk.object, chunk.intent);
-                    state.stores[i].append(ids, small.digest, &pieces, done);
+                    state.stores[i].append(ids, small.digest, &[&small.data], done);
                     futures_util::future::Either::Left(async move {
                         let r = rx.await.map_err(|e| e.to_string());
                         r.and_then(|r| r.map_err(|e| e.to_string()))
                     })
                 }
                 Place::There(p) => {
-                    let data = whole
-                        .get_or_insert_with(|| match &small.pieces[..] {
-                            [one] => one.clone(),
-                            many => many.concat().into(),
-                        })
-                        .clone();
+                    let data = small.data.clone();
                     let want = digest.clone();
                     futures_util::future::Either::Right(async move {
                         match p.put_chunk(c.disk, chunk, data).await {
@@ -992,8 +983,8 @@ async fn store_small(
     }
     Ok(Stored {
         size: len,
-        md5,
-        checksum,
+        md5: small.md5,
+        checksum: small.checksum,
         chunks: vec![ChunkRef {
             chunk_id: chunk.id,
             offset: 0,
@@ -1029,7 +1020,7 @@ async fn upload_slot(
     len: u64,
 ) -> Result<tokio::sync::OwnedSemaphorePermit, S3Error> {
     let slot = if len <= PACK_MAX {
-        // Received pieces, the record made of them, and bookkeeping.
+        // The data, the record made of it, and bookkeeping.
         let units = (2 * len).div_ceil(UPLOAD_UNIT) + 1;
         let units = u32::try_from(units).unwrap_or(1);
         state.small_uploads.clone().acquire_many_owned(units)
@@ -1182,18 +1173,18 @@ async fn put_inline(
 ) -> Result<Written, S3Error> {
     let _slot = upload_slot(state, source.len()).await?;
     let small = source.collect(state).await?;
-    let (size, md5, checksum) = (small.len, small.md5.clone(), small.checksum.clone());
+    let size = small.data.len() as u64;
     let chunk = ChunkRef {
         chunk_id: ChunkId::generate(),
         offset: 0,
         len: size,
         digest: small.digest(),
         layout: ChunkLayout::Inline {
-            payload: small.into_bytes(),
+            payload: small.data,
         },
     };
     let created_at = new.at;
-    let (data, written) = new.finish(size, md5, checksum, vec![chunk]);
+    let (data, written) = new.finish(size, small.md5, small.checksum, vec![chunk]);
     let cmd = Command::PutInline {
         bucket,
         key,

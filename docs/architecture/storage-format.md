@@ -206,28 +206,26 @@ meta/groups/{group_id}/
     snapshots/CURRENT       selected snapshot name ‖ crc32c  (atomic replace)
 ```
 
-**Log segment** (`log_store.rs`): 32-byte header `NOGLOBLG` ‖ version u16 ‖
-6 reserved ‖ first_index u64 ‖ 4 reserved ‖ crc32c(bytes 0..28); then records
-`u32 len ‖ u32 crc32c(payload) ‖ payload`, payload = postcard(OpenRaft
-`Entry`) whose application data is a versioned `Command`. Records inside a
-segment have contiguous indexes starting at `first_index`; a new segment is
-started at 64 MiB (default) or when the next index is not contiguous.
-Records are written and fsynced by a dedicated IO thread in batches (group
-commit); a flush is acknowledged to OpenRaft only after `fdatasync`
-(`F_FULLFSYNC` on macOS). Reads re-verify the record CRC.
+**Log segment** (`log_store.rs`), version 2: a 32-byte header, `NOGLOBLG` ‖
+version u16 ‖ reserved (6) ‖ first_index u64 ‖ mark u32 ‖ crc32c of bytes
+[0, 28). Then records: mark u32 ‖ length u32 ‖ synced u32 ‖ crc32c of the payload
+u32 ‖ crc32c of these 16 bytes u32 ‖ postcard(entry). The mark is random for each
+segment; `synced` is the offset up to which the segment had been flushed when the
+record was written. Up to 4 MiB after the last record are filled with zeros in
+advance and end the log. Records of a segment have contiguous indexes starting at
+`first_index`; a new segment is started at 64 MiB. Version 1 (records of
+length ‖ crc32c ‖ payload up to the end of the file) is read, not appended to.
 
 **Recovery rules.**
-- A final record of the **last** segment that is incomplete or fails its
-  CRC with nothing after it is a torn tail and is truncated (it was never
-  acknowledged).
+- The log ends at the first incomplete or damaged record of the **last** segment
+  if no later record says that this place had been flushed. Such a write was
+  never confirmed; a power failure may have kept any part of it. What follows is
+  cut off.
 - A last segment shorter than its header (crash during creation) is removed.
 - Anything else (bad CRC followed by more data, damage in a non-final
   segment, an index gap, a missing leading segment detected through
   `start`/`purged`) is **corruption**: the log refuses to open. Nothing is
-  guessed or skipped. Known limitation: a power loss with unordered page
-  write-back inside the last unflushed batch can also produce "bad record
-  followed by data"; this fails safe (refuses to open) and needs an explicit
-  repair tool (M12) instead of silent truncation.
+  guessed or skipped.
 
 **State machine durability.** Apply transactions commit atomically (effects
 + applied log id + membership) but mostly without fsync; one in every 4096
@@ -257,5 +255,5 @@ enums, and fields are only ever appended with a schema version bump.
 | Chunk file | 1 | `noglobe_chunk::format::CHUNK_FORMAT_VERSION` |
 | Pack | 1 | `noglobe_chunk::pack` (`VERSION`) |
 | Metadata value schema | 1 | `noglobe_meta::codec::VALUE_SCHEMA_VERSION` |
-| Raft log segment | 1 | `noglobe_meta::log_store` (`SEG_VERSION`) |
+| Raft log segment | 2 (reads 1) | `noglobe_meta::log_store` (`SEG_VERSION`) |
 | State-machine snapshot | 1 | `noglobe_meta::snapshot` (`VERSION`) |
