@@ -1,0 +1,29 @@
+[package]
+name = "noglobe-meta"
+description = "Noglobe metadata engine: Raft log storage, redb state machine, metadata commands (ADR-002, ADR-014)."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+blake3.workspace = true
+noglobe-core.workspace = true
+noglobe-disk.workspace = true
+noglobe-iam.workspace = true
+openraft.workspace = true
+redb.workspace = true
+postcard.workspace = true
+serde.workspace = true
+crc32c.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+tokio.workspace = true
+futures-util.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

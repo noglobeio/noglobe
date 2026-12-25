@@ -1,0 +1,22 @@
+[package]
+name = "noglobe-disk"
+description = "Noglobe on-disk format: superblock, disk layout, explicit formatting, crash-safe file primitives."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[dependencies]
+noglobe-core.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+crc32c.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true
+proptest.workspace = true
+
+[lints]
+workspace = true

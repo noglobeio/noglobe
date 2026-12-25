@@ -1,0 +1,14 @@
+/target
+**/*.rs.bk
+/data/
+*.swp
+.idea/
+.DS_Store
+node_modules/
+crates/noglobe-console/web/dist/
+crates/noglobe-console/web/src/icons.generated.tsx
+# Never commit keys, credentials or local configuration.
+*.key
+*.pem
+.env
+.env.*

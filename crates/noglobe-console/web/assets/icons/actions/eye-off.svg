@@ -1,0 +1,5 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="butt" stroke-linejoin="miter">
+<path d="M9.5 7.4a8.5 8.5 0 0 1 10 4.6 8.5 8.5 0 0 1-3 3.4"/>
+  <path d="M14.5 16.6a8.5 8.5 0 0 1-10-4.6 8.5 8.5 0 0 1 3-3.4"/>
+  <path class="ng-accent" d="M4.5 4.5l15 15"/>
+</svg>

@@ -1,0 +1,618 @@
+//! Bucket and object endpoints of the web console. They share the engine and
+//! the permission checks of the S3 API; only the authentication (console
+//! session instead of a request signature) and the format (JSON) differ.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::http::{Method, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use noglobe_core::id::UploadId;
+use noglobe_core::manifest::VersionBody;
+use noglobe_core::name::{BucketName, ObjectKey};
+use noglobe_core::policy::Redundancy;
+use noglobe_iam::policy::Context;
+use noglobe_meta::read::ListEntry;
+use noglobe_s3::semantics::{ByteRange, parse_range};
+use noglobe_s3::uri::{self, Query};
+use noglobe_s3::{Code, S3Error};
+use serde::Deserialize;
+use serde_json::{Value, json};
+
+use crate::auth::{
+    ApiError, ApiResult, Authed, allowed_s3, authenticate, client_ip, parse, request_context,
+    session_has_mfa,
+};
+use crate::iam_api::ts;
+use crate::objects::{self, Attributes, MAX_PUT, ObjectReader, Payload, Source, Verifier};
+use crate::preview;
+use crate::s3;
+use crate::state::AppState;
+
+/// Objects deleted per request when a folder is removed.
+const DELETE_BATCH: usize = 500;
+
+pub fn routes() -> Router<Arc<AppState>> {
+    Router::new()
+        .route("/v1/buckets", get(list).post(create))
+        .route("/v1/buckets/{bucket}", get(detail).delete(remove))
+        .route(
+            "/v1/buckets/{bucket}/policy",
+            get(get_policy).put(put_policy).delete(delete_policy),
+        )
+        .route("/v1/buckets/{bucket}/objects", get(list_objects))
+        .route("/v1/buckets/{bucket}/object", get(head).put(upload))
+        .route("/v1/buckets/{bucket}/download", get(download))
+        .route("/v1/buckets/{bucket}/preview", get(preview))
+        .route("/v1/buckets/{bucket}/delete", post(delete_objects))
+        .route(
+            "/v1/buckets/{bucket}/uploads",
+            get(list_uploads).delete(abort_upload),
+        )
+}
+
+/// Session, permissions and query of one console request.
+struct Call {
+    state: Arc<AppState>,
+    who: Authed,
+    context: Context,
+    query: Query,
+}
+
+impl Call {
+    /// Reads what it needs from `req` up front: the returned future must not
+    /// borrow the request, whose body cannot be shared between threads.
+    fn new(
+        state: &Arc<AppState>,
+        req: &Request,
+    ) -> impl Future<Output = ApiResult<Self>> + Send + use<> {
+        let ip: Option<IpAddr> = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
+        let csrf = req.method() != Method::GET && req.method() != Method::HEAD;
+        let headers = req.headers().clone();
+        let query = req.uri().query().unwrap_or("").to_string();
+        let state = state.clone();
+        async move {
+            let who = authenticate(&state, &headers, true, csrf).await?;
+            let mfa = session_has_mfa(&who.session, &who.user);
+            Ok(Self {
+                context: request_context(&state, &who.user.name, ip, mfa),
+                query: Query::parse(&query)?,
+                state,
+                who,
+            })
+        }
+    }
+
+    async fn may(&self, b: Option<&BucketName>, action: &str, arn: &str) -> ApiResult<bool> {
+        let action = format!("s3:{action}");
+        allowed_s3(
+            &self.state,
+            &self.who.user,
+            None,
+            b,
+            &action,
+            arn,
+            &self.context,
+        )
+        .await
+    }
+
+    async fn require(&self, b: Option<&BucketName>, action: &str, arn: &str) -> ApiResult<()> {
+        if self.may(b, action, arn).await? {
+            return Ok(());
+        }
+        tracing::info!(target: "audit", event = "s3.denied", user = %self.who.user.name, action, resource = arn, via = "console");
+        Err(ApiError::forbidden(format!(
+            "s3:{action} is not allowed on {arn}"
+        )))
+    }
+
+    /// Permission on the bucket itself, then its existence.
+    async fn bucket(&self, name: &str, action: &str) -> ApiResult<BucketName> {
+        let b = bucket_name(name)?;
+        self.require(Some(&b), action, &arn(&b)).await?;
+        s3::bucket(&self.state, &b).await?;
+        Ok(b)
+    }
+
+    fn key(&self) -> ApiResult<ObjectKey> {
+        Ok(uri::object_key(self.query.get("key").unwrap_or(""))?)
+    }
+
+    fn arg(&self, name: &str) -> Option<String> {
+        self.query
+            .get(name)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string)
+    }
+
+    async fn object(&self, name: &str, action: &str) -> ApiResult<(BucketName, ObjectKey)> {
+        let (b, k) = (bucket_name(name)?, self.key()?);
+        self.require(Some(&b), action, &format!("{}/{}", arn(&b), k.as_str()))
+            .await?;
+        Ok((b, k))
+    }
+}
+
+fn arn(b: &BucketName) -> String {
+    format!("arn:noglobe:s3:::{b}")
+}
+
+fn bucket_name(s: &str) -> ApiResult<BucketName> {
+    BucketName::new(s).map_err(|e| ApiError::bad_request(e.to_string()))
+}
+
+async fn body_json<T: for<'de> Deserialize<'de>>(req: Request) -> ApiResult<T> {
+    let b = axum::body::to_bytes(req.into_body(), 1024 * 1024)
+        .await
+        .map_err(|_| ApiError::bad_request("request body too large"))?;
+    parse(&b)
+}
+
+fn ok(v: Value) -> ApiResult {
+    Ok(axum::Json(v).into_response())
+}
+
+// --------------------------------------------------------------- buckets
+
+async fn list(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let all = state
+        .meta
+        .read(|v| {
+            v.buckets()?
+                .into_iter()
+                .map(|b| {
+                    let usage = v.bucket_usage(&b.name)?;
+                    let policy = v.bucket_policy(&b.name)?.is_some();
+                    Ok((b, usage, policy))
+                })
+                .collect::<std::io::Result<Vec<_>>>()
+        })
+        .await?;
+    let see_all = c
+        .may(None, "ListAllMyBuckets", "arn:noglobe:s3:::*")
+        .await?;
+    let mut list = Vec::new();
+    for (b, usage, policy) in all {
+        if see_all || c.may(Some(&b.name), "ListBucket", &arn(&b.name)).await? {
+            list.push(json!({
+                "name": b.name.as_str(),
+                "created_at": ts(b.created_at),
+                "objects": usage.objects,
+                "bytes": usage.bytes,
+                "has_policy": policy,
+            }));
+        }
+    }
+    ok(json!({
+        "buckets": list,
+        "can_create": c.may(None, "CreateBucket", "arn:noglobe:s3:::*").await?,
+    }))
+}
+
+#[derive(Deserialize)]
+struct CreateBody {
+    name: String,
+}
+
+async fn create(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let body: CreateBody = body_json(req).await?;
+    let b = bucket_name(&body.name)?;
+    c.require(None, "CreateBucket", &arn(&b)).await?;
+    s3::new_bucket(&state, &c.who.user.name, b.clone()).await?;
+    Ok((StatusCode::CREATED, axum::Json(json!({"name": b.as_str()}))).into_response())
+}
+
+async fn detail(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let b = c.bucket(&name, "ListBucket").await?;
+    let rec = s3::bucket(&state, &b).await?;
+    let n = b.clone();
+    let (usage, policy, uploads) = state
+        .meta
+        .read(move |v| {
+            Ok((
+                v.bucket_usage(&n)?,
+                v.bucket_policy(&n)?.is_some(),
+                v.uploads(&n, "", None, 1000)?.len(),
+            ))
+        })
+        .await?;
+    let (bucket, objects) = (arn(&b), format!("{}/*", arn(&b)));
+    let mut can = serde_json::Map::new();
+    for (name, action, on) in [
+        ("upload", "PutObject", &objects),
+        ("download", "GetObject", &objects),
+        ("delete_objects", "DeleteObject", &objects),
+        ("delete_bucket", "DeleteBucket", &bucket),
+        ("read_policy", "GetBucketPolicy", &bucket),
+        ("write_policy", "PutBucketPolicy", &bucket),
+        ("list_uploads", "ListBucketMultipartUploads", &bucket),
+    ] {
+        can.insert(name.into(), c.may(Some(&b), action, on).await?.into());
+    }
+    let copies = match rec.default_policy.redundancy {
+        Redundancy::Replicated { copies, .. } => json!({"kind": "replicated", "copies": copies}),
+        Redundancy::ErasureCoded { data, parity, .. } => {
+            json!({"kind": "erasure-coded", "data": data, "parity": parity})
+        }
+    };
+    ok(json!({
+        "name": b.as_str(),
+        "created_at": ts(rec.created_at),
+        "objects": usage.objects,
+        "bytes": usage.bytes,
+        "has_policy": policy,
+        "uploads": uploads,
+        "durability": copies,
+        "region": state.config.s3.region,
+        "can": can,
+    }))
+}
+
+async fn remove(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let b = c.bucket(&name, "DeleteBucket").await?;
+    s3::delete_bucket(&state, &c.who.user.name, &b).await?;
+    ok(json!({}))
+}
+
+async fn get_policy(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let b = c.bucket(&name, "GetBucketPolicy").await?;
+    let doc = state.meta.read(move |v| v.bucket_policy(&b)).await?;
+    ok(json!({ "document": doc }))
+}
+
+#[derive(Deserialize)]
+struct PolicyBody {
+    document: String,
+}
+
+async fn put_policy(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let b = c.bucket(&name, "PutBucketPolicy").await?;
+    let body: PolicyBody = body_json(req).await?;
+    s3::set_policy(&state, &c.who.user.name, &b, Some(body.document)).await?;
+    ok(json!({}))
+}
+
+async fn delete_policy(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let b = c.bucket(&name, "DeleteBucketPolicy").await?;
+    s3::set_policy(&state, &c.who.user.name, &b, None).await?;
+    ok(json!({}))
+}
+
+// --------------------------------------------------------------- objects
+
+async fn list_objects(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let mut c = Call::new(&state, &req).await?;
+    let prefix = c.query.get("prefix").unwrap_or("").to_string();
+    // Same condition keys as an S3 listing, so prefix rules apply here too.
+    c.context = c
+        .context
+        .clone()
+        .with("s3:prefix", prefix.clone())
+        .with("s3:delimiter", "/")
+        .with("s3:max-keys", "200");
+    let b = c.bucket(&name, "ListBucket").await?;
+    let after = c.arg("after");
+    let page = state
+        .meta
+        .read(move |v| v.list_page(&b, &prefix, Some("/"), after.as_deref(), 200))
+        .await?;
+    let next = page
+        .entries
+        .last()
+        .filter(|_| page.truncated)
+        .map(|e| e.name().to_string());
+    let entries: Vec<_> = page
+        .entries
+        .iter()
+        .filter_map(|e| match e {
+            ListEntry::Prefix(p) => Some(json!({"prefix": p})),
+            ListEntry::Object(o) => match &o.version.body {
+                VersionBody::Data(d) => Some(json!({
+                    "key": o.key.as_str(),
+                    "size": d.manifest.size,
+                    "modified": ts(o.version.created_at),
+                    "preview": preview::of(o.key.as_str(), d).map(|p| p.kind),
+                })),
+                VersionBody::DeleteMarker => None,
+            },
+        })
+        .collect();
+    ok(json!({"entries": entries, "next": next}))
+}
+
+async fn head(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let (b, k) = c.object(&name, "GetObject").await?;
+    let (at, d) = s3::current(&state, &b, &k)
+        .await?
+        .ok_or(S3Error::from(Code::NoSuchKey))?;
+    let sums: Vec<_> = d
+        .checksums
+        .iter()
+        .map(|s| json!({"algorithm": s.algorithm, "value": noglobe_s3::checksum::to_base64(s)}))
+        .collect();
+    ok(json!({
+        "key": k.as_str(),
+        "size": d.manifest.size,
+        "modified": ts(at),
+        "etag": d.etag.trim_matches('"'),
+        "content_type": d.content_type,
+        "preview": preview::of(k.as_str(), &d).map(|p| p.kind),
+        "headers": d.headers,
+        "metadata": d.user_metadata,
+        "checksums": sums,
+        "parts": d.manifest.parts.len(),
+        "chunks": d.manifest.parts.iter().map(|p| p.chunks.len()).sum::<usize>(),
+    }))
+}
+
+async fn upload(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    // Scoped: nothing may borrow the request across an await.
+    let (len, attributes) = {
+        let h = |n: header::HeaderName| req.headers().get(n).and_then(|v| v.to_str().ok());
+        let attributes = Attributes {
+            content_type: h(header::CONTENT_TYPE).map(str::to_string),
+            ..Attributes::default()
+        };
+        let len = h(header::CONTENT_LENGTH).and_then(|v| v.parse::<u64>().ok());
+        (len, attributes)
+    };
+    let c = Call::new(&state, &req).await?;
+    let (b, k) = c.object(&name, "PutObject").await?;
+    let len = len.ok_or(S3Error::from(Code::MissingContentLength))?;
+    let rec = s3::bucket(&state, &b).await?;
+    if len > MAX_PUT {
+        return Err(S3Error::new(
+            Code::EntityTooLarge,
+            "the console uploads files up to 5 GiB; use an S3 client for larger ones",
+        )
+        .into());
+    }
+    // Overwriting has to be asked for.
+    let condition = (c.query.get("overwrite") != Some("true"))
+        .then_some(noglobe_meta::WriteCondition::IfNoneMatch);
+    if condition.is_some() && s3::current(&state, &b, &k).await?.is_some() {
+        return Err(exists());
+    }
+    let verifier = Verifier::new(None, None, None, None);
+    let source = Source::Client(Box::new(Payload::new(req.into_body(), None, len, verifier)));
+    let w = objects::put(state.clone(), rec, k, attributes, condition, source)
+        .await
+        .map_err(|e| match e.code {
+            Code::PreconditionFailed => exists(),
+            _ => e.into(),
+        })?;
+    ok(json!({"etag": w.etag.trim_matches('"')}))
+}
+
+fn exists() -> ApiError {
+    ApiError::new(
+        StatusCode::CONFLICT,
+        "ObjectExists",
+        "an object with this name already exists",
+    )
+}
+
+async fn download(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let (b, k) = c.object(&name, "GetObject").await?;
+    let (at, d) = s3::current(&state, &b, &k)
+        .await?
+        .ok_or(S3Error::from(Code::NoSuchKey))?;
+    let size = d.manifest.size;
+    let body = ObjectReader::new(state.clone(), &d, 0, size)
+        .into_body()
+        .await?;
+    let mut r = Response::new(body);
+    let h = r.headers_mut();
+    s3::object_headers(h, at, &d);
+    // Always a download, never a page of the console's origin.
+    let file = k
+        .as_str()
+        .rsplit('/')
+        .find(|s| !s.is_empty())
+        .unwrap_or("object");
+    let file = uri::encode(file.as_bytes(), false);
+    s3::put_header(
+        h,
+        "content-disposition",
+        &format!("attachment; filename*=UTF-8''{file}"),
+    );
+    s3::put_header(h, "content-length", &size.to_string());
+    Ok(r)
+}
+
+/// Show an object inside the console. Supports ranges, so video can seek and
+/// long texts are read only in part.
+async fn preview(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let range = req
+        .headers()
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let c = Call::new(&state, &req).await?;
+    let (b, k) = c.object(&name, "GetObject").await?;
+    let (at, d) = s3::current(&state, &b, &k)
+        .await?
+        .ok_or(S3Error::from(Code::NoSuchKey))?;
+    let p = preview::of(k.as_str(), &d).ok_or_else(|| {
+        ApiError::new(
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "NoPreview",
+            "this kind of file cannot be previewed",
+        )
+    })?;
+    let size = d.manifest.size;
+    let range = match range {
+        Some(r) => parse_range(&r, size)?,
+        None => None,
+    };
+    let mut r = Response::new(axum::body::Body::empty());
+    let ByteRange { start, len } = s3::apply_range(&mut r, range, size);
+    let h = r.headers_mut();
+    s3::put_header(h, "content-type", p.mime);
+    s3::put_header(h, "accept-ranges", "bytes");
+    s3::put_header(
+        h,
+        "last-modified",
+        &httpdate::fmt_http_date(at.as_system_time()),
+    );
+    s3::put_header(h, "content-disposition", "inline");
+    s3::put_header(h, "cross-origin-resource-policy", "same-origin");
+    // The browser's PDF viewer refuses to run in a sandbox; it is isolated
+    // from the page by the browser itself. Everything else gets no origin.
+    let csp = if p.kind == "pdf" {
+        s3::put_header(h, "x-frame-options", "SAMEORIGIN");
+        "script-src 'none'; frame-ancestors 'self'"
+    } else {
+        "sandbox; default-src 'none'; style-src 'unsafe-inline'"
+    };
+    s3::put_header(h, "content-security-policy", csp);
+    *r.body_mut() = ObjectReader::new(state.clone(), &d, start, len)
+        .into_body()
+        .await?;
+    Ok(r)
+}
+
+#[derive(Deserialize)]
+struct DeleteBody {
+    #[serde(default)]
+    keys: Vec<String>,
+    /// Delete everything below this prefix, one batch per request.
+    prefix: Option<String>,
+}
+
+async fn delete_objects(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let body: DeleteBody = body_json(req).await?;
+    let b = bucket_name(&name)?;
+    let (keys, more) = match (body.prefix, body.keys) {
+        (Some(p), keys) if keys.is_empty() && p.ends_with('/') => {
+            let b = c.bucket(&name, "ListBucket").await?;
+            let page = state
+                .meta
+                .read(move |v| v.list_page(&b, &p, None, None, DELETE_BATCH))
+                .await?;
+            let keys = page.entries.iter().map(|e| e.name().to_string()).collect();
+            (keys, page.truncated)
+        }
+        (None, keys) if (1..=1000).contains(&keys.len()) => (keys, false),
+        _ => {
+            return Err(ApiError::bad_request(
+                "give 1 to 1000 keys, or a prefix ending in /",
+            ));
+        }
+    };
+    // Check everything first: either all of it is allowed or nothing happens.
+    let mut parsed = Vec::with_capacity(keys.len());
+    for k in &keys {
+        c.require(Some(&b), "DeleteObject", &format!("{}/{k}", arn(&b)))
+            .await?;
+        parsed.push(uri::object_key(k)?);
+    }
+    s3::bucket(&state, &b).await?;
+    for k in &parsed {
+        s3::delete_object(&state, &c.who.user.name, &b, k).await?;
+    }
+    ok(json!({"deleted": parsed.len(), "more": more}))
+}
+
+async fn list_uploads(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let b = c.bucket(&name, "ListBucketMultipartUploads").await?;
+    let list = state
+        .meta
+        .read(move |v| {
+            v.uploads(&b, "", None, 200)?
+                .into_iter()
+                .map(|u| {
+                    let parts = v.upload_parts(&u.bucket, &u.key, u.upload_id, 0, 10_000)?;
+                    let bytes: u64 = parts.iter().map(|p| p.manifest.size).sum();
+                    Ok(json!({
+                        "id": u.upload_id.to_string(),
+                        "key": u.key.as_str(),
+                        "started_at": ts(u.initiated_at),
+                        "parts": parts.len(),
+                        "bytes": bytes,
+                    }))
+                })
+                .collect::<std::io::Result<Vec<_>>>()
+        })
+        .await?;
+    ok(json!({ "uploads": list }))
+}
+
+async fn abort_upload(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let (b, k) = c.object(&name, "AbortMultipartUpload").await?;
+    let id: UploadId = c
+        .query
+        .get("id")
+        .and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::bad_request("invalid upload id"))?;
+    s3::abort_upload(&state, b, k, id).await?;
+    ok(json!({}))
+}

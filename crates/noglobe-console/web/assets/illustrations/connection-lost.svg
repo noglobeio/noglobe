@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 180" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="butt" stroke-linejoin="miter">
+<path d="M62 128h14l48 16h-14ZM162 128h14l42 14h-14Z" fill="currentColor" stroke="none" fill-opacity="0.14"/>
+  <path d="M16 128h208"/>
+  <path d="M62 128V74h10l4 4v50"/>
+  <path d="M162 128V82h10l4 4v42"/>
+  <path class="ng-accent" d="M76 86h32M132 86h30"/>
+</svg>

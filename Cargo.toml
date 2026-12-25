@@ -1,0 +1,132 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/noglobe-core",
+    "crates/noglobe-disk",
+    "crates/noglobe-chunk",
+    "crates/noglobe-meta",
+    "crates/noglobe-iam",
+    "crates/noglobe-s3",
+    "crates/noglobe-console",
+    "crates/noglobe-server",
+    "crates/noglobe-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.89"
+publish = false
+
+[workspace.dependencies]
+unicode-normalization = "0.1"
+unicode-security = "0.1"
+# internal
+noglobe-core = { path = "crates/noglobe-core" }
+noglobe-disk = { path = "crates/noglobe-disk" }
+noglobe-chunk = { path = "crates/noglobe-chunk" }
+noglobe-iam = { path = "crates/noglobe-iam" }
+noglobe-meta = { path = "crates/noglobe-meta" }
+noglobe-server = { path = "crates/noglobe-server" }
+noglobe-s3 = { path = "crates/noglobe-s3" }
+noglobe-console = { path = "crates/noglobe-console" }
+
+# async / http
+tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "io-util", "sync", "time"] }
+axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "http2", "json", "query"] }
+tower = { version = "0.5", features = ["util"] }
+http-body-util = "0.1"
+
+# serialization / config
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = "1"
+postcard = { version = "1.2", default-features = false, features = ["use-std"] }
+
+# ids / integrity
+uuid = { version = "1.30", features = ["v4", "v7", "serde"] }
+crc32c = "0.6"
+redb = "5.0"
+openraft = { version = "0.10.2", default-features = false, features = ["tokio-rt", "serde"] }
+futures-util = "0.3"
+blake3 = "1.8"
+
+# security (RustCrypto; versions verified 2026-12-25)
+argon2 = "0.6"
+aes-gcm = "0.11"
+hmac = "0.13"
+sha1 = "0.11"
+sha2 = "0.11"
+subtle = "2.6"
+getrandom = "0.4"
+data-encoding = "2.11"
+ipnet = "2.12"
+zeroize = { version = "1.9", features = ["derive"] }
+# OIDC sign-in: outbound HTTPS and ID-token verification, both on aws-lc-rs.
+reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+jsonwebtoken = { version = "12", default-features = false, features = ["aws_lc_rs"] }
+aws-lc-rs = "1"
+
+# S3 protocol: MD5 and SHA-1 only where the protocol requires them.
+md-5 = "0.11"
+crc32fast = "1.5"
+crc64fast-nvme = "1.2"
+quick-xml = "0.43"
+httpdate = "1"
+bytes = "1.12"
+
+# errors / cli / observability
+thiserror = "2"
+anyhow = "1"
+clap = { version = "4.6", features = ["derive", "env"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
+prometheus-client = "0.26"
+
+# testing
+proptest = "1"
+tempfile = "3"
+criterion = { version = "0.8", default-features = false }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+unwrap_used = "warn"
+expect_used = "warn"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
+# Argon2 at production cost (64 MiB) is very slow without optimization;
+# optimize it even in debug builds so tests exercise real parameters.
+[profile.dev.package.argon2]
+opt-level = 3
+[profile.dev.package.blake2]
+opt-level = 3
+
+# Hashing every payload byte without optimization would make debug builds
+# (and the tests that move real data) unusably slow.
+[profile.dev.package.md-5]
+opt-level = 3
+[profile.dev.package.sha1]
+opt-level = 3
+[profile.dev.package.sha2]
+opt-level = 3
+[profile.dev.package.blake3]
+opt-level = 3
+[profile.dev.package.crc32fast]
+opt-level = 3
+[profile.dev.package.crc64fast-nvme]
+opt-level = 3
+[profile.dev.package.crc32c]
+opt-level = 3
+[profile.dev.package.digest]
+opt-level = 3
+[profile.dev.package.block-buffer]
+opt-level = 3

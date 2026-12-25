@@ -1,0 +1,24 @@
+# Console (static files embedded into the server binary)
+FROM node:24-alpine AS console
+WORKDIR /web
+COPY crates/noglobe-console/web/package.json crates/noglobe-console/web/package-lock.json ./
+RUN npm ci --no-audit --no-fund
+COPY crates/noglobe-console/web ./
+RUN npm run build
+
+FROM rust:1-slim-trixie AS build
+RUN apt-get update && apt-get install -y --no-install-recommends gcc g++ cmake make pkg-config && rm -rf /var/lib/apt/lists/*
+WORKDIR /src
+COPY . .
+COPY --from=console /web/dist crates/noglobe-console/web/dist
+RUN cargo build --release --locked -p noglobe-server -p noglobe-cli \
+    && install -Dt /out target/release/noglobed target/release/noglobe
+
+FROM debian:trixie-slim
+# Numeric user, so orchestrators can verify it is not root.
+RUN install -d -o 10001 -g 10001 -m 0700 /data /etc/noglobe
+COPY --from=build /out/ /usr/local/bin/
+USER 10001:10001
+EXPOSE 9000
+ENTRYPOINT ["noglobed"]
+CMD ["--config", "/etc/noglobe/noglobe.toml"]

@@ -1,0 +1,32 @@
+[package]
+name = "noglobe-chunk"
+description = "Noglobe chunk engine: chunk file format v1, crash-safe streaming writes, verified range reads."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[features]
+# Crash-injection points for recovery tests. Never enable in production builds.
+failpoints = []
+
+[dependencies]
+noglobe-core.workspace = true
+noglobe-disk.workspace = true
+crc32c.workspace = true
+blake3.workspace = true
+thiserror.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+noglobe-chunk = { path = ".", features = ["failpoints"] }
+tempfile.workspace = true
+proptest.workspace = true
+criterion.workspace = true
+
+[[bench]]
+name = "chunk_io"
+harness = false
+
+[lints]
+workspace = true

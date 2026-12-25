@@ -1,0 +1,193 @@
+//! Opening the metadata group and bootstrapping IAM.
+//!
+//! Standalone (ADR-014 P1): one single-voter Raft group stored on the first
+//! configured disk under `meta/groups/0`.
+
+use std::path::PathBuf;
+
+use anyhow::{Context, bail};
+use noglobe_core::time::Timestamp;
+use noglobe_disk::Disk;
+use noglobe_iam::model::{PolicyRecord, PolicyVersion, ROOT_USER, UserRecord};
+use noglobe_iam::policy::builtin;
+use noglobe_iam::secret::{self, MasterKey};
+use noglobe_iam::{password, token};
+use noglobe_meta::group::GroupConfig;
+use noglobe_meta::iam::IamCommand;
+use noglobe_meta::network::{LocalNetwork, LocalRouter};
+use noglobe_meta::{Command, MetaGroup};
+
+use crate::config::Config;
+use crate::{keyfile, startup};
+
+pub const GROUP_DIR: &str = "groups/0";
+const STANDALONE_NODE: u64 = 1;
+const KEY_CHECK_PURPOSE: &str = "master-key-check";
+const KEY_CHECK_PLAINTEXT: &[u8] = b"noglobe";
+
+#[must_use]
+pub fn group_dir(first_disk: &Disk) -> PathBuf {
+    first_disk.layout().meta().join(GROUP_DIR)
+}
+
+/// Open (and on first start, initialize) the standalone metadata group.
+pub async fn open_group(first_disk: &Disk) -> anyhow::Result<MetaGroup> {
+    let dir = group_dir(first_disk);
+    let router = LocalRouter::new();
+    let net = LocalNetwork {
+        router: router.clone(),
+        from: STANDALONE_NODE,
+    };
+    let group = MetaGroup::open(&dir, STANDALONE_NODE, &GroupConfig::default(), net)
+        .await
+        .with_context(|| format!("opening metadata group in {}", dir.display()))?;
+    router.register(STANDALONE_NODE, group.raft().clone());
+    group
+        .initialize_single()
+        .await
+        .context("initializing metadata group")?;
+    Ok(group)
+}
+
+/// IAM state the server needs at startup.
+#[derive(Debug)]
+pub struct Identity {
+    pub bootstrapped: bool,
+    /// Present iff bootstrapped.
+    pub master_keys: Vec<MasterKey>,
+}
+
+/// Check bootstrap state and load the master key, verifying it is the key
+/// this cluster was bootstrapped with.
+pub async fn load(config: &Config, group: &MetaGroup) -> anyhow::Result<Identity> {
+    let (bootstrapped, check) = group
+        .read(|v| Ok((v.is_bootstrapped()?, v.master_key_check()?)))
+        .await?;
+    if !bootstrapped {
+        tracing::warn!(
+            "IAM is not bootstrapped: run `noglobe admin bootstrap` with the server stopped"
+        );
+        return Ok(Identity {
+            bootstrapped,
+            master_keys: Vec::new(),
+        });
+    }
+    let Some(path) = &config.security.master_key_file else {
+        bail!("IAM is bootstrapped but security.master_key_file is not configured");
+    };
+    let key = keyfile::load(path)?;
+    let check = check.context("bootstrap record lacks the master key check value")?;
+    if secret::open(std::slice::from_ref(&key), KEY_CHECK_PURPOSE, b"", &check).is_err() {
+        bail!(
+            "master key file {} does not belong to this cluster",
+            path.display()
+        );
+    }
+    Ok(Identity {
+        bootstrapped,
+        master_keys: vec![key],
+    })
+}
+
+/// How the root password is chosen.
+#[derive(Debug, Clone)]
+pub enum RootPassword {
+    Given(String),
+    Generate,
+}
+
+#[derive(Debug)]
+pub struct BootstrapReport {
+    pub user: String,
+    /// Set when the password was generated; shown once.
+    pub generated_password: Option<String>,
+    pub master_key_created: bool,
+    pub master_key_file: PathBuf,
+}
+
+/// `noglobe admin bootstrap`: create the root user, built-in policies and
+/// (if missing) the master key file. Runs with the server **stopped**: it
+/// takes the exclusive disk locks, so it fails while `noglobed` is running.
+pub async fn bootstrap(
+    config: &Config,
+    user: &str,
+    pw: RootPassword,
+) -> anyhow::Result<BootstrapReport> {
+    config.validate()?;
+    let user = &noglobe_iam::model::new_name("user", user).map_err(anyhow::Error::msg)?;
+    let Some(key_path) = config.security.master_key_file.clone() else {
+        bail!("set security.master_key_file in the configuration before bootstrapping");
+    };
+    let (password, generated) = match pw {
+        RootPassword::Given(p) => (p, None),
+        RootPassword::Generate => {
+            let p = token::new_token();
+            (p.clone(), Some(p))
+        }
+    };
+    password::check_policy(&password, user)
+        .map_err(|e| anyhow::anyhow!("root password rejected: {e}"))?;
+
+    let disks = {
+        let config = config.clone();
+        tokio::task::spawn_blocking(move || startup::open_disks(&config)).await??
+    };
+    let first = disks.first().context("no disks configured")?;
+    let group = open_group(first).await?;
+    let result = async {
+        if group.read(|v| v.is_bootstrapped()).await? {
+            bail!("IAM is already bootstrapped");
+        }
+        let (key, created) = if key_path.exists() {
+            (keyfile::load(&key_path)?, false)
+        } else {
+            (keyfile::create(&key_path)?, true)
+        };
+        let hash = {
+            let password = password.clone();
+            tokio::task::spawn_blocking(move || {
+                password::hash(&password, password::HashParams::default())
+            })
+            .await??
+        };
+        let now = Timestamp::now();
+        let mut root = UserRecord::new(user, now);
+        root.is_root = true;
+        root.password_hash = Some(hash);
+        root.password_changed_at = Some(now);
+        let builtin_policies = builtin::ALL
+            .iter()
+            .map(|(n, d)| PolicyRecord {
+                name: (*n).to_string(),
+                builtin: true,
+                created_at: now,
+                versions: vec![PolicyVersion {
+                    created_at: now,
+                    document: (*d).to_string(),
+                }],
+            })
+            .collect();
+        let key_check = secret::seal(&key, KEY_CHECK_PURPOSE, b"", KEY_CHECK_PLAINTEXT);
+        group
+            .write(Command::Iam(IamCommand::Bootstrap {
+                root: Box::new(root),
+                builtin_policies,
+                key_check,
+            }))
+            .await?
+            .map_err(|e| anyhow::anyhow!("bootstrap rejected: {e}"))?;
+        Ok(BootstrapReport {
+            user: user.to_string(),
+            generated_password: generated,
+            master_key_created: created,
+            master_key_file: key_path.clone(),
+        })
+    }
+    .await;
+    group.shutdown().await?;
+    drop(disks);
+    result
+}
+
+/// Default root user name.
+pub const DEFAULT_ROOT: &str = ROOT_USER;

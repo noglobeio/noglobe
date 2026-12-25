@@ -1,0 +1,42 @@
+# Noglobe server configuration (milestone 1).
+# Unknown keys are rejected. Disks must be formatted first:
+#   noglobe disk format /mnt/noglobe/d1 --confirm /mnt/noglobe/d1
+#   noglobe disk format /mnt/noglobe/d2 --confirm /mnt/noglobe/d2 --cluster-id <id printed above>
+
+mode = "standalone"          # "distributed" is planned and currently rejected
+
+[s3]
+listen = "127.0.0.1:9000"
+region = "us-east-1"
+
+[admin]
+# Unauthenticated in milestone 1 — keep on loopback.
+listen = "127.0.0.1:9001"
+
+[[disk]]
+path = "/mnt/noglobe/d1"
+
+[[disk]]
+path = "/mnt/noglobe/d2"
+
+# Cluster master key (seals access-key and MFA secrets). Must be absolute,
+# mode 0600, and NOT on a data disk. Created by `noglobe admin bootstrap`
+# if missing; back it up securely.
+[security]
+master_key_file = "/etc/noglobe/master.key"
+
+# Console authentication (defaults shown).
+# [auth]
+# idle_timeout_secs = 1800
+# session_lifetime_secs = 43200
+# lockout_threshold = 10
+# lockout_window_secs = 900
+# lockout_duration_secs = 900
+# ip_threshold = 20
+# max_concurrent_password_checks = 4
+# Address people open the console at; needed for single sign-on behind a
+# reverse proxy. Without it, single sign-on works only on a loopback address.
+# public_url = "https://storage.example.com"
+
+[log]
+format = "text"              # or "json"; level via NOGLOBE_LOG (e.g. NOGLOBE_LOG=debug)

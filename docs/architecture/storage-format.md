@@ -1,0 +1,214 @@
+# Storage Format
+
+Format version described: **disk format 1**. Sections marked *(implemented)*
+exist in `crates/noglobe-disk`; others are specifications for upcoming
+milestones and may change until their first release (they are unreleased, so
+no compatibility promise applies yet).
+
+## 1. Disk directory layout *(implemented)*
+
+```
+<root>/                 dedicated mount point, filesystem XFS or ext4
+  noglobe.sb             primary superblock — commit point of `format`
+  noglobe.sb.backup      backup superblock (identical bytes)
+  noglobe.lock           advisory exclusive lock (flock) held by the owning process
+  chunks/               committed chunk files
+  staging/              in-flight writes; never referenced by committed metadata
+  meta/                 Raft logs + redb state machines of the groups hosted on this node (when this disk is a meta disk)
+  quarantine/           corrupt/orphaned data moved aside; never auto-deleted
+```
+
+## 2. Superblock *(implemented)*
+
+```
+offset  size  field
+0       8     magic b"NOGLOBSB"
+8       4     container version, u32 LE = 1
+12      4     body length N, u32 LE, N ≤ 65536
+16      N     JSON body (below)
+16+N    4     CRC32C (Castagnoli) of bytes [0, 16+N), u32 LE
+```
+
+Body (`deny_unknown_fields`):
+
+```json
+{
+  "format_version": 1,
+  "disk_id": "uuid",
+  "cluster_id": "uuid",
+  "created_at": 1766680000000000000,
+  "created_by": "noglobe 0.1.0",
+  "chunk_block_size": 65536
+}
+```
+
+Decode order: length ≥ 20 → magic → body length bound → exact file length →
+CRC → container version → JSON → semantic checks (non-nil ids, power-of-two
+block size). Tested: every single-bit flip is detected (property test);
+arbitrary input never panics.
+
+### Format procedure
+1. Canonicalize path; must be a directory; `--confirm` must canonicalize to
+   the same path.
+2. Refuse if any superblock file exists (valid or not).
+3. Refuse unless the directory is empty, ignoring `lost+found`, **or** it
+   contains only empty layout directories and `.noglobe.sb*.tmp` leftovers
+   (resuming an interrupted format).
+4. Create layout dirs, fsync each and the root.
+5. Write primary superblock atomically (tmp → fsync → rename → fsync dir).
+   **Commit point.**
+6. Write backup the same way.
+7. Emit `audit` event `disk.format`.
+
+### Open procedure
+1. Read both slots → `Valid | Missing | Corrupt`.
+2. Both valid and different → refuse (`SuperblockMismatch`).
+3. Neither valid → `CorruptSuperblock` if any slot is corrupt, else
+   `NotFormatted`. **Never reformat.**
+4. Exactly one valid → open, health `Degraded`, warning logged, metric
+   label `superblock="degraded"`. No automatic rewrite (explicit repair
+   command planned, M7).
+5. Unsupported `format_version` → refuse.
+6. Any layout dir missing → refuse (`LayoutDamaged`).
+7. Take `flock` on `noglobe.lock` (non-blocking) → `InUse` if held.
+
+## 3. Chunk files *(implemented, `crates/noglobe-chunk`)*
+
+Path: `chunks/{hex(id[0])}/{hex(id[1])}/{chunk_id}.vc` (two-level fan-out of
+256×256 directories, created lazily and fsynced on creation).
+
+```
+Header (4096 bytes, fixed):
+  0    8   magic b"NOGLOBCK"
+  8    2   chunk format version (u16 LE) = 1
+  10   2   flags (bit0 encrypted, bit1 ec-shard)
+  12   4   block size B (u32 LE; equals superblock chunk_block_size)
+  16   16  chunk_id
+  32   16  object_id          (back-reference for orphan analysis)
+  48   16  intent_id          (back-reference to WriteIntent)
+  64   2   shard index        (EC only; 0xFFFF otherwise)
+  66   …   reserved, must be zero (checked)
+  4092 4   CRC32C of bytes [0, 4092)
+Body:
+  for i in 0..ceil(L/B):  data_i (B bytes, last may be shorter)  ‖  crc32c(data_i) (4 bytes)
+Footer (64 bytes):
+  0    8   magic b"VCFOOTER"
+  8    8   block count (u64 LE)
+  16   8   logical length L (repeated)
+  24   32  BLAKE3 of the logical bytes (plaintext, pre-encryption)
+  56   4   reserved, must be zero (checked)
+  60   4   CRC32C of footer bytes [0, 60)
+
+The logical length is stored only in the footer, so the header can be
+written before the length is known (streaming). Readers accept block sizes
+that are powers of two in 4 KiB..=16 MiB; format v1 writers set flags = 0 and
+readers reject other flags until encryption/EC are implemented.
+```
+
+Properties:
+- Range read of `[a, b)`: read blocks `⌊a/B⌋..⌈b/B⌉` at
+  `4096 + i·(B+4)`, verify each CRC, return the slice. No whole-file read.
+- With encryption, `data_i` is AES-256-GCM ciphertext and the 16-byte tag
+  follows it (block record length `B + 16 + 4`); flag bit0 set.
+- A file without a valid footer is incomplete and never referenced.
+- File length must equal `4096 + L + 4·⌈L/B⌉ + 64`; mismatches are
+  corruption. The header must name the chunk id the file is stored under.
+- Zero-length chunks are invalid (zero-byte objects have no chunks).
+- Maximum logical length per chunk: 1 GiB (`MAX_CHUNK_LEN`); the configured
+  `chunk_size` (default 8 MiB) is the writer's `max_len`.
+
+### Write protocol
+1. Refuse if `chunks/xx/yy/{id}.vc` exists; create
+   `staging/{chunk_id}.vc.tmp` with `O_CREAT|O_EXCL`.
+2. Write header, stream records (one block buffered in memory), write footer.
+3. `fsync(file)`.
+4. Create fan-out directories if missing, fsyncing each parent that changed.
+5. `link(staging, final)`: a create-exclusive, atomic publication that
+   **never replaces** an existing file (POSIX `rename` would).
+6. `fsync(chunks/xx/yy)`. **The chunk is now durable**; report it.
+7. `unlink(staging)` (best effort; a leftover is harmless).
+
+Startup recovery (`ChunkStore::recover_staging`, run by `noglobed` before it
+becomes ready): delete files named `{chunk_id}.vc.tmp` in `staging/`. This is
+safe because the disk lock guarantees no concurrent writer and staging files
+are never referenced by metadata. Any other entry in `staging/` is left
+untouched and reported. `--check-config` and `noglobe disk inspect` never
+run recovery.
+
+### Quarantine
+`ChunkStore::quarantine` renames a chunk to
+`quarantine/corrupt/{id}.vc.{unix_nanos}` (fsyncing both directories) and
+emits an `audit` event. Nothing in Noglobe deletes quarantined files.
+
+## 4. Metadata files *(implemented in M3, `noglobe-meta`)*
+
+Per Raft group hosted on this node (in P1: one group holding both the
+control and object keyspaces, ADR-014):
+
+```
+meta/groups/{group_id}/
+  log/
+    {first_index:020}.seg   Raft log segment
+    vote                    postcard(Vote) ‖ crc32c          (atomic replace)
+    purged                  postcard(LogId) ‖ crc32c         (atomic replace)
+    start                   u64 first index appended into an empty log ‖ crc32c
+  sm/
+    store.redb              state machine: tables `kv` (metadata keys,
+                            data-model.md §6) and `sys` (applied log id,
+                            membership)
+    snapshots/{index}-{nanos}.snap
+    snapshots/CURRENT       selected snapshot name ‖ crc32c  (atomic replace)
+```
+
+**Log segment** (`log_store.rs`): 32-byte header `NOGLOBLG` ‖ version u16 ‖
+6 reserved ‖ first_index u64 ‖ 4 reserved ‖ crc32c(bytes 0..28); then records
+`u32 len ‖ u32 crc32c(payload) ‖ payload`, payload = postcard(OpenRaft
+`Entry`) whose application data is a versioned `Command`. Records inside a
+segment have contiguous indexes starting at `first_index`; a new segment is
+started at 64 MiB (default) or when the next index is not contiguous.
+Records are written and fsynced by a dedicated IO thread in batches (group
+commit); a flush is acknowledged to OpenRaft only after `fdatasync`
+(`F_FULLFSYNC` on macOS). Reads re-verify the record CRC.
+
+**Recovery rules.**
+- A final record of the **last** segment that is incomplete or fails its
+  CRC with nothing after it is a torn tail and is truncated (it was never
+  acknowledged).
+- A last segment shorter than its header (crash during creation) is removed.
+- Anything else (bad CRC followed by more data, damage in a non-final
+  segment, an index gap, a missing leading segment detected through
+  `start`/`purged`) is **corruption**: the log refuses to open. Nothing is
+  guessed or skipped. Known limitation: a power loss with unordered page
+  write-back inside the last unflushed batch can also produce "bad record
+  followed by data"; this fails safe (refuses to open) and needs an explicit
+  repair tool (M12) instead of silent truncation.
+
+**State machine durability.** Apply transactions commit atomically (effects
++ applied log id + membership) but mostly without fsync; one in every 4096
+entries or 500 ms is durable, a durable commit is forced before every
+snapshot, and graceful shutdown flushes. After a crash redb returns to a
+consistent earlier commit and OpenRaft re-applies committed entries from the
+log. Log entries are only purged behind a snapshot, i.e. behind durable state.
+
+**Snapshot file** (`snapshot.rs`): `NOGLOBSN` ‖ version u16 ‖ 6 reserved;
+a framed record holding postcard(SnapshotMeta); one framed record per KV pair
+(`u32 key_len ‖ key ‖ value`, key order); footer `VSFOOTER` ‖ pair count u64 ‖
+crc32c of every preceding byte. A file without a valid footer is never
+selected or installed; installation copies to a temp file, verifies it
+completely, then replaces the `kv` table in one durable transaction.
+
+**Metadata values** (`codec.rs`): `u16 schema version (1) ‖ postcard(value)`.
+postcard is positional, so value types may not use internally tagged serde
+enums, and fields are only ever appended with a schema version bump.
+
+## 5. Version table
+
+| Structure | Current version | Where |
+|---|---|---|
+| Superblock container | 1 | `superblock::CONTAINER_VERSION` |
+| Disk format | 1 | `superblock::DISK_FORMAT_VERSION` |
+| Manifest | 1 | `manifest::MANIFEST_FORMAT_VERSION` |
+| Chunk file | 1 | `noglobe_chunk::format::CHUNK_FORMAT_VERSION` |
+| Metadata value schema | 1 | `noglobe_meta::codec::VALUE_SCHEMA_VERSION` |
+| Raft log segment | 1 | `noglobe_meta::log_store` (`SEG_VERSION`) |
+| State-machine snapshot | 1 | `noglobe_meta::snapshot` (`VERSION`) |

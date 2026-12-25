@@ -1,0 +1,1500 @@
+//! The S3 API: authentication, authorization and one handler per operation.
+//!
+//! Every request must be signed (Signature V4, header or presigned URL);
+//! anonymous requests are refused. Operations and request headers that are
+//! not implemented are answered with `NotImplemented` instead of being
+//! ignored, because silently dropping, say, an encryption header would
+//! mislead the client. See docs/architecture/s3-compatibility.md.
+//!
+//! The S3 port also hosts Noglobe's own endpoints under the reserved prefix
+//! [`RESERVED_PREFIX`] (ADR-013): one port per node serves S3, the console
+//! API and the web console. S3 bucket names cannot contain `_`, so path-style
+//! requests can never collide with it.
+//!
+//! Objects are served from the same origin as the console. Every object
+//! response therefore carries `Content-Security-Policy: sandbox`, so an HTML
+//! file somebody uploaded cannot act with the console session of whoever
+//! opens it.
+
+use std::collections::BTreeMap;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::extract::{ConnectInfo, Request, State};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::get;
+use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
+use noglobe_core::id::UploadId;
+use noglobe_core::manifest::{BucketRecord, MultipartUpload, ObjectData, VersionBody};
+use noglobe_core::name::{BucketName, ObjectKey};
+use noglobe_core::time::Timestamp;
+use noglobe_iam::model::{ACCESS_KEY_PURPOSE, AccessKeyRecord, KeyStatus, UserRecord, UserStatus};
+use noglobe_iam::policy::Context;
+use noglobe_iam::secret;
+use noglobe_meta::read::ListEntry;
+use noglobe_meta::{Command, WriteCondition};
+use noglobe_s3::chunked::Decoder;
+use noglobe_s3::semantics::{ByteRange, Conditions, etag_matches, parse_range};
+use noglobe_s3::sigv4::{Auth, ChunkSigner, Payload as Signed, Request as SignedRequest};
+use noglobe_s3::uri::{self, Query, Target};
+use noglobe_s3::xml::{self, Writer, escape as xml_escape};
+use noglobe_s3::{Code, checksum};
+use uuid::Uuid;
+
+use crate::admin;
+use crate::objects::{
+    self, Attributes, MAX_PUT, ObjectReader, Payload, Source, Verifier, command_error, commit,
+    internal, meta_error,
+};
+use crate::state::AppState;
+
+type Failure = noglobe_s3::S3Error;
+type Outcome<T = Response> = Result<T, Failure>;
+
+/// Largest XML or JSON request document.
+const MAX_DOCUMENT: u64 = 4 * 1024 * 1024;
+const MAX_USER_METADATA: usize = 2 * 1024;
+
+/// Path prefix reserved for Noglobe's own endpoints on the S3 port.
+pub const RESERVED_PREFIX: &str = "/_noglobe";
+
+pub fn router(state: Arc<AppState>) -> Router {
+    let api = crate::auth::router().layer(axum::middleware::from_fn_with_state(
+        state.clone(),
+        crate::auth::gate,
+    ));
+    let reserved = Router::new()
+        .route("/health/live", get(admin::live))
+        .route("/health/ready", get(admin::ready))
+        .merge(api)
+        .route("/console", get(crate::console::redirect))
+        .route("/console/", get(crate::console::serve_root))
+        .route("/console/{*path}", get(crate::console::serve))
+        .fallback(|| async { (StatusCode::NOT_FOUND, "not found\n") });
+    Router::new()
+        .nest(RESERVED_PREFIX, reserved)
+        .fallback(entry)
+        .with_state(state)
+}
+
+/// Is this a person opening the server's address in a browser? S3 clients
+/// never ask for HTML, and signed requests are always left to S3.
+fn is_browser_visit(method: &Method, uri: &Uri, headers: &HeaderMap) -> bool {
+    method == Method::GET
+        && uri.path() == "/"
+        && uri.query().is_none()
+        && !headers.contains_key(header::AUTHORIZATION)
+        && headers
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("text/html"))
+}
+
+async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
+    let (method, uri) = (req.method().clone(), req.uri().clone());
+    if is_browser_visit(&method, &uri, req.headers()) {
+        // Temporary: a cached permanent redirect would outlive this server on
+        // the same address.
+        return axum::response::Redirect::temporary(noglobe_console::BASE_PATH).into_response();
+    }
+    let request_id = Uuid::now_v7().simple().to_string();
+    let mut resp = match dispatch(&state, req).await {
+        Ok(r) => r,
+        Err(e) => {
+            tracing::debug!(%method, path = uri.path(), %request_id, code = e.code.as_str(), "S3 request failed");
+            S3Error {
+                status: status(&e),
+                code: e.code.as_str(),
+                message: e.message,
+                resource: uri.path().to_owned(),
+                request_id: request_id.clone(),
+            }
+            .into_response_for(&method)
+        }
+    };
+    let h = resp.headers_mut();
+    if let Ok(v) = HeaderValue::from_str(&request_id) {
+        h.insert("x-amz-request-id", v);
+    }
+    h.insert(header::SERVER, HeaderValue::from_static("Noglobe"));
+    state
+        .metrics
+        .s3_requests
+        .get_or_create(&vec![("status".into(), resp.status().as_u16().to_string())])
+        .inc();
+    resp
+}
+
+fn status(e: &Failure) -> StatusCode {
+    StatusCode::from_u16(e.code.status()).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR)
+}
+
+fn unsupported(what: impl Into<String>) -> Failure {
+    Failure::new(Code::NotImplemented, what)
+}
+
+// -------------------------------------------------------- authentication
+
+/// An authenticated request, minus its body.
+struct Call {
+    state: Arc<AppState>,
+    user: UserRecord,
+    session_policy: Option<String>,
+    context: Context,
+    headers: HeaderMap,
+    query: Query,
+    signed: Signed,
+    signer: ChunkSigner,
+}
+
+/// Verify the signature and load the identity behind it.
+async fn authenticate(
+    state: &Arc<AppState>,
+    method: &Method,
+    target: &Uri,
+    headers: HeaderMap,
+    ip: Option<IpAddr>,
+) -> Outcome<Call> {
+    let query = Query::parse(target.query().unwrap_or(""))?;
+    let mut list: Vec<(String, String)> = Vec::with_capacity(headers.len() + 1);
+    for (k, v) in &headers {
+        let v = std::str::from_utf8(v.as_bytes())
+            .map_err(|_| Failure::new(Code::InvalidArgument, format!("header {k} is not UTF-8")))?;
+        list.push((k.as_str().to_string(), v.to_string()));
+    }
+    // HTTP/2 carries the host in the request target.
+    if !headers.contains_key(header::HOST)
+        && let Some(a) = target.authority()
+    {
+        list.push(("host".into(), a.to_string()));
+    }
+    let signed = SignedRequest {
+        method: method.as_str(),
+        raw_path: target.path(),
+        query: &query,
+        headers: &list,
+    };
+    let now = state.clock.now();
+    let auth = Auth::parse(
+        &signed,
+        &state.config.s3.region,
+        now.0.div_euclid(1_000_000_000),
+    )?
+    .ok_or_else(|| Failure::new(Code::AccessDenied, "anonymous access is not allowed"))?;
+    let id = auth.access_key.clone();
+    let found = state
+        .meta
+        .read(move |v| {
+            let Some(k) = v.access_key(&id)? else {
+                return Ok(None);
+            };
+            Ok(v.user(&k.owner)?.map(|u| (k, u)))
+        })
+        .await
+        .map_err(meta_error)?;
+    let (key, user): (AccessKeyRecord, UserRecord) = found.ok_or(Code::InvalidAccessKeyId)?;
+    let plain = secret::open(
+        &state.identity.master_keys,
+        ACCESS_KEY_PURPOSE,
+        key.access_key_id.as_bytes(),
+        &key.sealed_secret,
+    )
+    .map_err(internal)?;
+    let signer = auth.verify(&signed, &plain)?;
+    // Reported only to holders of the secret.
+    if key.expires_at.is_some_and(|t| t <= now) {
+        return Err(Code::ExpiredToken.into());
+    }
+    if key.status != KeyStatus::Active || user.status != UserStatus::Active {
+        return Err(Failure::new(
+            Code::AccessDenied,
+            "the access key or its owner is disabled",
+        ));
+    }
+    let mut context = crate::auth::request_context(state, &user.name, ip, false);
+    for (name, key) in [("user-agent", "aws:UserAgent"), ("referer", "aws:Referer")] {
+        if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            context = context.with(key, v);
+        }
+    }
+    Ok(Call {
+        state: state.clone(),
+        session_policy: key.session_policy,
+        user,
+        context,
+        headers,
+        query,
+        signed: auth.payload,
+        signer,
+    })
+}
+
+fn bucket_arn(b: &BucketName) -> String {
+    format!("arn:noglobe:s3:::{b}")
+}
+
+fn object_arn(b: &BucketName, k: &str) -> String {
+    format!("arn:noglobe:s3:::{b}/{k}")
+}
+
+impl Call {
+    fn header(&self, name: &str) -> Option<&str> {
+        self.headers.get(name).and_then(|v| v.to_str().ok())
+    }
+
+    async fn may(&self, bucket: Option<&BucketName>, action: &str, arn: &str) -> Outcome<bool> {
+        Ok(crate::auth::allowed_s3(
+            &self.state,
+            &self.user,
+            self.session_policy.as_deref(),
+            bucket,
+            &format!("s3:{action}"),
+            arn,
+            &self.context,
+        )
+        .await?)
+    }
+
+    async fn require(&self, bucket: Option<&BucketName>, action: &str, arn: &str) -> Outcome<()> {
+        if self.may(bucket, action, arn).await? {
+            return Ok(());
+        }
+        tracing::info!(target: "audit", event = "s3.denied", user = %self.user.name, action, resource = arn);
+        Err(Code::AccessDenied.into())
+    }
+
+    async fn on_bucket(&self, b: &BucketName, action: &str) -> Outcome<BucketRecord> {
+        self.require(Some(b), action, &bucket_arn(b)).await?;
+        bucket(&self.state, b).await
+    }
+
+    async fn on_object(
+        &self,
+        b: &BucketName,
+        k: &ObjectKey,
+        action: &str,
+    ) -> Outcome<BucketRecord> {
+        self.require(Some(b), action, &object_arn(b, k.as_str()))
+            .await?;
+        bucket(&self.state, b).await
+    }
+
+    /// Hide whether a key exists from callers who may not list the bucket.
+    async fn missing_key(&self, b: &BucketName) -> Failure {
+        match self.may(Some(b), "ListBucket", &bucket_arn(b)).await {
+            Ok(true) => Code::NoSuchKey.into(),
+            Ok(false) => Code::AccessDenied.into(),
+            Err(e) => e,
+        }
+    }
+
+    /// The object a read addresses, or the right error.
+    async fn load(&self, b: &BucketName, k: &ObjectKey) -> Outcome<(Timestamp, ObjectData)> {
+        self.on_object(b, k, "GetObject").await?;
+        match current(&self.state, b, k).await? {
+            Some(o) => Ok(o),
+            None => Err(self.missing_key(b).await),
+        }
+    }
+
+    /// Turn the body into a checked payload of at most `max` bytes.
+    fn payload(&self, body: Body, max: u64) -> Outcome<Payload> {
+        let num = |name: &str| {
+            self.header(name)
+                .map(|v| v.parse::<u64>().map_err(|_| Code::InvalidArgument))
+                .transpose()
+        };
+        let mut chunked = None;
+        let mut sha256 = None;
+        match &self.signed {
+            Signed::Sha256(d) => sha256 = Some(*d),
+            Signed::Unsigned => {}
+            Signed::SignedChunks { trailer } => {
+                chunked = Some((Some(self.signer.clone()), *trailer));
+            }
+            Signed::UnsignedChunksTrailer => chunked = Some((None, true)),
+        }
+        let len = match chunked {
+            Some(_) => num("x-amz-decoded-content-length")?,
+            None => num("content-length")?,
+        }
+        .ok_or(Code::MissingContentLength)?;
+        if len > max {
+            return Err(Code::EntityTooLarge.into());
+        }
+        let md5 = self
+            .header("content-md5")
+            .map(|v| checksum::parse_base64(ChecksumAlgorithm::Md5, v))
+            .transpose()?;
+        let mut want: Option<Checksum> = None;
+        for a in checksum::S3_ALGORITHMS {
+            if let Some(v) = checksum::header_name(a).and_then(|n| self.header(n)) {
+                if want.is_some() {
+                    return Err(Failure::new(
+                        Code::InvalidRequest,
+                        "expecting a single x-amz-checksum- header",
+                    ));
+                }
+                want = Some(checksum::parse_base64(a, v)?);
+            }
+        }
+        let mut algorithm = want.as_ref().map(|c| c.algorithm);
+        if let Some(name) = self.header("x-amz-trailer") {
+            let a = checksum::from_header_name(name.trim())
+                .ok_or_else(|| unsupported(format!("trailer {name:?} is not supported")))?;
+            if algorithm.is_some() || !matches!(chunked, Some((_, true))) {
+                return Err(Code::InvalidRequest.into());
+            }
+            algorithm = Some(a);
+        }
+        let decoder = chunked.map(|(signer, trailer)| Decoder::new(signer, trailer, len));
+        let verifier = Verifier::new(sha256, md5, algorithm, want);
+        Ok(Payload::new(body, decoder, len, verifier))
+    }
+
+    /// Refuse headers whose effect is not implemented.
+    fn refuse_unsupported_headers(&self) -> Outcome<()> {
+        for name in self.headers.keys().map(HeaderName::as_str) {
+            let refused = [
+                "x-amz-server-side-encryption",
+                "x-amz-copy-source-server-side-encryption",
+                "x-amz-object-lock-",
+                "x-amz-grant-",
+                "x-amz-tagging",
+                "x-amz-website-redirect-location",
+                "x-amz-write-offset-bytes",
+            ]
+            .iter()
+            .any(|p| name.starts_with(p))
+                && name != "x-amz-tagging-directive";
+            if refused {
+                return Err(unsupported(format!("{name} is not implemented")));
+            }
+        }
+        for (name, only) in [
+            ("x-amz-acl", "private"),
+            ("x-amz-storage-class", "STANDARD"),
+        ] {
+            if self.header(name).is_some_and(|v| v != only) {
+                return Err(unsupported(format!(
+                    "{name} other than {only} is not implemented"
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    /// Content type, stored headers and user metadata of a new object.
+    fn attributes(&self) -> Outcome<Attributes> {
+        let mut a = Attributes {
+            content_type: self.header("content-type").map(str::to_string),
+            ..Attributes::default()
+        };
+        for name in STORED_HEADERS {
+            let Some(v) = self.header(name) else { continue };
+            // aws-chunked describes the transfer, not the object.
+            let v = v
+                .split(',')
+                .map(str::trim)
+                .filter(|p| *name != "content-encoding" || *p != "aws-chunked")
+                .collect::<Vec<_>>()
+                .join(if *name == "content-encoding" {
+                    ","
+                } else {
+                    ", "
+                });
+            if !v.is_empty() {
+                a.headers.insert((*name).to_string(), v);
+            }
+        }
+        let mut size = 0;
+        for (k, v) in &self.headers {
+            let Some(name) = k.as_str().strip_prefix("x-amz-meta-") else {
+                continue;
+            };
+            let v = String::from_utf8(v.as_bytes().to_vec()).map_err(|_| Code::InvalidArgument)?;
+            size += name.len() + v.len();
+            a.user_metadata
+                .entry(name.to_string())
+                .and_modify(|old| {
+                    old.push(',');
+                    old.push_str(&v);
+                })
+                .or_insert(v);
+        }
+        if size > MAX_USER_METADATA {
+            return Err(Code::MetadataTooLarge.into());
+        }
+        Ok(a)
+    }
+
+    fn write_condition(&self) -> Outcome<Option<WriteCondition>> {
+        match (self.header("if-none-match"), self.header("if-match")) {
+            (None, None) => Ok(None),
+            (Some("*"), None) => Ok(Some(WriteCondition::IfNoneMatch)),
+            (None, Some(e)) if e != "*" => Ok(Some(WriteCondition::IfMatch(format!(
+                "\"{}\"",
+                e.trim().trim_matches('"')
+            )))),
+            _ => Err(unsupported(
+                "only If-None-Match: * or If-Match: <etag> is supported on writes",
+            )),
+        }
+    }
+
+    /// Fail a doomed conditional write before its body is transferred. The
+    /// commit checks the condition again, atomically.
+    async fn check_early(
+        &self,
+        b: &BucketName,
+        k: &ObjectKey,
+        c: Option<&WriteCondition>,
+    ) -> Outcome<()> {
+        let Some(c) = c else { return Ok(()) };
+        let etag = current(&self.state, b, k).await?.map(|(_, d)| d.etag);
+        let holds = match c {
+            WriteCondition::IfNoneMatch => etag.is_none(),
+            WriteCondition::IfMatch(want) => etag.as_ref() == Some(want),
+        };
+        if holds {
+            Ok(())
+        } else {
+            Err(Code::PreconditionFailed.into())
+        }
+    }
+
+    fn upload_id(&self) -> Outcome<UploadId> {
+        self.query
+            .get("uploadId")
+            .and_then(|v| v.parse().ok())
+            .ok_or_else(|| Code::NoSuchUpload.into())
+    }
+
+    fn part_number(&self) -> Outcome<u32> {
+        self.query
+            .get("partNumber")
+            .and_then(|v| v.parse::<u32>().ok())
+            .filter(|n| (1..=10_000).contains(n))
+            .ok_or_else(|| {
+                Failure::new(
+                    Code::InvalidArgument,
+                    "partNumber must be between 1 and 10000",
+                )
+            })
+    }
+
+    /// `max-keys`, `max-parts`, `max-uploads`: capped at 1000.
+    fn limit(&self, name: &str) -> Outcome<usize> {
+        match self.query.get(name) {
+            None | Some("") => Ok(1000),
+            Some(v) => v.parse::<u32>().map(|n| n.min(1000) as usize).map_err(|_| {
+                Failure::new(Code::InvalidArgument, format!("{name} must be a number"))
+            }),
+        }
+    }
+
+    /// Key encoder requested by `encoding-type`.
+    fn encoder(&self) -> Outcome<fn(&str) -> String> {
+        match self.query.get("encoding-type") {
+            None | Some("") => Ok(str::to_string),
+            Some("url") => Ok(|s| uri::encode(s.as_bytes(), true)),
+            _ => Err(Failure::new(Code::InvalidArgument, "invalid encoding-type")),
+        }
+    }
+}
+
+/// Standard headers stored with an object.
+pub(crate) const STORED_HEADERS: &[&str] = &[
+    "cache-control",
+    "content-disposition",
+    "content-encoding",
+    "content-language",
+    "expires",
+];
+
+pub(crate) async fn bucket(state: &AppState, b: &BucketName) -> Outcome<BucketRecord> {
+    let name = b.clone();
+    state
+        .meta
+        .read(move |v| v.bucket(&name))
+        .await
+        .map_err(meta_error)?
+        .ok_or_else(|| Code::NoSuchBucket.into())
+}
+
+/// Current data of an object.
+pub(crate) async fn current(
+    state: &AppState,
+    b: &BucketName,
+    k: &ObjectKey,
+) -> Outcome<Option<(Timestamp, ObjectData)>> {
+    let (b, k) = (b.clone(), k.clone());
+    let v = state
+        .meta
+        .read(move |v| v.object(&b, &k))
+        .await
+        .map_err(meta_error)?;
+    Ok(v.and_then(|v| match v.body {
+        VersionBody::Data(d) => Some((v.created_at, *d)),
+        VersionBody::DeleteMarker => None,
+    }))
+}
+
+// -------------------------------------------------------------- dispatch
+
+/// Sub-resources this server knows but does not implement.
+const UNSUPPORTED: &[&str] = &[
+    "accelerate",
+    "acl",
+    "analytics",
+    "attributes",
+    "cors",
+    "encryption",
+    "intelligent-tiering",
+    "inventory",
+    "legal-hold",
+    "lifecycle",
+    "logging",
+    "metrics",
+    "notification",
+    "object-lock",
+    "ownershipControls",
+    "policyStatus",
+    "publicAccessBlock",
+    "replication",
+    "requestPayment",
+    "restore",
+    "retention",
+    "select",
+    "tagging",
+    "torrent",
+    "versions",
+    "website",
+];
+
+async fn dispatch(state: &Arc<AppState>, req: Request) -> Outcome {
+    let ip = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip());
+    let (parts, body) = req.into_parts();
+    let c = authenticate(state, &parts.method, &parts.uri, parts.headers, ip).await?;
+    let target = Target::parse(parts.uri.path())?;
+    if let Some(q) = UNSUPPORTED.iter().find(|q| c.query.has(q)) {
+        return Err(unsupported(format!(
+            "the {q} sub-resource is not implemented"
+        )));
+    }
+    if c.query.get("versionId").is_some_and(|v| v != "null") {
+        return Err(unsupported("object versions are not implemented"));
+    }
+    c.refuse_unsupported_headers()?;
+    let q = |name: &str| c.query.has(name);
+    let method = parts.method.as_str();
+    match (method, target) {
+        ("GET", Target::Service) => list_buckets(&c).await,
+        ("PUT", Target::Bucket(b)) if q("policy") => put_policy(&c, &b, body).await,
+        ("PUT", Target::Bucket(_)) if q("versioning") => {
+            Err(unsupported("bucket versioning is not implemented"))
+        }
+        ("PUT", Target::Bucket(b)) => create_bucket(&c, b, body).await,
+        ("HEAD", Target::Bucket(b)) => {
+            c.on_bucket(&b, "ListBucket").await?;
+            Ok(([("x-amz-bucket-region", region(&c))], ()).into_response())
+        }
+        ("GET", Target::Bucket(b)) if q("location") => location(&c, &b).await,
+        ("GET", Target::Bucket(b)) if q("versioning") => {
+            c.on_bucket(&b, "GetBucketVersioning").await?;
+            Ok(xml_response(
+                Writer::new("VersioningConfiguration").finish(),
+            ))
+        }
+        ("GET", Target::Bucket(b)) if q("policy") => get_policy(&c, &b).await,
+        ("GET", Target::Bucket(b)) if q("uploads") => list_uploads(&c, &b).await,
+        ("GET", Target::Bucket(b)) => list_objects(&c, &b).await,
+        ("DELETE", Target::Bucket(b)) if q("policy") => {
+            c.on_bucket(&b, "DeleteBucketPolicy").await?;
+            set_policy(state, &c.user.name, &b, None).await?;
+            Ok(StatusCode::NO_CONTENT.into_response())
+        }
+        ("DELETE", Target::Bucket(b)) => {
+            c.on_bucket(&b, "DeleteBucket").await?;
+            delete_bucket(state, &c.user.name, &b).await?;
+            Ok(StatusCode::NO_CONTENT.into_response())
+        }
+        ("POST", Target::Bucket(b)) if q("delete") => delete_objects(&c, &b, body).await,
+        ("GET" | "HEAD", Target::Object(b, k)) if q("uploadId") => list_parts(&c, &b, &k).await,
+        ("GET", Target::Object(b, k)) => get_object(&c, &b, &k, true).await,
+        ("HEAD", Target::Object(b, k)) => get_object(&c, &b, &k, false).await,
+        ("PUT", Target::Object(b, k)) if q("partNumber") || q("uploadId") => {
+            upload_part(&c, &b, &k, body).await
+        }
+        ("PUT", Target::Object(b, k)) if c.headers.contains_key("x-amz-copy-source") => {
+            copy_object(&c, &b, &k).await
+        }
+        ("PUT", Target::Object(b, k)) => put_object(&c, &b, &k, body).await,
+        ("POST", Target::Object(b, k)) if q("uploads") => create_upload(&c, b, k).await,
+        ("POST", Target::Object(b, k)) if q("uploadId") => complete_upload(&c, &b, &k, body).await,
+        ("DELETE", Target::Object(b, k)) if q("uploadId") => {
+            c.on_object(&b, &k, "AbortMultipartUpload").await?;
+            abort_upload(state, b, k, c.upload_id()?).await?;
+            Ok(StatusCode::NO_CONTENT.into_response())
+        }
+        ("DELETE", Target::Object(b, k)) => {
+            c.on_object(&b, &k, "DeleteObject").await?;
+            delete_object(state, &c.user.name, &b, &k).await?;
+            Ok(StatusCode::NO_CONTENT.into_response())
+        }
+        ("POST", Target::Bucket(_)) => Err(unsupported("browser form uploads are not implemented")),
+        _ => Err(Code::MethodNotAllowed.into()),
+    }
+}
+
+fn xml_response(body: String) -> Response {
+    ([(header::CONTENT_TYPE, "application/xml")], body).into_response()
+}
+
+fn region(c: &Call) -> String {
+    c.state.config.s3.region.clone()
+}
+
+// --------------------------------------------------------------- buckets
+
+async fn list_buckets(c: &Call) -> Outcome {
+    let all = c
+        .state
+        .meta
+        .read(|v| v.buckets())
+        .await
+        .map_err(meta_error)?;
+    let mut shown = Vec::new();
+    if c.may(None, "ListAllMyBuckets", "arn:noglobe:s3:::*")
+        .await?
+    {
+        shown = all;
+    } else {
+        // Without the global permission, show what the caller can open.
+        for b in all {
+            if c.may(Some(&b.name), "ListBucket", &bucket_arn(&b.name))
+                .await?
+            {
+                shown.push(b);
+            }
+        }
+        if shown.is_empty() {
+            return Err(Code::AccessDenied.into());
+        }
+    }
+    let mut w = Writer::new("ListAllMyBucketsResult");
+    owner(&mut w, "Owner");
+    w.node("Buckets", |w| {
+        for b in &shown {
+            w.node("Bucket", |w| {
+                w.leaf("Name", &b.name)
+                    .leaf("CreationDate", xml::timestamp(b.created_at.0));
+            });
+        }
+    });
+    Ok(xml_response(w.finish()))
+}
+
+fn owner(w: &mut Writer, name: &'static str) {
+    w.node(name, |w| {
+        w.leaf("ID", "noglobe").leaf("DisplayName", "noglobe");
+    });
+}
+
+async fn create_bucket(c: &Call, b: BucketName, body: Body) -> Outcome {
+    c.require(None, "CreateBucket", &bucket_arn(&b)).await?;
+    if c.header("x-amz-bucket-object-lock-enabled")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
+    {
+        return Err(unsupported("object lock is not implemented"));
+    }
+    // Clients may omit the length of an empty body.
+    if c.header("content-length").is_some_and(|l| l != "0") {
+        let doc = c.payload(body, 64 * 1024)?.collect(64 * 1024).await?;
+        if xml::create_bucket(&doc)?.is_some_and(|l| l != region(c)) {
+            return Err(Code::InvalidLocationConstraint.into());
+        }
+    }
+    let location = format!("/{b}");
+    new_bucket(&c.state, &c.user.name, b).await?;
+    Ok(([(header::LOCATION, location)], ()).into_response())
+}
+
+pub(crate) async fn new_bucket(state: &AppState, user: &str, name: BucketName) -> Outcome<()> {
+    let cmd = Command::CreateBucket {
+        name: name.clone(),
+        created_at: state.clock.now(),
+        default_policy: objects::default_policy(state.stores.len()),
+    };
+    commit(state, cmd).await?;
+    tracing::info!(target: "audit", event = "s3.bucket.create", user, bucket = %name);
+    Ok(())
+}
+
+pub(crate) async fn delete_bucket(state: &AppState, user: &str, name: &BucketName) -> Outcome<()> {
+    commit(state, Command::DeleteBucket { name: name.clone() }).await?;
+    tracing::info!(target: "audit", event = "s3.bucket.delete", user, bucket = %name);
+    Ok(())
+}
+
+async fn location(c: &Call, b: &BucketName) -> Outcome {
+    c.on_bucket(b, "GetBucketLocation").await?;
+    // S3 reports us-east-1 as an empty constraint.
+    let r = region(c);
+    let r = if r == "us-east-1" { String::new() } else { r };
+    Ok(xml_response(format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<LocationConstraint xmlns=\"{}\">{}</LocationConstraint>",
+        xml::NAMESPACE,
+        xml_escape(&r)
+    )))
+}
+
+async fn get_policy(c: &Call, b: &BucketName) -> Outcome {
+    c.on_bucket(b, "GetBucketPolicy").await?;
+    let name = b.clone();
+    let doc = c
+        .state
+        .meta
+        .read(move |v| v.bucket_policy(&name))
+        .await
+        .map_err(meta_error)?
+        .ok_or(Code::NoSuchBucketPolicy)?;
+    Ok(([(header::CONTENT_TYPE, "application/json")], doc).into_response())
+}
+
+async fn put_policy(c: &Call, b: &BucketName, body: Body) -> Outcome {
+    c.on_bucket(b, "PutBucketPolicy").await?;
+    let doc = c.payload(body, 64 * 1024)?.collect(64 * 1024).await?;
+    let doc = String::from_utf8(doc).map_err(|_| Code::MalformedPolicy)?;
+    set_policy(&c.state, &c.user.name, b, Some(doc)).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub(crate) async fn set_policy(
+    state: &AppState,
+    user: &str,
+    b: &BucketName,
+    document: Option<String>,
+) -> Outcome<()> {
+    let event = if document.is_some() {
+        "s3.bucket.policy.put"
+    } else {
+        "s3.bucket.policy.delete"
+    };
+    let cmd = Command::SetBucketPolicy {
+        bucket: b.clone(),
+        document,
+    };
+    commit(state, cmd).await?;
+    tracing::info!(target: "audit", event, user, bucket = %b);
+    Ok(())
+}
+
+async fn list_objects(c: &Call, b: &BucketName) -> Outcome {
+    let v2 = c.query.get("list-type") == Some("2");
+    let arg = |n: &str| c.query.get(n).filter(|v| !v.is_empty()).map(str::to_string);
+    let prefix = c.query.get("prefix").unwrap_or("").to_string();
+    let delimiter = arg("delimiter");
+    let limit = c.limit("max-keys")?;
+    let encode = c.encoder()?;
+    let context = c
+        .context
+        .clone()
+        .with("s3:prefix", prefix.clone())
+        .with("s3:delimiter", delimiter.clone().unwrap_or_default())
+        .with("s3:max-keys", limit.to_string());
+    let scoped = Call {
+        state: c.state.clone(),
+        user: c.user.clone(),
+        session_policy: c.session_policy.clone(),
+        context,
+        headers: HeaderMap::new(),
+        query: Query::default(),
+        signed: Signed::Unsigned,
+        signer: c.signer.clone(),
+    };
+    scoped.on_bucket(b, "ListBucket").await?;
+    let token = arg("continuation-token");
+    let after = if v2 {
+        match &token {
+            Some(t) => Some(
+                data_encoding::BASE64URL
+                    .decode(t.as_bytes())
+                    .ok()
+                    .and_then(|t| String::from_utf8(t).ok())
+                    .ok_or_else(|| {
+                        Failure::new(Code::InvalidArgument, "the continuation token is not valid")
+                    })?,
+            ),
+            None => arg("start-after"),
+        }
+    } else {
+        arg("marker")
+    };
+    let page = {
+        let (b, p, d, a) = (b.clone(), prefix.clone(), delimiter.clone(), after.clone());
+        c.state
+            .meta
+            .read(move |v| {
+                if limit == 0 {
+                    return Ok(Default::default());
+                }
+                v.list_page(&b, &p, d.as_deref(), a.as_deref(), limit)
+            })
+            .await
+            .map_err(meta_error)?
+    };
+    let next = page
+        .entries
+        .last()
+        .filter(|_| page.truncated)
+        .map(|e| e.name().to_string());
+    let with_owner = !v2 || c.query.get("fetch-owner") == Some("true");
+
+    let mut w = Writer::new("ListBucketResult");
+    w.leaf("Name", b).leaf("Prefix", encode(&prefix));
+    if let Some(d) = &delimiter {
+        w.leaf("Delimiter", encode(d));
+    }
+    if c.query.get("encoding-type") == Some("url") {
+        w.leaf("EncodingType", "url");
+    }
+    w.leaf("MaxKeys", limit).leaf("IsTruncated", page.truncated);
+    if v2 {
+        w.leaf("KeyCount", page.entries.len());
+        if let Some(t) = &token {
+            w.leaf("ContinuationToken", t);
+        }
+        if let Some(s) = arg("start-after") {
+            w.leaf("StartAfter", encode(&s));
+        }
+        if let Some(n) = &next {
+            w.leaf(
+                "NextContinuationToken",
+                data_encoding::BASE64URL.encode(n.as_bytes()),
+            );
+        }
+    } else {
+        w.leaf("Marker", encode(after.as_deref().unwrap_or("")));
+        if let Some(n) = next.as_ref().filter(|_| delimiter.is_some()) {
+            w.leaf("NextMarker", encode(n));
+        }
+    }
+    for e in &page.entries {
+        match e {
+            ListEntry::Prefix(p) => {
+                w.node("CommonPrefixes", |w| {
+                    w.leaf("Prefix", encode(p));
+                });
+            }
+            ListEntry::Object(o) => {
+                let VersionBody::Data(d) = &o.version.body else {
+                    continue;
+                };
+                w.node("Contents", |w| {
+                    w.leaf("Key", encode(o.key.as_str()))
+                        .leaf("LastModified", xml::timestamp(o.version.created_at.0))
+                        .leaf("ETag", &d.etag)
+                        .leaf("Size", d.manifest.size)
+                        .leaf("StorageClass", "STANDARD");
+                    if with_owner {
+                        owner(w, "Owner");
+                    }
+                });
+            }
+        }
+    }
+    Ok(xml_response(w.finish()))
+}
+
+async fn delete_objects(c: &Call, b: &BucketName, body: Body) -> Outcome {
+    let payload = c.payload(body, MAX_DOCUMENT)?;
+    let doc = payload.collect(MAX_DOCUMENT).await?;
+    let req = xml::delete_objects(&doc)?;
+    let mut results = Vec::with_capacity(req.keys.len());
+    let mut known = false;
+    for key in req.keys {
+        let r = async {
+            let k = uri::object_key(&key)?;
+            c.require(Some(b), "DeleteObject", &object_arn(b, &key))
+                .await?;
+            if !known {
+                bucket(&c.state, b).await?;
+                known = true;
+            }
+            delete_object(&c.state, &c.user.name, b, &k).await
+        }
+        .await;
+        // A missing bucket or a failing server is about the whole request.
+        if let Err(e) = &r
+            && matches!(e.code, Code::NoSuchBucket | Code::SlowDown)
+        {
+            return Err(e.clone());
+        }
+        results.push((key, r));
+    }
+    let mut w = Writer::new("DeleteResult");
+    for (key, r) in &results {
+        match r {
+            Ok(()) if req.quiet => {}
+            Ok(()) => {
+                w.node("Deleted", |w| {
+                    w.leaf("Key", key);
+                });
+            }
+            Err(e) => {
+                w.node("Error", |w| {
+                    w.leaf("Key", key)
+                        .leaf("Code", e.code.as_str())
+                        .leaf("Message", &e.message);
+                });
+            }
+        }
+    }
+    Ok(xml_response(w.finish()))
+}
+
+// --------------------------------------------------------------- objects
+
+pub(crate) async fn delete_object(
+    state: &AppState,
+    user: &str,
+    b: &BucketName,
+    k: &ObjectKey,
+) -> Outcome<()> {
+    let cmd = Command::DeleteObject {
+        bucket: b.clone(),
+        key: k.clone(),
+        at: state.clock.now(),
+    };
+    commit(state, cmd).await?;
+    tracing::info!(target: "audit", event = "s3.object.delete", user, bucket = %b, key = k.as_str());
+    Ok(())
+}
+
+fn etag_response(w: &objects::Written) -> Response {
+    let mut r = StatusCode::OK.into_response();
+    put_header(r.headers_mut(), "etag", &w.etag);
+    if let Some(c) = &w.checksum
+        && let Some(n) = checksum::header_name(c.algorithm)
+    {
+        put_header(r.headers_mut(), n, &checksum::to_base64(c));
+    }
+    r
+}
+
+pub(crate) fn put_header(h: &mut HeaderMap, name: &str, value: &str) {
+    if let (Ok(n), Ok(v)) = (
+        HeaderName::try_from(name),
+        HeaderValue::from_bytes(value.as_bytes()),
+    ) {
+        h.insert(n, v);
+    }
+}
+
+async fn put_object(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Outcome {
+    let rec = c.on_object(b, k, "PutObject").await?;
+    let condition = c.write_condition()?;
+    let attributes = c.attributes()?;
+    let payload = c.payload(body, MAX_PUT)?;
+    c.check_early(b, k, condition.as_ref()).await?;
+    let source = Source::Client(Box::new(payload));
+    let w = objects::put(
+        c.state.clone(),
+        rec,
+        k.clone(),
+        attributes,
+        condition,
+        source,
+    )
+    .await?;
+    Ok(etag_response(&w))
+}
+
+/// Descriptive headers of an object, shared by S3 and console downloads.
+pub(crate) fn object_headers(h: &mut HeaderMap, at: Timestamp, d: &ObjectData) {
+    let ct = d.content_type.as_deref().unwrap_or("binary/octet-stream");
+    put_header(h, "content-type", ct);
+    for (k, v) in &d.headers {
+        put_header(h, k, v);
+    }
+    for (k, v) in &d.user_metadata {
+        put_header(h, &format!("x-amz-meta-{k}"), v);
+    }
+    put_header(h, "etag", &d.etag);
+    put_header(
+        h,
+        "last-modified",
+        &httpdate::fmt_http_date(at.as_system_time()),
+    );
+    put_header(h, "accept-ranges", "bytes");
+    // See the module documentation: uploaded content is never trusted.
+    put_header(h, "content-security-policy", "sandbox");
+    put_header(h, "x-content-type-options", "nosniff");
+}
+
+async fn get_object(c: &Call, b: &BucketName, k: &ObjectKey, with_body: bool) -> Outcome {
+    if c.query.has("partNumber") {
+        return Err(unsupported("reading a single part is not implemented"));
+    }
+    let (at, d) = c.load(b, k).await?;
+    let conditions = Conditions {
+        if_match: c.header("if-match"),
+        if_none_match: c.header("if-none-match"),
+        if_modified_since: c.header("if-modified-since"),
+        if_unmodified_since: c.header("if-unmodified-since"),
+    };
+    let size = d.manifest.size;
+    let mut resp = StatusCode::OK.into_response();
+    object_headers(resp.headers_mut(), at, &d);
+    if let Err(e) = conditions.check(&d.etag, at.as_system_time()) {
+        if e.code != Code::NotModified {
+            return Err(e);
+        }
+        *resp.status_mut() = StatusCode::NOT_MODIFIED;
+        resp.headers_mut().remove(header::CONTENT_TYPE);
+        return Ok(resp);
+    }
+    // If-Range: a changed object is sent whole instead of a stale range.
+    let current = c
+        .header("if-range")
+        .is_none_or(|v| v == d.etag || etag_matches(v, &d.etag));
+    let range = match c.header("range").filter(|_| current) {
+        Some(r) => parse_range(r, size)?,
+        None => None,
+    };
+    let h = resp.headers_mut();
+    if range.is_none() && c.header("x-amz-checksum-mode") == Some("ENABLED") {
+        for sum in &d.checksums {
+            if let Some(n) = checksum::header_name(sum.algorithm) {
+                put_header(h, n, &checksum::to_base64(sum));
+            }
+        }
+    }
+    for (q, name) in [
+        ("response-content-type", "content-type"),
+        ("response-content-language", "content-language"),
+        ("response-expires", "expires"),
+        ("response-cache-control", "cache-control"),
+        ("response-content-disposition", "content-disposition"),
+        ("response-content-encoding", "content-encoding"),
+    ] {
+        if let Some(v) = c.query.get(q) {
+            put_header(h, name, v);
+        }
+    }
+    let ByteRange { start, len } = apply_range(&mut resp, range, size);
+    if with_body {
+        let reader = ObjectReader::new(c.state.clone(), &d, start, len);
+        *resp.body_mut() = reader.into_body().await?;
+    }
+    Ok(resp)
+}
+
+/// Length, status and `Content-Range` of a full or partial answer.
+pub(crate) fn apply_range(resp: &mut Response, range: Option<ByteRange>, size: u64) -> ByteRange {
+    let r = range.unwrap_or(ByteRange {
+        start: 0,
+        len: size,
+    });
+    put_header(resp.headers_mut(), "content-length", &r.len.to_string());
+    if range.is_some() {
+        let v = format!("bytes {}-{}/{size}", r.start, r.start + r.len - 1);
+        put_header(resp.headers_mut(), "content-range", &v);
+        *resp.status_mut() = StatusCode::PARTIAL_CONTENT;
+    }
+    r
+}
+
+/// The object named by `x-amz-copy-source`, its conditions checked.
+async fn copy_source(c: &Call) -> Outcome<(BucketName, ObjectKey, Timestamp, ObjectData)> {
+    let v = c.header("x-amz-copy-source").ok_or(Code::InvalidArgument)?;
+    let (b, k) = uri::copy_source(v)?;
+    let (at, d) = c.load(&b, &k).await?;
+    let conditions = Conditions {
+        if_match: c.header("x-amz-copy-source-if-match"),
+        if_none_match: c.header("x-amz-copy-source-if-none-match"),
+        if_modified_since: c.header("x-amz-copy-source-if-modified-since"),
+        if_unmodified_since: c.header("x-amz-copy-source-if-unmodified-since"),
+    };
+    conditions
+        .check(&d.etag, at.as_system_time())
+        .map_err(|_| Failure::from(Code::PreconditionFailed))?;
+    Ok((b, k, at, d))
+}
+
+async fn copy_object(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
+    let rec = c.on_object(b, k, "PutObject").await?;
+    let condition = c.write_condition()?;
+    let replace = match c.header("x-amz-metadata-directive") {
+        None | Some("COPY") => false,
+        Some("REPLACE") => true,
+        Some(_) => {
+            return Err(Failure::new(
+                Code::InvalidArgument,
+                "unknown metadata directive",
+            ));
+        }
+    };
+    let (sb, sk, _, d) = copy_source(c).await?;
+    if (&sb, &sk) == (b, k) && !replace {
+        return Err(Failure::new(
+            Code::InvalidRequest,
+            "copying an object onto itself requires x-amz-metadata-directive: REPLACE",
+        ));
+    }
+    if d.manifest.size > MAX_PUT {
+        return Err(Failure::new(
+            Code::InvalidRequest,
+            "objects over 5 GiB must be copied with a multipart upload",
+        ));
+    }
+    c.check_early(b, k, condition.as_ref()).await?;
+    let attributes = if replace {
+        c.attributes()?
+    } else {
+        Attributes {
+            content_type: d.content_type.clone(),
+            user_metadata: d.user_metadata.clone(),
+            headers: d.headers.clone(),
+        }
+    };
+    let reader = ObjectReader::new(c.state.clone(), &d, 0, d.manifest.size);
+    let source = Source::Copy(Box::new(reader));
+    let w = objects::put(
+        c.state.clone(),
+        rec,
+        k.clone(),
+        attributes,
+        condition,
+        source,
+    )
+    .await?;
+    Ok(copy_result("CopyObjectResult", &w))
+}
+
+fn copy_result(root: &'static str, written: &objects::Written) -> Response {
+    let mut w = Writer::new(root);
+    w.leaf("LastModified", xml::timestamp(written.at.0))
+        .leaf("ETag", &written.etag);
+    xml_response(w.finish())
+}
+
+// ------------------------------------------------------------- multipart
+
+async fn create_upload(c: &Call, b: BucketName, k: ObjectKey) -> Outcome {
+    let rec = c.on_object(&b, &k, "PutObject").await?;
+    if c.header("x-amz-checksum-type") == Some("FULL_OBJECT") {
+        return Err(unsupported(
+            "full-object checksums of multipart uploads are not implemented",
+        ));
+    }
+    let a = c.attributes()?;
+    let upload = MultipartUpload {
+        upload_id: UploadId::generate(),
+        bucket: b,
+        key: k,
+        initiated_at: c.state.clock.now(),
+        policy: rec.default_policy,
+        content_type: a.content_type,
+        user_metadata: a.user_metadata,
+        headers: a.headers,
+    };
+    let mut w = Writer::new("InitiateMultipartUploadResult");
+    w.leaf("Bucket", &upload.bucket)
+        .leaf("Key", upload.key.as_str())
+        .leaf("UploadId", upload.upload_id);
+    let upload = Box::new(upload);
+    commit(&c.state, Command::CreateUpload { upload }).await?;
+    Ok(xml_response(w.finish()))
+}
+
+async fn upload_part(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Outcome {
+    c.on_object(b, k, "PutObject").await?;
+    let n = c.part_number()?;
+    let up = objects::upload(&c.state, b, k, c.upload_id()?).await?;
+    if !c.headers.contains_key("x-amz-copy-source") {
+        let source = Source::Client(Box::new(c.payload(body, MAX_PUT)?));
+        let w = objects::put_part(c.state.clone(), up, n, source).await?;
+        return Ok(etag_response(&w));
+    }
+    let (_, _, _, d) = copy_source(c).await?;
+    let size = d.manifest.size;
+    let r = match c.header("x-amz-copy-source-range") {
+        Some(r) => parse_range(r, size)?.ok_or(Code::InvalidArgument)?,
+        None => ByteRange {
+            start: 0,
+            len: size,
+        },
+    };
+    if r.len > MAX_PUT {
+        return Err(Code::EntityTooLarge.into());
+    }
+    let reader = ObjectReader::new(c.state.clone(), &d, r.start, r.len);
+    let w = objects::put_part(c.state.clone(), up, n, Source::Copy(Box::new(reader))).await?;
+    Ok(copy_result("CopyPartResult", &w))
+}
+
+async fn complete_upload(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Outcome {
+    c.on_object(b, k, "PutObject").await?;
+    let upload_id = c.upload_id()?;
+    let condition = c.write_condition()?;
+    // The headers describe the finished object here, not this document.
+    if let Some(n) = checksum::S3_ALGORITHMS
+        .iter()
+        .filter_map(|a| checksum::header_name(*a))
+        .find(|n| c.headers.contains_key(*n))
+    {
+        return Err(unsupported(format!(
+            "{n} on CompleteMultipartUpload is not implemented"
+        )));
+    }
+    let doc = c.payload(body, MAX_DOCUMENT)?.collect(MAX_DOCUMENT).await?;
+    let listed = xml::complete_multipart(&doc)?;
+    if listed.iter().any(|p| p.checksum.is_some()) {
+        let (kb, kk) = (b.clone(), k.clone());
+        let have: BTreeMap<u32, Option<Checksum>> = c
+            .state
+            .meta
+            .read(move |v| v.upload_parts(&kb, &kk, upload_id, 0, 10_000))
+            .await
+            .map_err(meta_error)?
+            .into_iter()
+            .map(|p| (p.manifest.part_number, p.checksum))
+            .collect();
+        // Parts that are gone are judged by the commit below (the request
+        // may be a repetition of a completed one).
+        let differs = |p: &xml::ListedPart| match (&p.checksum, have.get(&p.number)) {
+            (Some(want), Some(Some(got))) => want != got,
+            _ => false,
+        };
+        if listed.iter().any(differs) {
+            return Err(Code::InvalidPart.into());
+        }
+    }
+    let etag = checksum::multipart_etag(listed.iter().map(|p| &p.md5));
+    let cmd = Command::CompleteUpload {
+        bucket: b.clone(),
+        key: k.clone(),
+        upload_id,
+        parts: listed.into_iter().map(|p| (p.number, p.md5)).collect(),
+        etag: etag.clone(),
+        condition,
+        at: c.state.clock.now(),
+    };
+    commit(&c.state, cmd).await?;
+    let mut w = Writer::new("CompleteMultipartUploadResult");
+    w.leaf(
+        "Location",
+        format!("/{b}/{}", uri::encode(k.as_str().as_bytes(), true)),
+    )
+    .leaf("Bucket", b)
+    .leaf("Key", k.as_str())
+    .leaf("ETag", &etag);
+    Ok(xml_response(w.finish()))
+}
+
+pub(crate) async fn abort_upload(
+    state: &AppState,
+    bucket: BucketName,
+    key: ObjectKey,
+    upload_id: UploadId,
+) -> Outcome<()> {
+    let at = state.clock.now();
+    let cmd = Command::AbortUpload {
+        bucket,
+        key,
+        upload_id,
+        at,
+    };
+    state
+        .meta
+        .write(cmd)
+        .await
+        .map_err(meta_error)?
+        .map_err(command_error)?;
+    Ok(())
+}
+
+async fn list_parts(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
+    c.on_object(b, k, "ListMultipartUploadParts").await?;
+    let id = c.upload_id()?;
+    objects::upload(&c.state, b, k, id).await?;
+    let limit = c.limit("max-parts")?;
+    let encode = c.encoder()?;
+    let after = match c.query.get("part-number-marker") {
+        None | Some("") => 0,
+        Some(v) => v.parse::<u32>().map_err(|_| Code::InvalidArgument)?,
+    };
+    let (kb, kk) = (b.clone(), k.clone());
+    let mut parts = c
+        .state
+        .meta
+        .read(move |v| v.upload_parts(&kb, &kk, id, after, limit + 1))
+        .await
+        .map_err(meta_error)?;
+    let truncated = parts.len() > limit;
+    parts.truncate(limit);
+    let mut w = Writer::new("ListPartsResult");
+    w.leaf("Bucket", b)
+        .leaf("Key", encode(k.as_str()))
+        .leaf("UploadId", id)
+        .leaf("PartNumberMarker", after)
+        .leaf("MaxParts", limit)
+        .leaf("IsTruncated", truncated)
+        .leaf("StorageClass", "STANDARD");
+    if let Some(p) = parts.last().filter(|_| truncated) {
+        w.leaf("NextPartNumberMarker", p.manifest.part_number);
+    }
+    owner(&mut w, "Initiator");
+    owner(&mut w, "Owner");
+    for p in &parts {
+        w.node("Part", |w| {
+            let md5 = data_encoding::HEXLOWER.encode(&p.manifest.md5.digest);
+            w.leaf("PartNumber", p.manifest.part_number)
+                .leaf("LastModified", xml::timestamp(p.uploaded_at.0))
+                .leaf("ETag", format!("\"{md5}\""))
+                .leaf("Size", p.manifest.size);
+            if let Some(s) = &p.checksum
+                && let Some(n) = checksum::xml_name(s.algorithm)
+            {
+                w.leaf(n, checksum::to_base64(s));
+            }
+        });
+    }
+    Ok(xml_response(w.finish()))
+}
+
+async fn list_uploads(c: &Call, b: &BucketName) -> Outcome {
+    c.on_bucket(b, "ListBucketMultipartUploads").await?;
+    if c.query.get("delimiter").is_some_and(|d| !d.is_empty()) {
+        return Err(unsupported(
+            "delimiter is not implemented for ListMultipartUploads",
+        ));
+    }
+    let limit = c.limit("max-uploads")?;
+    let encode = c.encoder()?;
+    let prefix = c.query.get("prefix").unwrap_or("").to_string();
+    let key_marker = c.query.get("key-marker").unwrap_or("").to_string();
+    let id_marker = c
+        .query
+        .get("upload-id-marker")
+        .filter(|v| !v.is_empty() && !key_marker.is_empty())
+        .map(|v| v.parse::<UploadId>().map_err(|_| Code::InvalidArgument))
+        .transpose()?;
+    let (kb, p, m) = (b.clone(), prefix.clone(), key_marker.clone());
+    let mut list = c
+        .state
+        .meta
+        .read(move |v| {
+            let after = (!m.is_empty()).then_some((m.as_str(), id_marker));
+            v.uploads(&kb, &p, after, limit + 1)
+        })
+        .await
+        .map_err(meta_error)?;
+    let truncated = list.len() > limit;
+    list.truncate(limit);
+    let mut w = Writer::new("ListMultipartUploadsResult");
+    w.leaf("Bucket", b)
+        .leaf("KeyMarker", encode(&key_marker))
+        .leaf(
+            "UploadIdMarker",
+            id_marker.map(|i| i.to_string()).unwrap_or_default(),
+        )
+        .leaf("Prefix", encode(&prefix))
+        .leaf("MaxUploads", limit)
+        .leaf("IsTruncated", truncated);
+    if let Some(u) = list.last().filter(|_| truncated) {
+        w.leaf("NextKeyMarker", encode(u.key.as_str()))
+            .leaf("NextUploadIdMarker", u.upload_id);
+    }
+    for u in &list {
+        w.node("Upload", |w| {
+            w.leaf("Key", encode(u.key.as_str()))
+                .leaf("UploadId", u.upload_id);
+            owner(w, "Initiator");
+            owner(w, "Owner");
+            w.leaf("StorageClass", "STANDARD")
+                .leaf("Initiated", xml::timestamp(u.initiated_at.0));
+        });
+    }
+    Ok(xml_response(w.finish()))
+}
+
+/// An S3 error response (`<Error>` document).
+#[derive(Debug)]
+pub struct S3Error {
+    pub status: StatusCode,
+    pub code: &'static str,
+    pub message: String,
+    pub resource: String,
+    pub request_id: String,
+}
+
+impl S3Error {
+    #[must_use]
+    pub fn to_xml(&self) -> String {
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<Error><Code>{}</Code><Message>{}</Message><Resource>{}</Resource><RequestId>{}</RequestId></Error>",
+            xml_escape(self.code),
+            xml_escape(&self.message),
+            xml_escape(&self.resource),
+            xml_escape(&self.request_id),
+        )
+    }
+
+    /// HEAD responses carry no body (RFC 9110), matching S3 behaviour.
+    pub fn into_response_for(self, method: &Method) -> Response {
+        let rid = HeaderValue::from_str(&self.request_id)
+            .unwrap_or_else(|_| HeaderValue::from_static("invalid"));
+        let body = if method == Method::HEAD {
+            String::new()
+        } else {
+            self.to_xml()
+        };
+        let mut resp = (self.status, body).into_response();
+        let h = resp.headers_mut();
+        h.insert(
+            header::CONTENT_TYPE,
+            HeaderValue::from_static("application/xml"),
+        );
+        h.insert("x-amz-request-id", rid);
+        h.insert(header::SERVER, HeaderValue::from_static("Noglobe"));
+        resp
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_browsers_are_sent_to_the_console() {
+        let visit = |method: Method, uri: &str, headers: &[(&str, &str)]| {
+            let mut h = HeaderMap::new();
+            for (k, v) in headers {
+                h.insert(
+                    k.parse::<axum::http::HeaderName>().unwrap(),
+                    v.parse().unwrap(),
+                );
+            }
+            is_browser_visit(&method, &uri.parse().unwrap(), &h)
+        };
+        let html = ("accept", "text/html,application/xhtml+xml,*/*;q=0.8");
+        assert!(visit(Method::GET, "/", &[html]));
+        assert!(!visit(Method::GET, "/", &[]));
+        assert!(!visit(Method::GET, "/", &[("accept", "*/*")]));
+        assert!(!visit(Method::GET, "/bucket", &[html]));
+        assert!(!visit(Method::GET, "/?X-Amz-Signature=1", &[html]));
+        assert!(!visit(Method::PUT, "/", &[html]));
+        let signed = ("authorization", "AWS4-HMAC-SHA256 x");
+        assert!(!visit(Method::GET, "/", &[html, signed]));
+    }
+}
