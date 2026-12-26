@@ -10,6 +10,8 @@ LABEL org.opencontainers.image.title="noglobe" \
       org.opencontainers.image.source="https://github.com/noglobeio/noglobe" \
       org.opencontainers.image.url="https://noglobe.io" \
       org.opencontainers.image.documentation="https://noglobe.io/docs/"
+# Certificate authorities, for identity providers, web hooks, other sites, a KMS.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 # Numeric user, so orchestrators can verify it is not root.
 RUN install -d -o 10001 -g 10001 -m 0700 /data /etc/noglobe
 COPY linux-${TARGETARCH}/noglobed linux-${TARGETARCH}/noglobe /usr/local/bin/

@@ -154,6 +154,9 @@ sudo install -d -o noglobe -g noglobe -m 0750 /etc/noglobe /var/lib/noglobe
 sudo systemctl daemon-reload
 ```
 
+The package `ca-certificates` has to be installed for identity providers, web hooks,
+replication and a KMS. The packages and the image bring it along.
+
 Go on with step 2 [above](#linux).
 
 ## From source

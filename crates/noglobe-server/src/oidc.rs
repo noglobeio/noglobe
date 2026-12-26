@@ -193,9 +193,8 @@ impl Oidc {
         } else {
             b.https_only(true)
         };
-        let c = b
-            .build()
-            .map_err(|e| OidcError::Unavailable(format!("HTTP client: {e}")))?;
+        let c = crate::net::client(b)
+            .map_err(|e| OidcError::Unavailable(format!("HTTP client: {e:#}")))?;
         Ok(cell.get_or_init(|| c))
     }
 

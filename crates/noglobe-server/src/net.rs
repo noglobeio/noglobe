@@ -229,6 +229,21 @@ async fn connection<I>(
     }
 }
 
+/// Build a client that trusts the certificate authorities of the system, and
+/// say what to do if it has none.
+pub(crate) fn client(b: reqwest::ClientBuilder) -> anyhow::Result<reqwest::Client> {
+    b.build().map_err(|e| {
+        let e = anyhow::Error::new(e);
+        if format!("{e:#}").contains("No CA certificates") {
+            e.context(
+                "this system has no certificate authorities, install its package ca-certificates",
+            )
+        } else {
+            e
+        }
+    })
+}
+
 /// Connect-time options shared by outgoing cluster connections.
 pub(crate) fn tune(b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
     b.connect_timeout(Duration::from_secs(2))

@@ -47,7 +47,7 @@ impl Vault {
         }
         let token = read_private(&c.token_file, "token file")?;
         Ok(Self {
-            http: http.build()?,
+            http: crate::net::client(http)?,
             base: c.url.parse().context("security.kms.url")?,
             mount: c.mount.clone(),
             key: c.key.clone(),

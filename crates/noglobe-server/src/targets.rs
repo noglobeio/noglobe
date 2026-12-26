@@ -4,6 +4,7 @@
 //! the targets by name, so nobody can make this server send requests to an
 //! address of their choice.
 
+use anyhow::Context as _;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -104,10 +105,12 @@ impl Target {
             .read_timeout(ANSWER)
             .tcp_nodelay(true)
             .pool_max_idle_per_host(32);
-        for c in reqwest::Certificate::from_pem_bundle(self.ca.as_bytes())? {
+        let own = reqwest::Certificate::from_pem_bundle(self.ca.as_bytes())
+            .context("the certificate authority is not valid")?;
+        for c in own {
             b = b.add_root_certificate(c);
         }
-        Ok(b.build()?)
+        crate::net::client(b)
     }
 }
 
@@ -424,9 +427,8 @@ async fn save(
         ca: b.ca,
     };
     t.check().map_err(ApiError::bad_request)?;
-    t.client().map_err(|e| {
-        ApiError::bad_request(format!("the certificate authority is not valid: {e}"))
-    })?;
+    t.client()
+        .map_err(|e| ApiError::bad_request(format!("{e:#}")))?;
     t.secret = match (b.secret.filter(|s| !s.is_empty()), old) {
         (Some(s), _) => {
             let key = state.identity.master_keys.last();

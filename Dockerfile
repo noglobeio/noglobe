@@ -15,6 +15,8 @@ RUN cargo build --release --locked -p noglobe-server -p noglobe-cli \
     && install -Dt /out target/release/noglobed target/release/noglobe
 
 FROM debian:trixie-slim
+# Certificate authorities, for identity providers, web hooks, other sites, a KMS.
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 # Numeric user, so orchestrators can verify it is not root.
 RUN install -d -o 10001 -g 10001 -m 0700 /data /etc/noglobe
 COPY --from=build /out/ /usr/local/bin/

@@ -37,6 +37,6 @@ scripts:
   postremove: packaging/postremove.sh
 overrides:
   deb:
-    depends: [libc6 (>= 2.31), libgcc-s1, passwd]
+    depends: [libc6 (>= 2.31), libgcc-s1, passwd, ca-certificates]
   rpm:
-    depends: [glibc >= 2.31, libgcc, shadow-utils]
+    depends: [glibc >= 2.31, libgcc, shadow-utils, ca-certificates]
