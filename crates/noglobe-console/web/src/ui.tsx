@@ -161,6 +161,23 @@ export function Card({ title, icon, actions, flush, children }: { title?: string
   );
 }
 
+/** One setting: what it is, how it is set, and the button to change it. */
+export function SettingRow({ icon, title, state, hint, action }: { icon: ReactNode; title: string; state: ReactNode; hint: string; action?: ReactNode }) {
+  return (
+    <div className="setting">
+      <div className="setting__icon">{icon}</div>
+      <div className="setting__text">
+        <div className="row">
+          <h3 className="setting__title">{title}</h3>
+          {state}
+        </div>
+        <p className="muted small">{hint}</p>
+      </div>
+      {action ? <div className="setting__action">{action}</div> : null}
+    </div>
+  );
+}
+
 export function Stat({ icon, label, value, tone }: { icon: ReactNode; label: string; value: ReactNode; tone?: "success" | "warning" }) {
   return (
     <div className={cx("stat", tone && `stat--${tone}`)}>
@@ -737,7 +754,12 @@ export function Modal({ open, title, onClose, onSubmit, children, footer, wide }
     if (!open && d.open) d.close();
   }, [open]);
   return (
-    <dialog ref={ref} className={cx("modal", wide && "modal--wide")} onClose={onClose} onCancel={(e) => { e.preventDefault(); onClose(); }} aria-labelledby="modal-title">
+    <dialog
+      ref={ref}
+      className={cx("modal", wide && "modal--wide")}
+      // The event comes late: the dialog may have been opened again since.
+      onClose={() => !ref.current?.open && onClose()}
+      onCancel={(e) => { e.preventDefault(); onClose(); }} aria-labelledby="modal-title">
       {open ? (
         <form
           method="dialog"

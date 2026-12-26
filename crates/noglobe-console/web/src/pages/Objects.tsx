@@ -191,7 +191,7 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
         </Card>
       </div>
       <Uploader bucket={name} prefix={prefix} files={files} onClose={() => setFiles([])} onChanged={changed} />
-      {open ? <ObjectPanel bucket={bucket} objects={objects} open={open} onOpen={setOpen} onClose={() => setOpen(null)} /> : null}
+      {open ? <ObjectPanel bucket={bucket} objects={objects} open={open} onOpen={setOpen} onClose={() => setOpen(null)} onChanged={changed} /> : null}
       <ConfirmDialog
         open={deleting}
         title={picked.length === 1 ? "Delete this item" : `Delete ${count(picked.length)} items`}
@@ -207,7 +207,8 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
         onConfirm={() => void remove()}
       >
         {folders ? "Everything inside the selected folders is deleted too. " : ""}
-        This cannot be undone.{progress ? ` ${progress}` : ""}
+        {bucket.versioning === "enabled" ? "They are kept as old versions and can be restored under “Deleted objects”." : "This cannot be undone."}
+        {progress ? ` ${progress}` : ""}
       </ConfirmDialog>
     </DropZone>
   );

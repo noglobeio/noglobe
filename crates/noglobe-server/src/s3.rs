@@ -1130,6 +1130,41 @@ pub(crate) async fn delete_object(
     })
 }
 
+/// Make a copy of an old version, which becomes the current one.
+pub(crate) async fn restore_version(
+    state: &Arc<AppState>,
+    user: &str,
+    b: &BucketName,
+    k: &ObjectKey,
+    id: Option<VersionId>,
+) -> Outcome<()> {
+    let rec = bucket(state, b).await?;
+    let found = load_version(state, b, k, Some(id), false).await?;
+    let Some(VersionBody::Data(d)) = found.map(|(v, _)| v.body) else {
+        return Err(Code::NoSuchVersion.into());
+    };
+    if d.size() > MAX_PUT {
+        return Err(Failure::new(
+            Code::InvalidRequest,
+            "versions over 5 GiB must be copied with an S3 client",
+        ));
+    }
+    let mut headers = d.headers.clone();
+    headers.remove(SEALED_KEY);
+    let attributes = Attributes {
+        content_type: d.content_type.clone(),
+        user_metadata: d.user_metadata.clone(),
+        headers,
+        encrypt: d.is_encrypted() || versions::encryption(state, b).await?,
+    };
+    let reader = ObjectReader::new(state.clone(), &d, 0, d.size())?;
+    let source = Source::Copy(Box::new(reader));
+    objects::put(state.clone(), rec, k.clone(), attributes, None, source).await?;
+    let version = version_name(id);
+    tracing::info!(target: "audit", event = "s3.object.version.restore", user, bucket = %b, key = k.as_str(), version);
+    Ok(())
+}
+
 pub(crate) async fn delete_version(
     state: &AppState,
     user: &str,

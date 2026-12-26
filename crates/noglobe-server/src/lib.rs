@@ -8,6 +8,7 @@
 
 pub mod admin;
 pub mod auth;
+mod bucket_settings_api;
 pub mod buckets_api;
 pub mod cluster;
 mod cluster_api;

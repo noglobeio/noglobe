@@ -228,3 +228,122 @@ async fn names_may_use_any_alphabet() {
     let r = call(&e, "GET", "/v1/buckets/data", json!({}), o).await;
     assert_eq!(r.status, StatusCode::FORBIDDEN);
 }
+
+#[tokio::test]
+async fn settings_and_versions_in_the_console() {
+    let e = env().await;
+    let (cookie, csrf, _) = root_full_session(&e).await;
+    let o = with(&cookie, &csrf);
+    let send = async |m: &str, p: &str, b: serde_json::Value| {
+        let r = call(&e, m, &format!("/v1/buckets{p}"), b, o.clone()).await;
+        assert!(r.status.is_success(), "{m} {p}: {:?}", r.json);
+        r.json
+    };
+    let new = json!({"name": "data", "versioning": true, "encryption": true});
+    send("POST", "", new).await;
+    let b = send("GET", "/data", json!({})).await;
+    assert_eq!(b["versioning"], "enabled");
+    assert_eq!(
+        b["encryption"],
+        json!({"enabled": true, "by_server": false})
+    );
+    assert_eq!(b["object_lock"], json!(null));
+
+    // Bodies are JSON here, so the content is a number.
+    for n in 1..=3 {
+        send("PUT", "/data/object?key=k&overwrite=true", json!(n)).await;
+    }
+    send("PUT", "/data/object?key=k2", json!(9)).await;
+    let ids = async || {
+        let v = send("GET", "/data/versions?key=k", json!({})).await;
+        let list = v["versions"].as_array().unwrap().clone();
+        list.iter()
+            .map(|v| v["id"].as_str().unwrap().to_string())
+            .collect::<Vec<_>>()
+    };
+    let first = ids().await;
+    assert_eq!(first.len(), 3, "k2 is another object");
+    let change = |id: &str, action: &str| json!({"key": "k", "id": id, "action": action});
+    send("POST", "/data/versions", change(&first[2], "restore")).await;
+    let current = send("GET", "/data/download?key=k", json!({})).await;
+    assert_eq!(current, json!(1));
+    let old = format!("/data/download?key=k&version={}", first[1]);
+    assert_eq!(send("GET", &old, json!({})).await, json!(2));
+    send("POST", "/data/versions", change(&first[1], "delete")).await;
+    assert_eq!(ids().await.len(), 3);
+    let head = send("GET", "/data/object?key=k", json!({})).await;
+    assert_eq!(head["encrypted"], true);
+    assert_eq!(head["headers"], json!({}), "the key is not shown");
+
+    // Deleted and brought back.
+    send("POST", "/data/delete", json!({"keys": ["k"]})).await;
+    let gone = send("GET", "/data/deleted", json!({})).await;
+    let entry = &gone["entries"][0];
+    assert_eq!(
+        (entry["key"].as_str(), &gone["next"]),
+        (Some("k"), &json!(null))
+    );
+    // Only a delete marker can be removed this way.
+    let data = json!({"key": "k", "id": first[0]});
+    let r = call(&e, "POST", "/v1/buckets/data/undelete", data, o.clone()).await;
+    assert_eq!(r.status, StatusCode::NOT_FOUND);
+    send(
+        "POST",
+        "/data/undelete",
+        json!({"key": "k", "id": entry["id"]}),
+    )
+    .await;
+    assert_eq!(
+        send("GET", "/data/download?key=k", json!({})).await,
+        json!(1)
+    );
+
+    let rule = json!({"id": "r", "enabled": true, "prefix": "a", "larger_than": null, "smaller_than": 5,
+        "expire_days": 3, "expire_date": null, "expire_markers": false,
+        "noncurrent_days": 2, "noncurrent_keep": 1, "abort_days": null});
+    send("PUT", "/data/lifecycle", json!({"rules": [rule]})).await;
+    let have = send("GET", "/data/lifecycle", json!({})).await;
+    assert_eq!(have["rules"], json!([rule]));
+    let mut bad = rule.clone();
+    bad["expire_date"] = json!(0);
+    let bad = json!({"rules": [bad]});
+    let r = call(&e, "PUT", "/v1/buckets/data/lifecycle", bad, o.clone()).await;
+    assert_eq!(r.status, StatusCode::BAD_REQUEST);
+
+    let lock = json!({"default": {"mode": "COMPLIANCE", "period": 1, "years": false}});
+    send("PUT", "/data/object-lock", lock.clone()).await;
+    assert_eq!(send("GET", "/data", json!({})).await["object_lock"], lock);
+    send("PUT", "/data/object?key=k&overwrite=true", json!(5)).await;
+    let locked = ids().await[0].clone();
+    let body = change(&locked, "delete");
+    let r = call(&e, "POST", "/v1/buckets/data/versions", body, o.clone()).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    // Another user needs a permission for each of these.
+    create_user(&e, "bob", "a long enough password", Some("ReadOnly")).await;
+    let r = login(&e, "bob", "a long enough password").await;
+    let bob = with(&r.cookie().unwrap(), &r.csrf());
+    let b = call(&e, "GET", "/v1/buckets/data", json!({}), bob.clone()).await;
+    for right in [
+        "write_versioning",
+        "write_encryption",
+        "write_object_lock",
+        "write_lifecycle",
+        "delete_versions",
+    ] {
+        assert_eq!(b.json["can"][right], false, "{right}");
+    }
+    for (m, p, body) in [
+        ("PUT", "versioning", json!({"enabled": false})),
+        ("PUT", "encryption", json!({"enabled": false})),
+        ("PUT", "object-lock", json!({"default": null})),
+        ("PUT", "lifecycle", json!({"rules": []})),
+        ("POST", "versions", change(&first[0], "delete")),
+        ("POST", "versions", change(&first[0], "restore")),
+        ("POST", "undelete", json!({"key": "k", "id": first[0]})),
+    ] {
+        let p = format!("/v1/buckets/data/{p}");
+        let r = call(&e, m, &p, body, bob.clone()).await;
+        assert_eq!(r.status, StatusCode::FORBIDDEN, "{m} {p}");
+    }
+}

@@ -4,7 +4,8 @@ import { bytes, count, dateTime, relative } from "../format";
 import { useAction, useData } from "../hooks";
 import { Icon } from "../icons";
 import { navigate } from "../router";
-import { Alert, Art, Badge, Breadcrumbs, Button, Card, ConfirmDialog, EntityHeader, Field, KeyValue, Link, Loader, Modal, SearchField, Stat, Table, Tabs, TextArea, Toolbar } from "../ui";
+import { Alert, Art, Badge, Breadcrumbs, Button, Card, Checkbox, ConfirmDialog, EntityHeader, Field, Link, Loader, Modal, SearchField, Stat, Table, Tabs, TextArea, Toolbar } from "../ui";
+import { Deleted, Lifecycle, Settings } from "./BucketSettings";
 import { Browser, Uploads } from "./Objects";
 
 const page = (name: string) => `/buckets/${encodeURIComponent(name)}`;
@@ -83,6 +84,9 @@ export function Buckets() {
 
 function CreateBucket({ open, onClose }: { open: boolean; onClose: () => void }) {
   const [name, setName] = useState("");
+  const [versioning, setVersioning] = useState(false);
+  const [lock, setLock] = useState(false);
+  const [encryption, setEncryption] = useState(false);
   const act = useAction();
   function close() {
     setName("");
@@ -95,7 +99,7 @@ function CreateBucket({ open, onClose }: { open: boolean; onClose: () => void })
       title="Create bucket"
       onClose={close}
       onSubmit={() =>
-        void act.run(() => buckets.create(name.trim())).then((ok) => {
+        void act.run(() => buckets.create(name.trim(), { versioning: versioning || lock, object_lock: lock, encryption })).then((ok) => {
           if (ok) navigate(page(name.trim()));
         })
       }
@@ -113,6 +117,11 @@ function CreateBucket({ open, onClose }: { open: boolean; onClose: () => void })
       <div className="stack">
         {act.error ? <Alert>{act.error}</Alert> : null}
         <Field label="Bucket name" autoFocus required className="mono" autoComplete="off" spellCheck={false} minLength={3} maxLength={63} value={name} onChange={(e) => setName(e.target.value)} hint="3–63 characters: lowercase letters, digits, dots and hyphens. The name cannot be changed later." />
+        <div className="stack stack--sm">
+          <Checkbox label="Keep old versions, so deleted objects can be restored" checked={versioning || lock} disabled={lock} onChange={setVersioning} />
+          <Checkbox label="Encrypt new objects on disk" checked={encryption} onChange={setEncryption} />
+          <Checkbox label="Allow versions to be locked against deletion (permanent)" checked={lock} onChange={setLock} />
+        </div>
       </div>
     </Modal>
   );
@@ -130,8 +139,15 @@ export function BucketPage({ name }: { name: string }) {
             <EntityHeader
               icon={<Icon.Buckets />}
               title={b.name}
-              badges={b.has_policy ? <Badge tone="info">Bucket policy</Badge> : null}
-              meta={`${count(b.objects)} ${b.objects === 1 ? "object" : "objects"} · ${bytes(b.bytes)} · created ${relative(b.created_at)}`}
+              badges={
+                <>
+                  {b.versioning === "enabled" ? <Badge tone="info">Versioning</Badge> : null}
+                  {b.object_lock ? <Badge tone="info">Object lock</Badge> : null}
+                  {b.encryption.enabled ? <Badge tone="info">Encrypted</Badge> : null}
+                  {b.has_policy ? <Badge tone="info">Bucket policy</Badge> : null}
+                </>
+              }
+              meta={`${count(b.objects)} ${b.versioning !== "off" ? (b.objects === 1 ? "version" : "versions") : b.objects === 1 ? "object" : "objects"} · ${bytes(b.bytes)} · created ${relative(b.created_at)}`}
             />
             <Tabs
               label="Bucket sections"
@@ -141,13 +157,17 @@ export function BucketPage({ name }: { name: string }) {
                 { value: "objects", label: "Objects" },
                 ...(b.can.list_uploads ? [{ value: "uploads", label: b.uploads ? `Unfinished uploads (${count(b.uploads)})` : "Unfinished uploads" }] : []),
                 ...(b.can.read_policy ? [{ value: "policy", label: "Access policy" }] : []),
+                ...(b.versioning !== "off" && b.can.list_versions ? [{ value: "deleted", label: "Deleted objects" }] : []),
+                ...(b.can.read_lifecycle ? [{ value: "lifecycle", label: "Lifecycle" }] : []),
                 { value: "settings", label: "Settings" },
               ]}
             />
             {tab === "objects" ? <Browser bucket={b} onChanged={() => void reload()} /> : null}
             {tab === "uploads" ? <Uploads bucket={b.name} onChanged={() => void reload()} /> : null}
             {tab === "policy" ? <PolicyTab bucket={b} onChanged={() => void reload()} /> : null}
-            {tab === "settings" ? <Settings bucket={b} /> : null}
+            {tab === "deleted" ? <Deleted bucket={b} onChanged={() => void reload()} /> : null}
+            {tab === "lifecycle" ? <Lifecycle bucket={b} /> : null}
+            {tab === "settings" ? <Settings bucket={b} onChanged={() => void reload()} /> : null}
           </>
         )}
       </Loader>
@@ -264,61 +284,6 @@ function PolicyForm({ bucket, saved, onChanged }: { bucket: BucketDetail; saved:
         }
       >
         Access to this bucket will be decided by user and group policies alone.
-      </ConfirmDialog>
-    </div>
-  );
-}
-
-function Settings({ bucket: b }: { bucket: BucketDetail }) {
-  const [deleting, setDeleting] = useState(false);
-  const act = useAction();
-  const d = b.durability;
-  const durability =
-    d.kind === "replicated" ? (
-      d.copies > 1 ? (
-        <Badge tone="success">{`${d.copies} copies on different disks`}</Badge>
-      ) : (
-        <Badge tone="warning">Single copy: a disk failure loses data</Badge>
-      )
-    ) : (
-      <Badge tone="success">{`Erasure coded ${d.data}+${d.parity}`}</Badge>
-    );
-  return (
-    <div className="stack stack--lg">
-      <Card title="Properties" icon={<Icon.Info />}>
-        <KeyValue
-          items={[
-            ["Address", <code>{`${window.location.origin}/${b.name}`}</code>],
-            ["Region", <code>{b.region}</code>],
-            ["Durability", durability],
-            ["Created", dateTime(b.created_at)],
-          ]}
-        />
-      </Card>
-      {b.can.delete_bucket ? (
-        <Card title="Delete bucket" icon={<Icon.Delete />}>
-          <div className="row row--between">
-            <p className="muted small">{b.objects || b.uploads ? "Only an empty bucket can be deleted. Delete its objects and unfinished uploads first." : "The bucket is empty. Its name becomes available again."}</p>
-            <Button variant="danger" size="sm" icon={<Icon.Delete />} disabled={b.objects > 0 || b.uploads > 0} onClick={() => setDeleting(true)}>
-              Delete bucket
-            </Button>
-          </div>
-        </Card>
-      ) : null}
-      <ConfirmDialog
-        open={deleting}
-        title="Delete bucket"
-        actionLabel="Delete bucket"
-        typeToConfirm={b.name}
-        busy={act.busy}
-        error={act.error}
-        onClose={() => {
-          setDeleting(false);
-          act.setError(null);
-        }}
-        onConfirm={() => void act.run(() => buckets.remove(b.name)).then((ok) => ok && navigate("/buckets"))}
-      >
-        Its policy and settings are removed as well. This cannot be undone.
       </ConfirmDialog>
     </div>
   );

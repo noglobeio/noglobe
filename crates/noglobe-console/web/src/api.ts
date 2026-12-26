@@ -241,12 +241,58 @@ export interface BucketSummary {
   has_policy: boolean;
 }
 
-type BucketRight = "upload" | "download" | "delete_objects" | "delete_bucket" | "read_policy" | "write_policy" | "list_uploads";
+type BucketRight = "upload" | "download" | "delete_objects" | "delete_bucket" | "read_policy" | "write_policy" | "list_uploads"
+  | "write_versioning" | "write_encryption" | "write_object_lock" | "read_lifecycle" | "write_lifecycle" | "list_versions" | "read_versions" | "delete_versions";
+
+export interface ObjectLock {
+  default: { mode: "GOVERNANCE" | "COMPLIANCE"; period: number; years: boolean } | null;
+}
+
+export interface LifecycleRule {
+  id: string;
+  enabled: boolean;
+  prefix: string;
+  larger_than: number | null;
+  smaller_than: number | null;
+  expire_days: number | null;
+  /** Unix seconds, midnight UTC. */
+  expire_date: number | null;
+  expire_markers: boolean;
+  noncurrent_days: number | null;
+  noncurrent_keep: number | null;
+  abort_days: number | null;
+}
+
+export interface ObjectVersion {
+  id: string;
+  latest: boolean;
+  /** A delete marker: no data, hides the versions before it. */
+  marker: boolean;
+  size: number | null;
+  etag: string | null;
+  modified: number;
+  legal_hold: boolean;
+  retention: { mode: string; until: number } | null;
+}
+
+export interface DeletedObject {
+  key: string;
+  /** Id of the delete marker. */
+  id: string;
+  deleted_at: number;
+}
+
+type Durability = { kind: "replicated"; copies: number } | { kind: "erasure-coded"; data: number; parity: number };
 
 export interface BucketDetail extends BucketSummary {
   uploads: number;
   region: string;
-  durability: { kind: "replicated"; copies: number } | { kind: "erasure-coded"; data: number; parity: number };
+  durability: Durability;
+  /** Of new objects over 1 MiB. */
+  durability_large: Durability;
+  versioning: "off" | "enabled" | "suspended";
+  object_lock: ObjectLock | null;
+  encryption: { enabled: boolean; by_server: boolean };
   /** What the signed-in user may do here; the server checks again. */
   can: Record<BucketRight, boolean>;
 }
@@ -264,6 +310,7 @@ export type PreviewKind = "image" | "video" | "audio" | "pdf" | "text";
 export interface ObjectInfo extends ObjectEntry {
   etag: string;
   content_type: string | null;
+  encrypted: boolean;
   headers: Record<string, string>;
   metadata: Record<string, string>;
   checksums: { algorithm: string; value: string }[];
@@ -281,16 +328,26 @@ const at = (b: string) => `/buckets/${enc(b)}`;
 
 export const buckets = {
   list: () => request<{ buckets: BucketSummary[]; can_create: boolean }>("GET", "/buckets"),
-  create: (name: string) => request<{ name: string }>("POST", "/buckets", { name }),
+  create: (name: string, o: { versioning: boolean; object_lock: boolean; encryption: boolean }) => request<{ name: string }>("POST", "/buckets", { name, ...o }),
   get: (b: string) => request<BucketDetail>("GET", at(b)),
   remove: (b: string) => request<unknown>("DELETE", at(b)),
   policy: (b: string) => request<{ document: string | null }>("GET", `${at(b)}/policy`),
   putPolicy: (b: string, document: string) => request<unknown>("PUT", `${at(b)}/policy`, { document }),
   deletePolicy: (b: string) => request<unknown>("DELETE", `${at(b)}/policy`),
+  setVersioning: (b: string, enabled: boolean) => request<unknown>("PUT", `${at(b)}/versioning`, { enabled }),
+  setEncryption: (b: string, enabled: boolean) => request<unknown>("PUT", `${at(b)}/encryption`, { enabled }),
+  setObjectLock: (b: string, lock: ObjectLock) => request<unknown>("PUT", `${at(b)}/object-lock`, lock),
+  lifecycle: (b: string) => request<{ rules: LifecycleRule[] }>("GET", `${at(b)}/lifecycle`).then((r) => r.rules),
+  setLifecycle: (b: string, rules: LifecycleRule[]) => request<unknown>("PUT", `${at(b)}/lifecycle`, { rules }),
+  versions: (b: string, key: string) => request<{ versions: ObjectVersion[]; more: boolean }>("GET", `${at(b)}/versions?key=${enc(key)}`),
+  changeVersion: (b: string, key: string, id: string, action: "restore" | "delete") => request<unknown>("POST", `${at(b)}/versions`, { key, id, action }),
+  /** Objects hidden by a delete marker. */
+  deleted: (b: string, after?: string) => request<{ entries: DeletedObject[]; next: string | null }>("GET", `${at(b)}/deleted?after=${enc(after ?? "")}`),
+  undelete: (b: string, key: string, id: string) => request<unknown>("POST", `${at(b)}/undelete`, { key, id }),
   objects: (b: string, prefix: string, after?: string) =>
     request<{ entries: (ObjectEntry | { prefix: string })[]; next: string | null }>("GET", `${at(b)}/objects?prefix=${enc(prefix)}&after=${enc(after ?? "")}`),
   object: (b: string, key: string) => request<ObjectInfo>("GET", `${at(b)}/object?key=${enc(key)}`),
-  downloadUrl: (b: string, key: string) => `${BASE}${at(b)}/download?key=${enc(key)}`,
+  downloadUrl: (b: string, key: string, version?: string) => `${BASE}${at(b)}/download?key=${enc(key)}${version ? `&version=${enc(version)}` : ""}`,
   previewUrl: (b: string, key: string) => `${BASE}${at(b)}/preview?key=${enc(key)}`,
   /** The first `limit` bytes of a text object. */
   previewText: async (b: string, key: string, limit: number): Promise<string> => {

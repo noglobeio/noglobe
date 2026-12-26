@@ -13,7 +13,7 @@ use axum::routing::{get, post};
 use noglobe_core::id::UploadId;
 use noglobe_core::manifest::{SEALED_KEY, VersionBody};
 use noglobe_core::name::{BucketName, ObjectKey};
-use noglobe_core::policy::Redundancy;
+use noglobe_core::policy::{DurabilityPolicy, Redundancy};
 use noglobe_iam::policy::Context;
 use noglobe_meta::read::ListEntry;
 use noglobe_s3::semantics::{ByteRange, parse_range};
@@ -52,20 +52,21 @@ pub fn routes() -> Router<Arc<AppState>> {
             "/v1/buckets/{bucket}/uploads",
             get(list_uploads).delete(abort_upload),
         )
+        .merge(crate::bucket_settings_api::routes())
 }
 
 /// Session, permissions and query of one console request.
-struct Call {
-    state: Arc<AppState>,
-    who: Authed,
+pub(crate) struct Call {
+    pub state: Arc<AppState>,
+    pub who: Authed,
     context: Context,
-    query: Query,
+    pub query: Query,
 }
 
 impl Call {
     /// Reads what it needs from `req` up front: the returned future must not
     /// borrow the request, whose body cannot be shared between threads.
-    fn new(
+    pub(crate) fn new(
         state: &Arc<AppState>,
         req: &Request,
     ) -> impl Future<Output = ApiResult<Self>> + Send + use<> {
@@ -86,7 +87,12 @@ impl Call {
         }
     }
 
-    async fn may(&self, b: Option<&BucketName>, action: &str, arn: &str) -> ApiResult<bool> {
+    pub(crate) async fn may(
+        &self,
+        b: Option<&BucketName>,
+        action: &str,
+        arn: &str,
+    ) -> ApiResult<bool> {
         let action = format!("s3:{action}");
         allowed_s3(
             &self.state,
@@ -111,18 +117,18 @@ impl Call {
     }
 
     /// Permission on the bucket itself, then its existence.
-    async fn bucket(&self, name: &str, action: &str) -> ApiResult<BucketName> {
+    pub(crate) async fn bucket(&self, name: &str, action: &str) -> ApiResult<BucketName> {
         let b = bucket_name(name)?;
         self.require(Some(&b), action, &arn(&b)).await?;
         s3::bucket(&self.state, &b).await?;
         Ok(b)
     }
 
-    fn key(&self) -> ApiResult<ObjectKey> {
+    pub(crate) fn key(&self) -> ApiResult<ObjectKey> {
         Ok(uri::object_key(self.query.get("key").unwrap_or(""))?)
     }
 
-    fn arg(&self, name: &str) -> Option<String> {
+    pub(crate) fn arg(&self, name: &str) -> Option<String> {
         self.query
             .get(name)
             .filter(|v| !v.is_empty())
@@ -130,14 +136,24 @@ impl Call {
     }
 
     async fn object(&self, name: &str, action: &str) -> ApiResult<(BucketName, ObjectKey)> {
-        let (b, k) = (bucket_name(name)?, self.key()?);
+        self.object_named(name, self.query.get("key").unwrap_or(""), action)
+            .await
+    }
+
+    pub(crate) async fn object_named(
+        &self,
+        name: &str,
+        key: &str,
+        action: &str,
+    ) -> ApiResult<(BucketName, ObjectKey)> {
+        let (b, k) = (bucket_name(name)?, uri::object_key(key)?);
         self.require(Some(&b), action, &format!("{}/{}", arn(&b), k.as_str()))
             .await?;
         Ok((b, k))
     }
 }
 
-fn arn(b: &BucketName) -> String {
+pub(crate) fn arn(b: &BucketName) -> String {
     format!("arn:noglobe:s3:::{b}")
 }
 
@@ -145,14 +161,14 @@ fn bucket_name(s: &str) -> ApiResult<BucketName> {
     BucketName::new(s).map_err(|e| ApiError::bad_request(e.to_string()))
 }
 
-async fn body_json<T: for<'de> Deserialize<'de>>(req: Request) -> ApiResult<T> {
+pub(crate) async fn body_json<T: for<'de> Deserialize<'de>>(req: Request) -> ApiResult<T> {
     let b = axum::body::to_bytes(req.into_body(), 1024 * 1024)
         .await
         .map_err(|_| ApiError::bad_request("request body too large"))?;
     parse(&b)
 }
 
-fn ok(v: Value) -> ApiResult {
+pub(crate) fn ok(v: Value) -> ApiResult {
     Ok(axum::Json(v).into_response())
 }
 
@@ -197,6 +213,13 @@ async fn list(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
 #[derive(Deserialize)]
 struct CreateBody {
     name: String,
+    #[serde(default)]
+    versioning: bool,
+    /// Can only be decided on here if the bucket must never exist without it.
+    #[serde(default)]
+    object_lock: bool,
+    #[serde(default)]
+    encryption: bool,
 }
 
 async fn create(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
@@ -204,7 +227,23 @@ async fn create(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
     let body: CreateBody = body_json(req).await?;
     let b = bucket_name(&body.name)?;
     c.require(None, "CreateBucket", &arn(&b)).await?;
-    s3::new_bucket(&state, &c.who.user.name, b.clone(), false).await?;
+    // The permissions for the settings are checked before anything is created.
+    for (wanted, action) in [
+        (body.versioning, "PutBucketVersioning"),
+        (body.object_lock, "PutBucketObjectLockConfiguration"),
+        (body.encryption, "PutEncryptionConfiguration"),
+    ] {
+        if wanted {
+            c.require(Some(&b), action, &arn(&b)).await?;
+        }
+    }
+    s3::new_bucket(&state, &c.who.user.name, b.clone(), body.object_lock).await?;
+    if body.versioning && !body.object_lock {
+        s3::versions::set_versioning(&state, &b, true).await?;
+    }
+    if body.encryption {
+        s3::versions::set_encryption(&state, &b, true).await?;
+    }
     Ok((StatusCode::CREATED, axum::Json(json!({"name": b.as_str()}))).into_response())
 }
 
@@ -240,23 +279,31 @@ async fn detail(
     ] {
         can.insert(name.into(), c.may(Some(&b), action, on).await?.into());
     }
-    let copies = match rec.default_policy.redundancy {
+    let durability = |p: DurabilityPolicy| match p.redundancy {
         Redundancy::Replicated { copies, .. } => json!({"kind": "replicated", "copies": copies}),
         Redundancy::ErasureCoded { data, parity, .. } => {
             json!({"kind": "erasure-coded", "data": data, "parity": parity})
         }
     };
-    ok(json!({
+    let large = objects::policy_for(&state, rec.default_policy, u64::MAX);
+    let mut settings = serde_json::Map::new();
+    crate::bucket_settings_api::describe(&c, &b, rec.versioning, &mut settings, &mut can).await?;
+    let mut out = json!({
         "name": b.as_str(),
         "created_at": ts(rec.created_at),
         "objects": usage.objects,
         "bytes": usage.bytes,
         "has_policy": policy,
         "uploads": uploads,
-        "durability": copies,
+        "durability": durability(rec.default_policy),
+        "durability_large": durability(large),
         "region": state.config.s3.region,
         "can": can,
-    }))
+    });
+    if let Value::Object(o) = &mut out {
+        o.append(&mut settings);
+    }
+    ok(out)
 }
 
 async fn remove(
@@ -449,10 +496,25 @@ async fn download(
     req: Request,
 ) -> ApiResult {
     let c = Call::new(&state, &req).await?;
-    let (b, k) = c.object(&name, "GetObject").await?;
-    let (at, d) = s3::current(&state, &b, &k)
-        .await?
-        .ok_or(S3Error::from(Code::NoSuchKey))?;
+    let which = c.arg("version");
+    let action = if which.is_some() {
+        "GetObjectVersion"
+    } else {
+        "GetObject"
+    };
+    let (b, k) = c.object(&name, action).await?;
+    let found = match which {
+        None => s3::current(&state, &b, &k).await?,
+        Some(id) => {
+            let id = s3::versions::parse_version(&id)?;
+            let v = s3::versions::load_version(&state, &b, &k, Some(id), false).await?;
+            v.and_then(|(v, _)| match v.body {
+                VersionBody::Data(d) => Some((v.created_at, *d)),
+                VersionBody::DeleteMarker => None,
+            })
+        }
+    };
+    let (at, d) = found.ok_or(S3Error::from(Code::NoSuchKey))?;
     let size = d.size();
     let body = ObjectReader::new(state.clone(), &d, 0, size)?
         .into_body()

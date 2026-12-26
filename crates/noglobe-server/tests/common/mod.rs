@@ -121,13 +121,14 @@ pub async fn call(e: &Env, method: &str, path: &str, body: Value, o: Opts) -> Re
         b = b.header("x-csrf-token", c);
     }
     let body = if method == "GET" {
-        Body::empty()
+        String::new()
     } else {
-        Body::from(body.to_string())
+        body.to_string()
     };
     let mut req = b
+        .header(header::CONTENT_LENGTH, body.len())
         .header(header::CONTENT_TYPE, "application/json")
-        .body(body)
+        .body(Body::from(body))
         .unwrap();
     if let Some(ip) = o.ip {
         req.extensions_mut().insert(ConnectInfo(

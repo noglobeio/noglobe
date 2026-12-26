@@ -7,6 +7,7 @@ import { bytes, count, dateTime } from "../format";
 import { useData } from "../hooks";
 import { Icon } from "../icons";
 import { Alert, Button, CopyButton, DownloadLink, Drawer, KeyValue, Loader, Spinner } from "../ui";
+import { Versions } from "./Versions";
 
 const TEXT_LIMIT = 256 * 1024;
 
@@ -23,7 +24,7 @@ export function FileIcon({ kind, className }: { kind: PreviewKind | null; classN
   return <I className={className} />;
 }
 
-export function ObjectPanel({ bucket, objects, open, onOpen, onClose }: { bucket: BucketDetail; objects: ObjectEntry[]; open: ObjectEntry; onOpen: (o: ObjectEntry) => void; onClose: () => void }) {
+export function ObjectPanel({ bucket, objects, open, onOpen, onClose, onChanged }: { bucket: BucketDetail; objects: ObjectEntry[]; open: ObjectEntry; onOpen: (o: ObjectEntry) => void; onClose: () => void; onChanged: () => void }) {
   const { data, error } = useData(() => buckets.object(bucket.name, open.key), [bucket.name, open.key]);
   const i = objects.findIndex((o) => o.key === open.key);
   const prev = objects[i - 1];
@@ -58,6 +59,7 @@ export function ObjectPanel({ bucket, objects, open, onOpen, onClose }: { bucket
       <Loader data={data} error={error}>
         {(o) => <Properties o={o} />}
       </Loader>
+      {bucket.versioning !== "off" && bucket.can.list_versions ? <Versions bucket={bucket} objectKey={open.key} onChanged={onChanged} /> : null}
     </Drawer>
   );
 }
@@ -72,6 +74,7 @@ function Properties({ o }: { o: ObjectInfo }) {
           ["Size", `${bytes(o.size)} (${count(o.size)} bytes)`],
           ["Modified", dateTime(o.modified)],
           ["Type", o.content_type ?? "Not set"],
+          ["Encryption", o.encrypted ? "AES-256-GCM on disk" : "Not encrypted on disk"],
           ["ETag", <code>{o.etag}</code>],
           ...o.checksums.map((c): [string, ReactNode] => [`Checksum ${c.algorithm}`, <code>{c.value}</code>]),
         ]}
