@@ -12,7 +12,7 @@ on:
     inputs:
       try: { type: boolean, default: true, description: "Build and try only, publish nothing" }
 permissions: { contents: read }
-concurrency: { group: "release-${{ github.ref }}", cancel-in-progress: false }
+concurrency: { group: "release-${{ github.ref }}${{ inputs.try && '-try' || '' }}", cancel-in-progress: false }
 jobs:
   version:
     runs-on: ubuntu-latest
