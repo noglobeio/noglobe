@@ -9,8 +9,9 @@ can do.
 
 Rust 1.85 or newer. Asynchronous, on top of `reqwest` with rustls.
 
-```sh
-cargo add noglobe-client
+```toml
+[dependencies]
+noglobe-client = { git = "https://github.com/noglobeio/noglobe-rust" }
 ```
 
 ## Example
@@ -54,6 +55,6 @@ still change until noglobe 1.0.
 
 ## Licence
 
-[Apache-2.0](https://github.com/noglobeio/noglobe-rust/blob/main/LICENSE). The code is written in the
+[Apache-2.0](LICENSE). The code is written in the
 [noglobe repository](https://github.com/noglobeio/noglobe/tree/main/clients); please open
 issues and pull requests there.

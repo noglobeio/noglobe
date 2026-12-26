@@ -45,6 +45,19 @@ cargo test --workspace
   on stable storage.
 - Documentation in the same pull request.
 
+## Your pull request
+
+1. Fork, make a branch, keep to one subject. Small ones are read sooner.
+2. The title says what the change does; it becomes the commit message.
+3. Fill in the description and tick the box of the [CLA](CLA.md). Without it the check
+   `agreement` stays red.
+4. The first time, a maintainer has to start the tests. You get an answer within three days.
+5. Push further commits, do not force-push during a review: all become one commit at the end.
+6. A maintainer merges after one approval and green checks. How they decide is in
+   [MAINTAINING.md](MAINTAINING.md).
+
+For the client libraries, open it here too: their repositories are copies of `clients/`.
+
 The code is under the [AGPL](LICENSE), and contributors accept the [CLA](CLA.md) in their
 pull request. [LICENSING.md](LICENSING.md) explains why. Be kind and stay with the matter;
 who does not is asked to leave.

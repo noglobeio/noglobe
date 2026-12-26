@@ -1,0 +1,2 @@
+# Whose approval a pull request needs. The last match counts.
+*                               @noglobeio/maintainers

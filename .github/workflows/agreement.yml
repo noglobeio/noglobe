@@ -1,0 +1,20 @@
+# Nothing is merged unless its author accepted the CLA in the pull request.
+name: Agreement
+on:
+  pull_request:
+    types: [opened, edited, synchronize, reopened]
+permissions: {}
+jobs:
+  agreement:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: The box of the contributor agreement is ticked
+        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        env:
+          # As a variable, never inside the script: strangers write this text.
+          TEXT: ${{ github.event.pull_request.body }}
+        run: |
+          if grep -qiE '^[[:space:]]*[-*] \[x\] I have read the \[?contributor agreement' <<< "$TEXT"; then exit 0; fi
+          echo "::error::Please read CLA.md and tick its box in the description of the pull request."
+          exit 1
