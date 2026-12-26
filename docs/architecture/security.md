@@ -46,6 +46,9 @@ first (full session, CSRF on mutations), then evaluate `iam:<Action>` on the
 target ARN (`arn:noglobe:iam:::user/<name>`, `group/<name>`,
 `policy/<name>`). On top of policy evaluation: only the root user may act on
 the root user (prevents an `IamAdmin` from resetting root's password or MFA);
+nobody can give, take away or take over `iam:*` or `admin:*` rights that they do
+not hold themselves on at least the same resources (policies, groups, provider
+mappings, keys, passwords, MFA, status, sessions; audit reason `escalation`);
 nobody can delete, disable or reset the MFA of their own account through the
 API; an administrator's password reset revokes all of the target's sessions.
 Every `iam:*` and `admin:*` permission additionally requires a session with a

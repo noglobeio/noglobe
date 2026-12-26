@@ -34,7 +34,7 @@ use crate::auth::{
     ApiError, ApiResult, Authed, allowed, authorize_admin, begin_session, client_ip, cookie_value,
     iam, ip_check, ip_failure, master, parse, request_context,
 };
-use crate::iam_api::{Call, authn, group_arn, ok, run, split, ts, user_arn};
+use crate::iam_api::{Call, authn, group_arn, guard_group, ok, run, split, ts, user_arn};
 use crate::oidc::{self, Exchange, OidcError};
 use crate::state::AppState;
 
@@ -701,6 +701,7 @@ async fn save(
     // must not give more than its administrator could do directly.
     for g in rec.local_groups() {
         authorize_admin(state, a, c.ip, "iam:AddUserToGroup", &group_arn(g)).await?;
+        guard_group(state, c.ip, a, g, false).await?;
     }
     if rec.create_users {
         authorize_admin(state, a, c.ip, "iam:CreateUser", &user_arn("*")).await?;

@@ -32,8 +32,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::auth::{
-    ApiError, ApiResult, Authed, authenticate, authorize_admin, client_ip, iam, master, parse,
-    session_has_mfa,
+    self, ApiError, ApiResult, Authed, authenticate, authorize_admin, client_ip, iam, master,
+    parse, session_has_mfa,
 };
 use crate::state::AppState;
 
@@ -166,13 +166,120 @@ async fn load_user(state: &AppState, name: &str) -> ApiResult<UserRecord> {
 }
 
 /// Root may only be managed by root.
-fn guard_root(actor: &Authed, target: &UserRecord) -> ApiResult<()> {
+/// Nobody can manage a user who has more rights over people or the deployment
+/// than they have themselves: a new password would be enough to take them over.
+async fn guard_user(
+    state: &AppState,
+    c: &Call,
+    actor: &Authed,
+    target: &UserRecord,
+) -> ApiResult<()> {
     if target.is_root && !actor.user.is_root {
         return Err(ApiError::forbidden(
             "only the root user can manage the root user",
         ));
     }
-    Ok(())
+    if target.name == actor.user.name {
+        return Ok(());
+    }
+    let rights = auth::administrative_rights(state, target).await?;
+    guard_rights(state, c.ip, actor, &rights, "this user has").await
+}
+
+/// [`guard_user`] as a question, without an entry in the audit log.
+async fn outranks(
+    state: &AppState,
+    ip: Option<IpAddr>,
+    actor: &Authed,
+    target: &UserRecord,
+) -> ApiResult<bool> {
+    if target.is_root || target.name == actor.user.name {
+        return Ok(target.is_root && !actor.user.is_root);
+    }
+    let rights = auth::administrative_rights(state, target).await?;
+    let mfa = session_has_mfa(&actor.session, &actor.user);
+    let ctx = auth::request_context(state, &actor.user.name, ip, mfa);
+    Ok(auth::missing_right(state, &actor.user, &rights, &ctx)
+        .await?
+        .is_some())
+}
+
+/// Refuse to give, take away or take over rights that the caller lacks.
+async fn guard_rights(
+    state: &AppState,
+    ip: Option<IpAddr>,
+    actor: &Authed,
+    rights: &policy::Rights,
+    who: &str,
+) -> ApiResult<()> {
+    let ctx = auth::request_context(
+        state,
+        &actor.user.name,
+        ip,
+        session_has_mfa(&actor.session, &actor.user),
+    );
+    let Some(action) = auth::missing_right(state, &actor.user, rights, &ctx).await? else {
+        return Ok(());
+    };
+    tracing::info!(target: "audit", event = "iam.denied", reason = "escalation", user = %actor.user.name, action);
+    Err(ApiError::forbidden(format!(
+        "{who} rights that you do not have yourself, such as {action}"
+    )))
+}
+
+/// [`guard_rights`] for policies. `removing` also looks at what they deny,
+/// because without them that would be allowed again. Names that do not exist
+/// are left to the command, which reports them.
+async fn guard_policies(
+    state: &AppState,
+    ip: Option<IpAddr>,
+    actor: &Authed,
+    names: Vec<String>,
+    removing: bool,
+) -> ApiResult<()> {
+    let documents = state
+        .meta
+        .read(move |v| {
+            let mut all = Vec::new();
+            for n in &names {
+                all.extend(v.policy(n)?.and_then(|p| p.current().map(str::to_string)));
+            }
+            Ok(all)
+        })
+        .await?;
+    guard_documents(state, ip, actor, documents, removing).await
+}
+
+async fn guard_documents(
+    state: &AppState,
+    ip: Option<IpAddr>,
+    actor: &Authed,
+    documents: Vec<String>,
+    removing: bool,
+) -> ApiResult<()> {
+    let rights = documents
+        .iter()
+        .filter_map(|d| Policy::parse(d, PolicyKind::Identity).ok())
+        .flat_map(|p| policy::rights(&p, auth::ADMINISTRATIVE, removing))
+        .collect();
+    guard_rights(state, ip, actor, &rights, "this concerns").await
+}
+
+/// [`guard_policies`] for all policies of a group.
+pub(crate) async fn guard_group(
+    state: &AppState,
+    ip: Option<IpAddr>,
+    actor: &Authed,
+    group: &str,
+    removing: bool,
+) -> ApiResult<()> {
+    let name = group.to_string();
+    let Some(g) = state.meta.read(move |v| v.group(&name)).await? else {
+        return Ok(());
+    };
+    let inline = g.inline_policies.into_values().collect();
+    guard_documents(state, ip, actor, inline, removing).await?;
+    guard_policies(state, ip, actor, g.policies.into_iter().collect(), removing).await
 }
 
 fn cmd_err(e: CommandError) -> ApiError {
@@ -289,9 +396,11 @@ async fn create_user(State(state): State<Arc<AppState>>, req: Request) -> ApiRes
     if !b.policies.is_empty() {
         let arn = user_arn(&b.name);
         authorize_admin(&state, &a, c.ip, "iam:AttachUserPolicy", &arn).await?;
+        guard_policies(&state, c.ip, &a, b.policies.clone(), false).await?;
     }
     for g in &b.groups {
         authorize_admin(&state, &a, c.ip, "iam:AddUserToGroup", &group_arn(g)).await?;
+        guard_group(&state, c.ip, &a, g, false).await?;
     }
     let users = state.meta.read(|v| v.users()).await?;
     refuse_lookalike(&b.name, users.iter().map(|u| u.name.as_str()))?;
@@ -379,6 +488,8 @@ async fn get_user(
     v["access_keys"] = json!(keys.iter().map(key_json).collect::<Vec<_>>());
     v["session_count"] = json!(sessions.len());
     v["is_self"] = json!(a.user.name == name);
+    // For the console: it offers no changes that would be refused.
+    v["can_manage"] = json!(!outranks(&state, c.ip, &a, &u).await?);
     Ok(axum::Json(v).into_response())
 }
 
@@ -393,7 +504,7 @@ async fn delete_user(
         return Err(ApiError::forbidden("you cannot delete your own account"));
     }
     let u = load_user(&state, &name).await?;
-    guard_root(&a, &u)?;
+    guard_user(&state, &c, &a, &u).await?;
     if u.is_root {
         return Err(ApiError::new(
             StatusCode::CONFLICT,
@@ -443,7 +554,7 @@ async fn set_status(
         return Err(ApiError::forbidden("you cannot disable your own account"));
     }
     let u = load_user(&state, &name).await?;
-    guard_root(&a, &u)?;
+    guard_user(&state, &c, &a, &u).await?;
     run(&state, &a, IamCommand::SetUserStatus { name, status }).await?;
     Ok(ok())
 }
@@ -461,7 +572,7 @@ async fn reset_password(
     let c = split(req).await?;
     let a = authorize(&state, &c, "SetUserPassword", &user_arn(&name)).await?;
     let u = load_user(&state, &name).await?;
-    guard_root(&a, &u)?;
+    guard_user(&state, &c, &a, &u).await?;
     if a.user.name == name {
         return Err(ApiError::bad_request(
             "use My account to change your own password (it requires the current password)",
@@ -500,7 +611,7 @@ async fn reset_mfa(
     let c = split(req).await?;
     let a = authorize(&state, &c, "DeactivateMFADevice", &user_arn(&name)).await?;
     let u = load_user(&state, &name).await?;
-    guard_root(&a, &u)?;
+    guard_user(&state, &c, &a, &u).await?;
     if a.user.name == name {
         return Err(ApiError::forbidden(
             "you cannot reset your own MFA; ask another administrator",
@@ -533,8 +644,9 @@ async fn attach_user_policy(
 ) -> ApiResult {
     let c = split(req).await?;
     let a = authorize(&state, &c, "AttachUserPolicy", &user_arn(&name)).await?;
-    guard_root(&a, &load_user(&state, &name).await?)?;
+    guard_user(&state, &c, &a, &load_user(&state, &name).await?).await?;
     let b: PolicyRef = parse(&c.body)?;
+    guard_policies(&state, c.ip, &a, vec![b.policy.clone()], false).await?;
     run(
         &state,
         &a,
@@ -554,7 +666,8 @@ async fn detach_user_policy(
 ) -> ApiResult {
     let c = split(req).await?;
     let a = authorize(&state, &c, "DetachUserPolicy", &user_arn(&name)).await?;
-    guard_root(&a, &load_user(&state, &name).await?)?;
+    guard_policies(&state, c.ip, &a, vec![policy.clone()], true).await?;
+    guard_user(&state, &c, &a, &load_user(&state, &name).await?).await?;
     run(
         &state,
         &a,
@@ -609,7 +722,7 @@ async fn create_key(
     };
     let a = require(&state, &c, a, action, &user_arn(&name)).await?;
     let u = load_user(&state, &name).await?;
-    guard_root(&a, &u)?;
+    guard_user(&state, &c, &a, &u).await?;
     if b.description.chars().count() > 256 {
         return Err(ApiError::bad_request(
             "description is limited to 256 characters",
@@ -692,7 +805,7 @@ async fn delete_key(
         "DeleteAccessKey"
     };
     let a = require(&state, &c, a, action, &user_arn(&k.owner)).await?;
-    guard_root(&a, &load_user(&state, &k.owner).await?)?;
+    guard_user(&state, &c, &a, &load_user(&state, &k.owner).await?).await?;
     run(
         &state,
         &a,
@@ -711,7 +824,7 @@ async fn set_key_status(
     let a = authn(&state, &c).await?;
     let k = load_key(&state, &id).await?;
     let a = require(&state, &c, a, "UpdateAccessKey", &user_arn(&k.owner)).await?;
-    guard_root(&a, &load_user(&state, &k.owner).await?)?;
+    guard_user(&state, &c, &a, &load_user(&state, &k.owner).await?).await?;
     let b: StatusBody = parse(&c.body)?;
     let status = match b.status.as_str() {
         "active" => KeyStatus::Active,
@@ -795,7 +908,7 @@ async fn revoke_session(
         require(&state, &c, me, "UpdateUser", &user_arn(&s.user)).await?
     };
     if s.user != a.user.name {
-        guard_root(&a, &load_user(&state, &s.user).await?)?;
+        guard_user(&state, &c, &a, &load_user(&state, &s.user).await?).await?;
     }
     run(&state, &a, IamCommand::RevokeSession { digest: raw }).await?;
     Ok(ok())
@@ -877,6 +990,7 @@ async fn delete_group(
 ) -> ApiResult {
     let c = split(req).await?;
     let a = authorize(&state, &c, "DeleteGroup", &group_arn(&name)).await?;
+    guard_group(&state, c.ip, &a, &name, true).await?;
     run(&state, &a, IamCommand::DeleteGroup { name }).await?;
     Ok(ok())
 }
@@ -893,8 +1007,9 @@ async fn add_member(
 ) -> ApiResult {
     let c = split(req).await?;
     let a = authorize(&state, &c, "AddUserToGroup", &group_arn(&name)).await?;
+    guard_group(&state, c.ip, &a, &name, false).await?;
     let b: UserRef = parse(&c.body)?;
-    guard_root(&a, &load_user(&state, &b.user).await?)?;
+    guard_user(&state, &c, &a, &load_user(&state, &b.user).await?).await?;
     run(
         &state,
         &a,
@@ -914,7 +1029,8 @@ async fn remove_member(
 ) -> ApiResult {
     let c = split(req).await?;
     let a = authorize(&state, &c, "RemoveUserFromGroup", &group_arn(&name)).await?;
-    guard_root(&a, &load_user(&state, &user).await?)?;
+    guard_group(&state, c.ip, &a, &name, true).await?;
+    guard_user(&state, &c, &a, &load_user(&state, &user).await?).await?;
     run(
         &state,
         &a,
@@ -932,6 +1048,7 @@ async fn attach_group_policy(
     let c = split(req).await?;
     let a = authorize(&state, &c, "AttachGroupPolicy", &group_arn(&name)).await?;
     let b: PolicyRef = parse(&c.body)?;
+    guard_policies(&state, c.ip, &a, vec![b.policy.clone()], false).await?;
     run(
         &state,
         &a,
@@ -951,6 +1068,7 @@ async fn detach_group_policy(
 ) -> ApiResult {
     let c = split(req).await?;
     let a = authorize(&state, &c, "DetachGroupPolicy", &group_arn(&name)).await?;
+    guard_policies(&state, c.ip, &a, vec![policy.clone()], true).await?;
     run(
         &state,
         &a,
@@ -1067,6 +1185,8 @@ async fn put_policy(State(state): State<Arc<AppState>>, req: Request) -> ApiResu
             e.to_string(),
         ));
     }
+    guard_policies(&state, c.ip, &a, vec![b.name.clone()], true).await?;
+    guard_documents(&state, c.ip, &a, vec![b.document.clone()], false).await?;
     run(
         &state,
         &a,
@@ -1131,6 +1251,7 @@ async fn delete_policy(
 ) -> ApiResult {
     let c = split(req).await?;
     let a = authorize(&state, &c, "DeletePolicy", &policy_arn(&name)).await?;
+    guard_policies(&state, c.ip, &a, vec![name.clone()], true).await?;
     run(&state, &a, IamCommand::DeletePolicy { name }).await?;
     Ok(ok())
 }

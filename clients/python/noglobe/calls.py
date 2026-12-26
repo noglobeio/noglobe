@@ -16,8 +16,8 @@ class Calls:
         """Confirm two-factor enrollment."""
         return self._call("POST", ("/auth/mfa/enroll/finish",), body={"enrollment_token": enrollment_token, "code": code})
 
-    def get_session(self) -> Any:
-        """Who is signed in."""
+    def get_session(self) -> dict:
+        """Who is signed in, and what they may administer."""
         return self._call("GET", ("/auth/session",))
 
     def change_password(self, *, current_password: str, new_password: str) -> Any:

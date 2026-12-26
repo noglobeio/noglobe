@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { iam, type GroupDetail } from "../../api";
 import { dateTime, relative } from "../../format";
+import { useCan } from "../../can";
 import { useAction, useData } from "../../hooks";
 import { Icon } from "../../icons";
 import { navigate } from "../../router";
@@ -13,6 +14,7 @@ export function Groups() {
   const [creating, setCreating] = useState(false);
   const [name, setName] = useState("");
   const act = useAction();
+  const can = useCan();
   const shown = useMemo(() => (data ?? []).filter((g) => g.name.toLowerCase().includes(q.trim().toLowerCase())), [data, q]);
   const close = () => (setCreating(false), setName(""), act.setError(null));
 
@@ -20,11 +22,11 @@ export function Groups() {
     <div className="stack stack--lg">
       <Toolbar>
         <SearchField value={q} onChange={setQ} placeholder="Search groups" />
-        {error ? null : (
-        <Button icon={<Icon.Add />} onClick={() => setCreating(true)}>
-          Create group
-        </Button>
-        )}
+        {!error && can("iam:CreateGroup") ? (
+          <Button icon={<Icon.Add />} onClick={() => setCreating(true)}>
+            Create group
+          </Button>
+        ) : null}
       </Toolbar>
       <Card flush>
         <Loader data={data} error={error}>
@@ -91,7 +93,14 @@ export function Groups() {
 
 export function GroupDetailPage({ name }: { name: string }) {
   const group = useData(() => iam.group(name), [name]);
-  const opts = useData(async () => ({ users: (await iam.users()).filter((u) => !u.is_root).map((u) => u.name), policies: (await iam.policies()).map((p) => p.name) }), []);
+  const can = useCan();
+  const opts = useData(
+    async () => ({
+      users: can("iam:AddUserToGroup") && can("iam:ListUsers") ? (await iam.users()).filter((u) => !u.is_root).map((u) => u.name) : null,
+      policies: can("iam:AttachGroupPolicy") && can("iam:ListPolicies") ? (await iam.policies()).map((p) => p.name) : null,
+    }),
+    [can],
+  );
   const [deleting, setDeleting] = useState(false);
   const act = useAction();
   const reload = () => void group.reload();
@@ -108,9 +117,11 @@ export function GroupDetailPage({ name }: { name: string }) {
               title={g.name}
               meta={`Created ${relative(g.created_at)} · ${g.members.length} member(s)`}
               actions={
-                <Button variant="danger" icon={<Icon.Delete />} onClick={() => setDeleting(true)}>
-                  Delete group
-                </Button>
+                can("iam:DeleteGroup") ? (
+                  <Button variant="danger" icon={<Icon.Delete />} onClick={() => setDeleting(true)}>
+                    Delete group
+                  </Button>
+                ) : null
               }
             />
             {act.error && !deleting ? <Alert>{act.error}</Alert> : null}
@@ -119,12 +130,12 @@ export function GroupDetailPage({ name }: { name: string }) {
                 <div className="stack">
                   <ChipList empty="No members yet.">
                     {g.members.map((u) => (
-                      <Chip key={u} icon={<Icon.Account />} to={`/iam/users/${encodeURIComponent(u)}`} removeLabel={`Remove ${u}`} onRemove={() => void run(() => iam.removeMember(g.name, u))}>
+                      <Chip key={u} icon={<Icon.Account />} to={`/iam/users/${encodeURIComponent(u)}`} removeLabel={`Remove ${u}`} onRemove={!can("iam:RemoveUserFromGroup") ? undefined : () => void run(() => iam.removeMember(g.name, u))}>
                         {u}
                       </Chip>
                     ))}
                   </ChipList>
-                  {opts.data ? <AddPicker label="Add member" actionLabel="Add" options={opts.data.users} present={g.members} onAdd={(u) => run(() => iam.addMember(g.name, u))} /> : null}
+                  {opts.data?.users ? <AddPicker label="Add member" actionLabel="Add" options={opts.data.users} present={g.members} onAdd={(u) => run(() => iam.addMember(g.name, u))} /> : null}
                 </div>
               </Card>
               <Card title="Policies" icon={<Icon.Policies />}>
@@ -132,12 +143,12 @@ export function GroupDetailPage({ name }: { name: string }) {
                   <p className="muted small">Every member gets these permissions.</p>
                   <ChipList empty="No policies attached.">
                     {g.policies.map((p) => (
-                      <Chip key={p} icon={<Icon.Policies />} to={`/iam/policies/${encodeURIComponent(p)}`} removeLabel={`Detach ${p}`} onRemove={() => void run(() => iam.detachGroupPolicy(g.name, p))}>
+                      <Chip key={p} icon={<Icon.Policies />} to={`/iam/policies/${encodeURIComponent(p)}`} removeLabel={`Detach ${p}`} onRemove={!can("iam:DetachGroupPolicy") ? undefined : () => void run(() => iam.detachGroupPolicy(g.name, p))}>
                         {p}
                       </Chip>
                     ))}
                   </ChipList>
-                  {opts.data ? <AddPicker label="Attach policy" actionLabel="Attach" options={opts.data.policies} present={g.policies} onAdd={(p) => run(() => iam.attachGroupPolicy(g.name, p))} /> : null}
+                  {opts.data?.policies ? <AddPicker label="Attach policy" actionLabel="Attach" options={opts.data.policies} present={g.policies} onAdd={(p) => run(() => iam.attachGroupPolicy(g.name, p))} /> : null}
                 </div>
               </Card>
             </div>

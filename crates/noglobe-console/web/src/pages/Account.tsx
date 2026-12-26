@@ -47,7 +47,7 @@ export function Account({ session, onChanged }: { session: Session; onChanged: (
           <KeyValue
             items={[
               ["User name", session.user],
-              ["Role", session.is_root ? <Badge tone="warning">root</Badge> : <Badge tone="neutral">user</Badge>],
+              ["Role", session.is_root ? <Badge tone="warning">root</Badge> : <Badge tone="neutral">{session.permissions.length ? "administrator" : "user"}</Badge>],
               ["Two-factor", session.mfa_enrolled ? (
                 <Badge tone="success">Enabled</Badge>
               ) : (
@@ -98,7 +98,7 @@ export function Account({ session, onChanged }: { session: Session; onChanged: (
       </div>
       <Card title="Where you are signed in" icon={<Icon.Sessions />}>
         <Loader data={sessions.data} error={sessions.error}>
-          {(list) => <SessionTable sessions={list} onChanged={() => void sessions.reload()} />}
+          {(list) => <SessionTable own sessions={list} onChanged={() => void sessions.reload()} />}
         </Loader>
       </Card>
       <MfaSetupModal

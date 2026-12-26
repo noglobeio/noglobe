@@ -9,10 +9,10 @@
 //!
 //! The root user is not evaluated here: callers grant root everything.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 
 use super::document::{Effect, Policy, PrincipalPattern, Spec, Statement};
-use super::glob;
+use super::{action, glob};
 
 /// The authenticated caller (`None` in a [`Request`] = anonymous).
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -173,6 +173,82 @@ pub fn evaluate(set: &PolicySet<'_>, req: &Request<'_>) -> Decision {
         reason,
         matched,
     }
+}
+
+/// Actions (`service:Name`) with the resources, as patterns, they are for.
+pub type Rights = BTreeSet<(String, String)>;
+
+/// What `policy` gives for the actions of `services` (and, with `denied`,
+/// also what it takes away). Conditions are left out on purpose: whoever may
+/// not have a right may not hand it out for Tuesdays either.
+#[must_use]
+pub fn rights(policy: &Policy, services: &[&str], denied: bool) -> Rights {
+    let mut out = Rights::new();
+    for st in &policy.statements {
+        if st.effect == Effect::Deny && !denied {
+            continue;
+        }
+        for (service, names) in action::SERVICES {
+            if !services.contains(service) {
+                continue;
+            }
+            let reach = reach(&st.resources, service);
+            for name in *names {
+                let full = format!("{service}:{name}");
+                let hit = |p: &[String]| p.iter().any(|p| glob::simple_match(p, &full, true));
+                let named = match &st.actions {
+                    Spec::Is(p) => hit(p),
+                    Spec::Not(p) => !hit(p),
+                };
+                if named {
+                    out.extend(reach.iter().map(|r| (full.clone(), r.clone())));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The part of `resources` that belongs to a service.
+fn reach(resources: &Spec<String>, service: &str) -> Vec<String> {
+    let prefix = format!("arn:noglobe:{service}:::");
+    let all = match service {
+        "admin" => action::ADMIN_RESOURCE.to_string(),
+        _ => format!("{prefix}*"),
+    };
+    let Spec::Is(patterns) = resources else {
+        return vec![all];
+    };
+    if patterns.iter().any(|p| glob::simple_match(p, &all, false)) {
+        return vec![all];
+    }
+    // A pattern is "*" or names its service; the deployment is one resource.
+    let own = |p: &&String| service != "admin" && p.starts_with(&prefix);
+    patterns.iter().filter(own).cloned().collect()
+}
+
+/// Does `set` allow `action` on everything that the pattern `resource` can
+/// stand for? Tried with the pattern itself and with nothing and something in
+/// place of its wildcards, so that `team-?` does not pass for `team-*`.
+#[must_use]
+pub fn holds(
+    set: &PolicySet<'_>,
+    principal: &Principal,
+    context: &Context,
+    action: &str,
+    resource: &str,
+) -> bool {
+    let nothing = resource.replace('*', "").replace('?', "x");
+    let something = resource.replace('*', "x/x").replace('?', "x");
+    [resource, &nothing, &something].iter().all(|r| {
+        let request = Request {
+            principal: Some(principal),
+            action,
+            resource: r,
+            context,
+        };
+        evaluate(set, &request).allowed
+    })
 }
 
 fn statement_matches(st: &Statement, req: &Request<'_>) -> bool {

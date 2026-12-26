@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { iam, type UserSummary } from "../../api";
 import { generatePassword, relative, dateTime } from "../../format";
+import { useCan } from "../../can";
 import { useAction, useData } from "../../hooks";
 import { Icon } from "../../icons";
 import { navigate } from "../../router";
@@ -20,17 +21,18 @@ export function Users() {
   const { data, error, reload } = useData(() => iam.users(), []);
   const [q, setQ] = useState("");
   const [creating, setCreating] = useState(false);
+  const can = useCan();
   const shown = useMemo(() => (data ?? []).filter((u) => u.name.toLowerCase().includes(q.trim().toLowerCase())), [data, q]);
 
   return (
     <div className="stack stack--lg">
       <Toolbar>
         <SearchField value={q} onChange={setQ} placeholder="Search users" />
-        {error ? null : (
-        <Button icon={<Icon.Add />} onClick={() => setCreating(true)}>
-          Create user
-        </Button>
-        )}
+        {!error && can("iam:CreateUser") ? (
+          <Button icon={<Icon.Add />} onClick={() => setCreating(true)}>
+            Create user
+          </Button>
+        ) : null}
       </Toolbar>
       <Card flush>
         <Loader data={data} error={error}>
@@ -86,7 +88,17 @@ function CreateUserModal({ open, onClose, onCreated }: { open: boolean; onClose:
   const [shown, setShown] = useState(false);
   const [policies, setPolicies] = useState<string[]>([]);
   const [groups, setGroups] = useState<string[]>([]);
-  const opts = useData(async () => (open ? { policies: (await iam.policies()).map((p) => p.name), groups: (await iam.groups()).map((g) => g.name) } : null), [open]);
+  const can = useCan();
+  const opts = useData(
+    async () =>
+      open
+        ? {
+            policies: can("iam:AttachUserPolicy") && can("iam:ListPolicies") ? (await iam.policies()).map((p) => p.name) : null,
+            groups: can("iam:AddUserToGroup") && can("iam:ListGroups") ? (await iam.groups()).map((g) => g.name) : null,
+          }
+        : null,
+    [open, can],
+  );
   const act = useAction();
 
   function close() {
@@ -158,6 +170,7 @@ function CreateUserModal({ open, onClose, onCreated }: { open: boolean; onClose:
         </div>
         {opts.data ? (
           <>
+            {opts.data.policies ? (
             <div className="stack stack--sm">
               <AddPicker label="Policies" actionLabel="Add" options={opts.data.policies} present={policies} onAdd={async (p) => (setPolicies([...policies, p]), true)} />
               <ChipList empty="No policies: the user cannot sign in to the console yet.">
@@ -168,7 +181,8 @@ function CreateUserModal({ open, onClose, onCreated }: { open: boolean; onClose:
                 ))}
               </ChipList>
             </div>
-            {opts.data.groups.length ? (
+            ) : null}
+            {opts.data.groups?.length ? (
               <div className="stack stack--sm">
                 <AddPicker label="Groups" actionLabel="Add" options={opts.data.groups} present={groups} onAdd={async (g) => (setGroups([...groups, g]), true)} />
                 <ChipList empty="Not in any group.">

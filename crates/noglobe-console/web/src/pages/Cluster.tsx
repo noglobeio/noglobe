@@ -4,6 +4,7 @@
 import { useEffect, useState } from "react";
 import { cluster, errorText, type ClusterDisk, type ClusterInfo, type ClusterNode, type DiskCheck } from "../api";
 import { bytes, count, dateTime, relative } from "../format";
+import { useCan } from "../can";
 import { useAction, useData } from "../hooks";
 import { Icon } from "../icons";
 import { Alert, Badge, Button, Card, ConfirmDialog, Loader, SettingRow, Stat, Table, Tag, type Tone } from "../ui";
@@ -49,6 +50,7 @@ function LastCheck({ c }: { c?: DiskCheck }) {
 /** What runs in the background, and what is only started by a person. */
 function Upkeep({ c, onChanged }: { c: ClusterInfo; onChanged: () => void }) {
   const act = useAction();
+  const may = useCan()("admin:ManageDisks");
   const run = (f: () => Promise<unknown>) => void act.run(f).then((ok) => ok && onChanged());
   const checks = Object.values(c.scrub.disks);
   const checking = checks.some((d) => !d.finished_at);
@@ -74,7 +76,7 @@ function Upkeep({ c, onChanged }: { c: ClusterInfo; onChanged: () => void }) {
           state={<Badge tone={checking ? "info" : c.scrub.days ? "success" : "neutral"}>{checking ? "Running" : c.scrub.days ? `Every ${c.scrub.days} days` : "Off"}</Badge>}
           hint="Every node reads its disks again, slowly, and replaces damaged copies from good ones."
           action={
-            c.scrub.days ? (
+            c.scrub.days && may ? (
               <Button variant="secondary" size="sm" busy={act.busy} disabled={checking} onClick={() => run(() => cluster.checkDisks())}>
                 Check now
               </Button>
@@ -87,9 +89,11 @@ function Upkeep({ c, onChanged }: { c: ClusterInfo; onChanged: () => void }) {
           state={r?.running ? <Badge tone={r.waiting ? "warning" : "info"}>{r.waiting ? "Waiting" : "Running"}</Badge> : r?.finished_at ? <Badge tone="success">{`Done ${relative(r.finished_at)}`}</Badge> : <Badge tone="neutral">Not needed yet</Badge>}
           hint={r?.waiting ? `It goes on when everything is reachable: ${r.waiting}.` : r?.running ? `Moved so far: ${moved}.` : `Moves existing data to disks and nodes that were added. ${r?.finished_at ? `Last time: ${moved}.` : "New data is spread by itself."}`}
           action={
-            <Button variant="secondary" size="sm" busy={act.busy} onClick={() => run(() => cluster.rebalance(!r?.running))}>
-              {r?.running ? "Stop" : "Start"}
-            </Button>
+            may ? (
+              <Button variant="secondary" size="sm" busy={act.busy} onClick={() => run(() => cluster.rebalance(!r?.running))}>
+                {r?.running ? "Stop" : "Start"}
+              </Button>
+            ) : null
           }
         />
       </div>
@@ -101,6 +105,7 @@ type Decision = { kind: "node"; node: ClusterNode } | { kind: "disk"; disk: Clus
 
 export function ClusterPage() {
   const { data, error, reload } = useData(() => cluster.info(), []);
+  const can = useCan();
   const [ask, setAsk] = useState<Decision | null>(null);
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState<string | null>(null);
@@ -159,7 +164,7 @@ export function ClusterPage() {
                     <Badge tone={n.online ? "success" : "danger"}>{n.online ? "Online" : "Offline"}</Badge>,
                     <span className="muted">{seen(n)}</span>,
                     n.version ?? "–",
-                    !n.online && n.role !== "not a member" ? (
+                    !n.online && n.role !== "not a member" && can("admin:ManageTopology") ? (
                       <Button variant="danger" size="sm" onClick={() => open({ kind: "node", node: n })}>
                         Remove
                       </Button>
@@ -179,7 +184,7 @@ export function ClusterPage() {
                     <Badge tone={DISK_TONE[d.status]}>{d.status}</Badge>,
                     d.in_use ? "Yes" : "No",
                     <LastCheck c={c.scrub.disks[d.id]} />,
-                    d.status === "missing" ? (
+                    d.status === "missing" && can("admin:ManageDisks") ? (
                       <Button variant="danger" size="sm" onClick={() => open({ kind: "disk", disk: d })}>
                         Declare lost
                       </Button>

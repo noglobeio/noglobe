@@ -892,3 +892,188 @@ async fn policy_catalogue_matches_the_engine() {
         assert_eq!(g.json["versions"][0]["document"], doc);
     }
 }
+
+/// Whoever manages users must not become more than that: not by giving
+/// themselves rights, and not by taking over somebody who has them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn nobody_hands_out_administrative_rights_they_lack() {
+    let e = env().await;
+    let r = root(&e).await;
+    let ok = |res: Resp, what: &str| assert!(res.status.is_success(), "{what}: {:?}", res.json);
+    let user = |name: &str, p: &str| json!({"name": name, "password": OPS_PW, "policies": [p]});
+    let policy = |name: &str, statement: Value| {
+        let document = json!({"Version": "2012-10-17", "Statement": [statement]}).to_string();
+        json!({"name": name, "document": document})
+    };
+    let admin = json!({"Effect": "Allow", "Action": "admin:*", "Resource": "*"});
+    for (path, body) in [
+        ("users", user("ivy", "IamAdmin")),
+        ("users", user("cora", "ConsoleAdmin")),
+        ("users", user("sam", "SecurityAudit")),
+        ("groups", json!({"name": "admins"})),
+        ("groups/admins/policies", json!({"policy": "ConsoleAdmin"})),
+        ("policies", policy("Operators", admin.clone())),
+        (
+            "policies",
+            policy(
+                "NoDisks",
+                json!({"Effect": "Deny", "Action": "admin:ManageDisks", "Resource": "*"}),
+            ),
+        ),
+        ("users/ivy/policies", json!({"policy": "NoDisks"})),
+    ] {
+        ok(
+            as_(&e, "POST", &format!("/v1/iam/{path}"), body, &r).await,
+            path,
+        );
+    }
+    let (c, x, _) = full_session(&e, "ivy", OPS_PW).await;
+    let ivy = (c, x);
+
+    for (m, path, body) in [
+        // Giving rights to herself, to somebody new, or through a group.
+        (
+            "POST",
+            "users/ivy/policies",
+            json!({"policy": "ConsoleAdmin"}),
+        ),
+        ("POST", "users/ivy/policies", json!({"policy": "Operators"})),
+        ("POST", "users", user("puppet", "ConsoleAdmin")),
+        (
+            "POST",
+            "users",
+            json!({"name": "puppet", "password": OPS_PW, "groups": ["admins"]}),
+        ),
+        ("POST", "groups/admins/members", json!({"user": "ivy"})),
+        // Writing them into a policy: wildcards, exclusions, conditions.
+        ("POST", "policies", policy("New", admin)),
+        (
+            "POST",
+            "policies",
+            policy(
+                "New",
+                json!({"Effect": "Allow", "Action": "*", "Resource": "*"}),
+            ),
+        ),
+        (
+            "POST",
+            "policies",
+            policy(
+                "New",
+                json!({"Effect": "Allow", "NotAction": "s3:*", "NotResource": "arn:noglobe:s3:::x"}),
+            ),
+        ),
+        (
+            "POST",
+            "policies",
+            policy(
+                "New",
+                json!({"Effect": "Allow", "Action": "admin:Configure*", "Resource": "arn:noglobe:admin:::*",
+                       "Condition": {"IpAddress": {"aws:SourceIp": "192.0.2.1"}}}),
+            ),
+        ),
+        // Getting rid of what limits her, or of the policies of others.
+        ("DELETE", "users/ivy/policies/NoDisks", json!({})),
+        ("DELETE", "policies/NoDisks", json!({})),
+        (
+            "POST",
+            "policies",
+            policy(
+                "NoDisks",
+                json!({"Effect": "Allow", "Action": "s3:GetObject", "Resource": "*"}),
+            ),
+        ),
+        ("DELETE", "groups/admins/policies/ConsoleAdmin", json!({})),
+        ("DELETE", "groups/admins", json!({})),
+        // Taking over an administrator.
+        ("POST", "users/cora/password", json!({"password": ALICE_PW})),
+        ("POST", "users/cora/mfa/reset", json!({})),
+        ("POST", "users/cora/keys", json!({})),
+        ("POST", "users/cora/status", json!({"status": "disabled"})),
+        ("DELETE", "users/cora/policies/ConsoleAdmin", json!({})),
+        ("DELETE", "users/cora", json!({})),
+    ] {
+        let res = as_(&e, m, &format!("/v1/iam/{path}"), body, &ivy).await;
+        assert_eq!(
+            res.status,
+            StatusCode::FORBIDDEN,
+            "{m} {path}: {:?}",
+            res.json
+        );
+        assert!(
+            res.json["message"]
+                .to_string()
+                .contains("do not have yourself"),
+            "{m} {path}: {:?}",
+            res.json
+        );
+    }
+    // Her work goes on: storage rights, and rights that she has.
+    for (path, body) in [
+        ("users", user("bob", "ReadOnly")),
+        ("users/bob/policies", json!({"policy": "ReadWrite"})),
+        ("users", user("ines", "IamAdmin")),
+        ("users/ines/password", json!({"password": ALICE_PW})),
+        ("groups", json!({"name": "readers"})),
+        ("groups/readers/policies", json!({"policy": "ReadOnly"})),
+        ("groups/readers/members", json!({"user": "bob"})),
+        (
+            "policies",
+            policy(
+                "Team",
+                json!({"Effect": "Allow", "Action": ["s3:*", "iam:List*"], "Resource": "*"}),
+            ),
+        ),
+    ] {
+        ok(
+            as_(&e, "POST", &format!("/v1/iam/{path}"), body, &ivy).await,
+            path,
+        );
+    }
+
+    // The console learns what each of them may use.
+    let may = async |s: &(String, String)| -> Vec<String> {
+        let v = as_(&e, "GET", "/v1/auth/session", json!({}), s).await;
+        serde_json::from_value(v.json["permissions"].clone()).unwrap()
+    };
+    let has = |list: &[String], a: &str| list.iter().any(|x| x == a);
+    let list = may(&ivy).await;
+    assert!(has(&list, "iam:CreateUser") && !has(&list, "admin:ConfigureIdentity"));
+    let b = login(&e, "bob", OPS_PW).await;
+    assert!(may(&(b.cookie().unwrap(), b.csrf())).await.is_empty());
+    let (c, x, _) = full_session(&e, "sam", OPS_PW).await;
+    let list = may(&(c, x)).await;
+    assert!(has(&list, "iam:ListUsers") && has(&list, "admin:ServerInfo"));
+    assert!(
+        !list
+            .iter()
+            .any(|a| a.contains("Create") || a.contains("Set"))
+    );
+    // A right on one's own user alone: also behind a second factor, from the
+    // first sign-in on.
+    let own = json!({"Effect": "Allow", "Action": "iam:CreateAccessKey",
+                     "Resource": "arn:noglobe:iam:::user/${aws:username}"});
+    for (path, body) in [
+        ("policies", policy("OwnKeys", own)),
+        ("users", user("max", "OwnKeys")),
+        ("users/max/policies", json!({"policy": "ReadOnly"})),
+    ] {
+        ok(
+            as_(&e, "POST", &format!("/v1/iam/{path}"), body, &r).await,
+            path,
+        );
+    }
+    let status = login(&e, "max", OPS_PW).await.json["status"].clone();
+    assert_eq!(status, "mfa_enrollment_required");
+    let (c, x, _) = full_session(&e, "max", OPS_PW).await;
+    let max = (c, x);
+    assert_eq!(may(&max).await, ["iam:CreateAccessKey"]);
+    ok(
+        as_(&e, "POST", "/v1/iam/users/max/keys", json!({}), &max).await,
+        "own key",
+    );
+    let other = as_(&e, "POST", "/v1/iam/users/bob/keys", json!({}), &max).await;
+    assert_eq!(other.status, StatusCode::FORBIDDEN);
+    let (c, x, _) = full_session(&e, "cora", OPS_PW).await;
+    assert_eq!(may(&(c, x)).await.len(), may(&r).await.len() - 1); // console:Login
+}

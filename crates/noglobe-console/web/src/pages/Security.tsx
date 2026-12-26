@@ -3,6 +3,7 @@
 import type { ReactNode } from "react";
 import { security, type SecurityOverview } from "../api";
 import { count } from "../format";
+import { useCan } from "../can";
 import { useData } from "../hooks";
 import { Icon } from "../icons";
 import { navigate } from "../router";
@@ -14,6 +15,8 @@ interface Finding {
   title: string;
   text: ReactNode;
   to?: string;
+  /** Permission for the page behind the button. */
+  needs?: string;
   action?: string;
 }
 
@@ -40,11 +43,11 @@ function findings(o: SecurityOverview): Finding[] {
   if (o.users.locked.length) out.push({ tone: "warning", title: "Locked after failed sign-ins", text: people(o.users.locked) });
   out.push(
     o.keys.root
-      ? { tone: "warning", title: `Root has ${count(o.keys.root)} access ${o.keys.root === 1 ? "key" : "keys"}`, text: "Root keys cannot be limited by a policy. Use a normal user or a service account for applications.", to: "/security/keys", action: "Review keys" }
+      ? { tone: "warning", title: `Root has ${count(o.keys.root)} access ${o.keys.root === 1 ? "key" : "keys"}`, text: "Root keys cannot be limited by a policy. Use a normal user or a service account for applications.", to: "/security/keys", needs: "iam:ListAccessKeys", action: "Review keys" }
       : { tone: "success", title: "Root access keys", text: "Root has none, so no application runs with unlimited rights." },
   );
   if (o.keys.old.length)
-    out.push({ tone: "warning", title: `${count(o.keys.old.length)} access ${o.keys.old.length === 1 ? "key is" : "keys are"} older than 90 days`, text: "Replace long-lived keys regularly.", to: "/security/keys", action: "Review keys" });
+    out.push({ tone: "warning", title: `${count(o.keys.old.length)} access ${o.keys.old.length === 1 ? "key is" : "keys are"} older than 90 days`, text: "Replace long-lived keys regularly.", to: "/security/keys", needs: "iam:ListAccessKeys", action: "Review keys" });
   out.push(
     o.transport.tls
       ? { tone: "success", title: "Encrypted connections", text: "TLS is on." }
@@ -56,8 +59,8 @@ function findings(o: SecurityOverview): Finding[] {
   );
   out.push(
     o.providers.enabled
-      ? { tone: "success", title: "Single sign-on (OIDC)", text: `${count(o.providers.enabled)} provider${o.providers.enabled === 1 ? "" : "s"} enabled, ${count(o.users.external)} linked ${o.users.external === 1 ? "user" : "users"}.`, to: "/security/sso", action: "Manage" }
-      : { tone: "info", title: "Single sign-on (OIDC) is not set up", text: "Let people sign in with Keycloak, Entra ID, Google or another OpenID Connect provider.", to: "/security/sso", action: "Set up" },
+      ? { tone: "success", title: "Single sign-on (OIDC)", text: `${count(o.providers.enabled)} provider${o.providers.enabled === 1 ? "" : "s"} enabled, ${count(o.users.external)} linked ${o.users.external === 1 ? "user" : "users"}.`, to: "/security/sso", needs: "admin:ConfigureIdentity", action: "Manage" }
+      : { tone: "info", title: "Single sign-on (OIDC) is not set up", text: "Let people sign in with Keycloak, Entra ID, Google or another OpenID Connect provider.", to: "/security/sso", needs: "admin:ConfigureIdentity", action: "Set up" },
   );
   const rank: Record<Tone, number> = { danger: 0, warning: 1, info: 2, neutral: 3, success: 4 };
   return out.sort((a, b) => rank[a.tone] - rank[b.tone]);
@@ -66,6 +69,7 @@ function findings(o: SecurityOverview): Finding[] {
 const LABEL: Record<Tone, string> = { danger: "Fix now", warning: "Review", info: "Note", neutral: "", success: "OK" };
 
 export function SecurityCenter() {
+  const can = useCan();
   const { data, error } = useData(() => security.overview(), []);
   return (
     <Loader data={data} error={error}>
@@ -88,7 +92,7 @@ export function SecurityCenter() {
                       <strong>{f.title}</strong>
                       <p className="muted small">{f.text}</p>
                     </div>
-                    {f.to ? (
+                    {f.to && (!f.needs || can(f.needs)) ? (
                       <Button variant="secondary" size="sm" onClick={() => navigate(f.to!)}>
                         {f.action}
                       </Button>

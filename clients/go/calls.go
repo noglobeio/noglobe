@@ -18,6 +18,22 @@ type Session struct {
 	CsrfToken string `json:"csrf_token"`
 }
 
+// SessionInfo is part of an answer or a request of the API.
+type SessionInfo struct {
+	User   string `json:"user"`
+	IsRoot bool   `json:"is_root"`
+	// Actions on users and the deployment, such as iam:CreateUser, that work on at least one resource. Empty until the second factor is done
+	Permissions []string `json:"permissions"`
+	// One of ok, mfa_required, mfa_enrollment_required
+	Status      string `json:"status"`
+	MFAEnrolled bool   `json:"mfa_enrolled"`
+	HasPassword bool   `json:"has_password"`
+	CsrfToken   string `json:"csrf_token"`
+	// Unix seconds
+	ExpiresAtUnix   int64 `json:"expires_at_unix"`
+	IdleTimeoutSecs int64 `json:"idle_timeout_secs"`
+}
+
 // AccessKey is part of an answer or a request of the API.
 type AccessKey struct {
 	AccessKeyID string `json:"access_key_id"`
@@ -59,6 +75,26 @@ type User struct {
 	Policies    []string `json:"policies"`
 	Locked      bool     `json:"locked"`
 	PasswordSet bool     `json:"password_set"`
+}
+
+// UserDetail is part of an answer or a request of the API.
+type UserDetail struct {
+	Name   string `json:"name"`
+	IsRoot bool   `json:"is_root"`
+	// One of active, disabled
+	Status string `json:"status"`
+	// Unix seconds
+	CreatedAt   int64    `json:"created_at"`
+	MFAEnabled  bool     `json:"mfa_enabled"`
+	Groups      []string `json:"groups"`
+	Policies    []string `json:"policies"`
+	Locked      bool     `json:"locked"`
+	PasswordSet bool     `json:"password_set"`
+	IsSelf      bool     `json:"is_self"`
+	// False if this user has administrative rights that the caller lacks
+	CanManage    bool        `json:"can_manage"`
+	SessionCount int64       `json:"session_count"`
+	AccessKeys   []AccessKey `json:"access_keys"`
 }
 
 // Group is part of an answer or a request of the API.
@@ -714,9 +750,9 @@ func (c *Client) FinishMFAEnrollment(ctx context.Context, req FinishMfaEnrollmen
 	return out, c.Do(ctx, "POST", "/auth/mfa/enroll/finish", nil, req, out)
 }
 
-// GetSession: Who is signed in.
-func (c *Client) GetSession(ctx context.Context) (*json.RawMessage, error) {
-	out := new(json.RawMessage)
+// GetSession: Who is signed in, and what they may administer.
+func (c *Client) GetSession(ctx context.Context) (*SessionInfo, error) {
+	out := new(SessionInfo)
 	return out, c.Do(ctx, "GET", "/auth/session", nil, nil, out)
 }
 
@@ -970,8 +1006,8 @@ func (c *Client) CreateUser(ctx context.Context, req CreateUserRequest) error {
 }
 
 // GetUser: Details of a user.
-func (c *Client) GetUser(ctx context.Context, user string) (*User, error) {
-	out := new(User)
+func (c *Client) GetUser(ctx context.Context, user string) (*UserDetail, error) {
+	out := new(UserDetail)
 	return out, c.Do(ctx, "GET", path("/iam/users/%s", user), nil, nil, out)
 }
 

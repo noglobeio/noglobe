@@ -19,6 +19,16 @@ The first public release.
 - Packages for Debian, Ubuntu, RHEL, Fedora and SUSE, a Docker image, an install script,
   and `noglobe setup`, which sets up a server in one step
 
+- Roles in the console: pages and buttons appear only for those whose policies allow them,
+  with the new built-in policies `StorageAdmin` and `SecurityAudit`
+
+**Safer**
+
+- Nobody can hand out or take over administrative rights that they lack. Before, an
+  `IamAdmin` could make themselves a full administrator
+- Two-factor authentication is demanded at the first sign-in for everyone with any
+  administrative right, also if it covers only their own user
+
 **Faster**
 
 - Payloads up to 16 KiB are written once instead of twice: 1.5 to 1.7 times the uploads

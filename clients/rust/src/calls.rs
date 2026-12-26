@@ -19,6 +19,23 @@ pub struct Session {
 
 /// Part of an answer or a request.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct SessionInfo {
+    pub user: String,
+    pub is_root: bool,
+    /// Actions on users and the deployment, such as iam:CreateUser, that work on at least one resource. Empty until the second factor is done
+    pub permissions: Vec<String>,
+    /// One of ok, mfa_required, mfa_enrollment_required
+    pub status: String,
+    pub mfa_enrolled: bool,
+    pub has_password: bool,
+    pub csrf_token: String,
+    /// Unix seconds
+    pub expires_at_unix: i64,
+    pub idle_timeout_secs: i64,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AccessKey {
     pub access_key_id: String,
     pub owner: String,
@@ -63,6 +80,27 @@ pub struct User {
     pub policies: Vec<String>,
     pub locked: bool,
     pub password_set: bool,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UserDetail {
+    pub name: String,
+    pub is_root: bool,
+    /// One of active, disabled
+    pub status: String,
+    /// Unix seconds
+    pub created_at: i64,
+    pub mfa_enabled: bool,
+    pub groups: Vec<String>,
+    pub policies: Vec<String>,
+    pub locked: bool,
+    pub password_set: bool,
+    pub is_self: bool,
+    /// False if this user has administrative rights that the caller lacks
+    pub can_manage: bool,
+    pub session_count: i64,
+    pub access_keys: Vec<AccessKey>,
 }
 
 /// Part of an answer or a request.
@@ -891,8 +929,8 @@ impl Client {
         self.call(Method::POST, "/auth/mfa/enroll/finish", &[], Some(req)).await
     }
 
-    /// Who is signed in.
-    pub async fn get_session(&self) -> Result<serde_json::Value, Error> {
+    /// Who is signed in, and what they may administer.
+    pub async fn get_session(&self) -> Result<SessionInfo, Error> {
         self.call(Method::GET, "/auth/session", &[], None::<&()>).await
     }
 
@@ -1097,7 +1135,7 @@ impl Client {
     }
 
     /// Details of a user.
-    pub async fn get_user(&self, user: &str) -> Result<User, Error> {
+    pub async fn get_user(&self, user: &str) -> Result<UserDetail, Error> {
         self.call(Method::GET, &path("/iam/users/{name}", &[user]), &[], None::<&()>).await
     }
 

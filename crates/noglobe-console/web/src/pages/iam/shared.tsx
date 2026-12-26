@@ -3,6 +3,7 @@
 import { useState } from "react";
 import { iam, type AccessKey, type NewAccessKey, type SessionInfo } from "../../api";
 import { dateTime, relative } from "../../format";
+import { useCan } from "../../can";
 import { useAction } from "../../hooks";
 import { Icon } from "../../icons";
 import { Alert, Badge, Button, ConfirmDialog, Empty, Field, Link, Modal, SecretReveal, Select, Table, TextArea } from "../../ui";
@@ -144,7 +145,9 @@ export function CreateKeyModal({ user, open, onClose, onCreated }: { user: strin
 }
 
 /** Access-key table with activate/deactivate and delete. */
-export function KeyTable({ keys, onChanged, showOwner }: { keys: AccessKey[]; onChanged: () => void; showOwner?: boolean }) {
+export function KeyTable({ keys, onChanged, showOwner, readOnly }: { keys: AccessKey[]; onChanged: () => void; showOwner?: boolean; readOnly?: boolean }) {
+  const can = useCan();
+  const mayDelete = (k: AccessKey) => !readOnly && can(k.service_account ? "iam:DeleteServiceAccount" : "iam:DeleteAccessKey");
   const [deleting, setDeleting] = useState<AccessKey | null>(null);
   const act = useAction();
   if (!keys.length) return <Empty icon={<Icon.AccessKeys />}>No access keys yet.</Empty>;
@@ -164,6 +167,7 @@ export function KeyTable({ keys, onChanged, showOwner }: { keys: AccessKey[]; on
             <span title={dateTime(k.created_at)}>{relative(k.created_at)}</span>,
             k.expires_at ? <span title={dateTime(k.expires_at)}>{relative(k.expires_at)}</span> : <span className="muted">Never</span>,
             <div className="row row--end">
+              {!readOnly && can("iam:UpdateAccessKey") ? (
               <Button
                 variant="ghost"
                 size="sm"
@@ -172,7 +176,8 @@ export function KeyTable({ keys, onChanged, showOwner }: { keys: AccessKey[]; on
               >
                 {k.status === "active" ? "Deactivate" : "Activate"}
               </Button>
-              <Button variant="ghost" size="sm" iconOnly label={`Delete ${k.access_key_id}`} icon={<Icon.Delete />} onClick={() => setDeleting(k)} />
+              ) : null}
+              {mayDelete(k) ? <Button variant="ghost" size="sm" iconOnly label={`Delete ${k.access_key_id}`} icon={<Icon.Delete />} onClick={() => setDeleting(k)} /> : null}
             </div>,
           ],
         }))}
@@ -209,7 +214,10 @@ function agent(ua: string | null): string {
   return os ? `${browser} on ${os}` : browser;
 }
 
-export function SessionTable({ sessions, onChanged }: { sessions: SessionInfo[]; onChanged: () => void }) {
+/** `own`: ending one's own sessions needs no permission. */
+export function SessionTable({ sessions, onChanged, own, readOnly }: { sessions: SessionInfo[]; onChanged: () => void; own?: boolean; readOnly?: boolean }) {
+  const can = useCan();
+  const mayEnd = own || (!readOnly && can("iam:UpdateUser"));
   const act = useAction();
   const owners = sessions.some((s) => s.user !== undefined);
   if (!sessions.length) return <Empty icon={<Icon.Sessions />}>No active sessions.</Empty>;
@@ -230,7 +238,7 @@ export function SessionTable({ sessions, onChanged }: { sessions: SessionInfo[];
             <span title={dateTime(s.created_at)}>{relative(s.created_at)}</span>,
             <span title={dateTime(s.last_seen)}>{relative(s.last_seen)}</span>,
             s.mfa ? <Badge tone="success">Verified</Badge> : <Badge tone="neutral">No</Badge>,
-            s.current ? null : (
+            s.current || !mayEnd ? null : (
               <div className="row row--end">
                 <Button variant="ghost" size="sm" icon={<Icon.SignOut />} onClick={() => void act.run(() => iam.revokeSession(s.id)).then((ok) => ok && onChanged())}>
                   Revoke

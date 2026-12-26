@@ -62,7 +62,9 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/$out:/out" -v noglobe-release:/target
 for arch in "${archs[@]}"; do
   bin=$out/linux-$arch
   cp packaging/noglobed.service LICENSE "$bin/"
-  tar -C "$bin" --owner=0 --group=0 -czf "$out/noglobe-$version-linux-$arch.tar.gz" noglobed noglobe noglobed.service \
+  # The tar of macOS would add its own attributes as extra files.
+  plain=(); tar --version | grep -q bsdtar && plain=(--no-xattrs --no-mac-metadata)
+  tar -C "$bin" "${plain[@]}" --owner=0 --group=0 -czf "$out/noglobe-$version-linux-$arch.tar.gz" noglobed noglobe noglobed.service \
     LICENSE THIRD-PARTY-LICENSES.txt
   for kind in deb rpm; do
     docker run --rm -v "$PWD:/src" -w /src -e ARCH="$arch" -e VERSION="$version" -e BIN="$bin" \

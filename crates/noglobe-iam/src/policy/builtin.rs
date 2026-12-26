@@ -12,6 +12,13 @@ pub const IAM_ADMIN: &str = r#"{"Version":"2012-10-17","Statement":[{"Sid":"Iam"
 
 pub const DIAGNOSTICS: &str = r#"{"Version":"2012-10-17","Statement":[{"Sid":"Diagnostics","Effect":"Allow","Action":["admin:ServerInfo","admin:ReadMetrics","admin:ReadAudit"],"Resource":"*"},{"Sid":"Console","Effect":"Allow","Action":"console:Login","Resource":"*"}]}"#;
 
+/// Everything about storage, nothing about people.
+pub const STORAGE_ADMIN: &str = r#"{"Version":"2012-10-17","Statement":[{"Sid":"Storage","Effect":"Allow","Action":["s3:*","admin:ServerInfo","admin:ReadMetrics","admin:ManageConfig","admin:ManageDisks"],"Resource":"*"},{"Sid":"Console","Effect":"Allow","Action":"console:Login","Resource":"*"}]}"#;
+
+/// Sees users, policies, keys and the state of the deployment, changes nothing
+/// and reads no objects.
+pub const SECURITY_AUDIT: &str = r#"{"Version":"2012-10-17","Statement":[{"Sid":"Audit","Effect":"Allow","Action":["iam:Get*","iam:List*","iam:SimulatePolicy","admin:ServerInfo","admin:ReadMetrics","admin:ReadAudit"],"Resource":"*"},{"Sid":"Console","Effect":"Allow","Action":"console:Login","Resource":"*"}]}"#;
+
 /// `(name, document)` for every built-in policy.
 pub const ALL: &[(&str, &str)] = &[
     ("ReadOnly", READ_ONLY),
@@ -19,5 +26,7 @@ pub const ALL: &[(&str, &str)] = &[
     ("WriteOnly", WRITE_ONLY),
     ("ConsoleAdmin", CONSOLE_ADMIN),
     ("IamAdmin", IAM_ADMIN),
+    ("StorageAdmin", STORAGE_ADMIN),
+    ("SecurityAudit", SECURITY_AUDIT),
     ("Diagnostics", DIAGNOSTICS),
 ];

@@ -29,9 +29,9 @@ abstract class Calls {
     return call("POST", "/auth/mfa/enroll/finish", request, FinishMfaEnrollmentResult.class);
   }
 
-  /** Who is signed in. */
-  public JsonNode getSession() throws IOException, InterruptedException {
-    return call("GET", "/auth/session", null, JsonNode.class);
+  /** Who is signed in, and what they may administer. */
+  public SessionInfo getSession() throws IOException, InterruptedException {
+    return call("GET", "/auth/session", null, SessionInfo.class);
   }
 
   /** Change your password. */
@@ -235,8 +235,8 @@ abstract class Calls {
   }
 
   /** Details of a user. */
-  public User getUser(String user) throws IOException, InterruptedException {
-    return call("GET", path("/iam/users/{name}", user), null, User.class);
+  public UserDetail getUser(String user) throws IOException, InterruptedException {
+    return call("GET", path("/iam/users/{name}", user), null, UserDetail.class);
   }
 
   /** Delete a user. */

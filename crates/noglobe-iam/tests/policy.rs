@@ -472,3 +472,42 @@ proptest! {
         let _ = Policy::parse(&s, PolicyKind::Bucket);
     }
 }
+
+/// A right on some users does not cover the same right on more of them.
+#[test]
+fn rights_are_compared_with_their_resources() {
+    use noglobe_iam::policy::{holds, rights};
+    let policy = |resource: &str| {
+        let doc = serde_json::json!({"Version": "2012-10-17", "Statement": [
+            {"Effect": "Allow", "Action": "iam:SetUserPassword", "Resource": resource}]});
+        Policy::parse(&doc.to_string(), PolicyKind::Identity).unwrap()
+    };
+    let covers = |own: &str, given: &str| {
+        let own = policy(own);
+        let set = PolicySet {
+            identity: vec![Named {
+                name: "own",
+                policy: &own,
+            }],
+            ..Default::default()
+        };
+        let me = Principal {
+            user_name: "ivy".into(),
+        };
+        let given = rights(&policy(given), &["iam", "admin"], false);
+        assert_eq!(given.len(), 1);
+        given
+            .iter()
+            .all(|(a, r)| holds(&set, &me, &Context::new(), a, r))
+    };
+    let user = |n: &str| format!("arn:noglobe:iam:::user/{n}");
+    assert!(covers("*", "*"));
+    assert!(covers("arn:noglobe:iam:::*", "*"));
+    assert!(covers(&user("team-*"), &user("team-*")));
+    assert!(covers(&user("team-*"), &user("team-a*")));
+    assert!(covers(&user("team-*"), &user("team-7")));
+    assert!(!covers(&user("team-*"), &user("*")));
+    assert!(!covers(&user("team-?"), &user("team-*")));
+    assert!(!covers(&user("team-7"), &user("team-?")));
+    assert!(!covers(&user("*"), "arn:noglobe:iam:::*"));
+}

@@ -13,7 +13,7 @@ repositories.
 
 ```kotlin
 dependencies {
-    implementation("io.noglobe:noglobe-client:0.3.0")
+    implementation("io.noglobe:noglobe-client:0.4.0")
 }
 ```
 

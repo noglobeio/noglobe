@@ -1,6 +1,7 @@
 import { useState, type ReactNode } from "react";
 import { iam, type UserDetail as Detail } from "../../api";
 import { dateTime, generatePassword, relative } from "../../format";
+import { useCan } from "../../can";
 import { useAction, useData } from "../../hooks";
 import { Icon } from "../../icons";
 import { navigate } from "../../router";
@@ -13,7 +14,14 @@ type Dialog = null | "delete" | "disable" | "password" | "mfa" | "key";
 export function UserDetail({ name }: { name: string }) {
   const user = useData(() => iam.user(name), [name]);
   const sessions = useData(() => iam.sessions(name), [name]);
-  const opts = useData(async () => ({ policies: (await iam.policies()).map((p) => p.name), groups: (await iam.groups()).map((g) => g.name) }), []);
+  const can = useCan();
+  const opts = useData(
+    async () => ({
+      policies: can("iam:AttachUserPolicy") && can("iam:ListPolicies") ? (await iam.policies()).map((p) => p.name) : null,
+      groups: can("iam:AddUserToGroup") && can("iam:ListGroups") ? (await iam.groups()).map((g) => g.name) : null,
+    }),
+    [can],
+  );
   const [dialog, setDialog] = useState<Dialog>(null);
   const act = useAction();
   const reload = () => {
@@ -50,9 +58,9 @@ export function UserDetail({ name }: { name: string }) {
               }
               meta={`Created ${relative(u.created_at)}`}
               actions={
-                u.is_self ? null : (
+                u.is_self || !u.can_manage ? null : (
                   <>
-                    {u.status === "active" ? (
+                    {!can("iam:UpdateUser") ? null : u.status === "active" ? (
                       <Button variant="secondary" icon={<Icon.Lock />} onClick={() => setDialog("disable")}>
                         Disable
                       </Button>
@@ -61,15 +69,17 @@ export function UserDetail({ name }: { name: string }) {
                         Enable
                       </Button>
                     )}
-                    <Button variant="secondary" icon={<Icon.MasterKey />} onClick={() => setDialog("password")}>
-                      Reset password
-                    </Button>
-                    {u.mfa_enabled ? (
+                    {can("iam:SetUserPassword") ? (
+                      <Button variant="secondary" icon={<Icon.MasterKey />} onClick={() => setDialog("password")}>
+                        Reset password
+                      </Button>
+                    ) : null}
+                    {u.mfa_enabled && can("iam:DeactivateMFADevice") ? (
                       <Button variant="secondary" icon={<Icon.Mfa />} onClick={() => setDialog("mfa")}>
                         Reset MFA
                       </Button>
                     ) : null}
-                    {u.is_root ? null : (
+                    {u.is_root || !can("iam:DeleteUser") ? null : (
                       <Button variant="danger" icon={<Icon.Delete />} onClick={() => setDialog("delete")}>
                         Delete
                       </Button>
@@ -79,6 +89,7 @@ export function UserDetail({ name }: { name: string }) {
               }
             />
             {act.error && dialog === null ? <Alert>{act.error}</Alert> : null}
+            {u.can_manage ? null : <Alert tone="info">{u.is_root ? "Only the root user can change this account." : "This user has rights that you do not have, so you cannot change the account."}</Alert>}
             <div className="grid grid--3">
               <Card title="Security" icon={<Icon.ShieldCheck />}>
                 <KeyValue
@@ -100,12 +111,12 @@ export function UserDetail({ name }: { name: string }) {
                   <div className="stack">
                     <ChipList empty="No policies attached directly.">
                       {u.policies.map((p) => (
-                        <Chip key={p} icon={<Icon.Policies />} to={`/iam/policies/${encodeURIComponent(p)}`} removeLabel={`Detach ${p}`} onRemove={() => go(() => iam.detachUserPolicy(u.name, p))}>
+                        <Chip key={p} icon={<Icon.Policies />} to={`/iam/policies/${encodeURIComponent(p)}`} removeLabel={`Detach ${p}`} onRemove={!u.can_manage || !can("iam:DetachUserPolicy") ? undefined : () => go(() => iam.detachUserPolicy(u.name, p))}>
                           {p}
                         </Chip>
                       ))}
                     </ChipList>
-                    {opts.data ? (
+                    {opts.data?.policies && u.can_manage ? (
                       <AddPicker label="Attach policy" actionLabel="Attach" options={opts.data.policies} present={u.policies} onAdd={(p) => act.run(() => iam.attachUserPolicy(u.name, p)).then((ok) => (ok && reload(), ok))} />
                     ) : null}
                   </div>
@@ -115,12 +126,12 @@ export function UserDetail({ name }: { name: string }) {
                 <div className="stack">
                   <ChipList empty="Not a member of any group.">
                     {u.groups.map((g) => (
-                      <Chip key={g} icon={<Icon.Groups />} to={`/iam/groups/${encodeURIComponent(g)}`} removeLabel={`Remove from ${g}`} onRemove={() => go(() => iam.removeMember(g, u.name))}>
+                      <Chip key={g} icon={<Icon.Groups />} to={`/iam/groups/${encodeURIComponent(g)}`} removeLabel={`Remove from ${g}`} onRemove={!u.can_manage || !can("iam:RemoveUserFromGroup") ? undefined : () => go(() => iam.removeMember(g, u.name))}>
                         {g}
                       </Chip>
                     ))}
                   </ChipList>
-                  {opts.data ? (
+                  {opts.data?.groups && u.can_manage ? (
                     <AddPicker label="Add to group" actionLabel="Add" options={opts.data.groups} present={u.groups} onAdd={(g) => act.run(() => iam.addMember(g, u.name)).then((ok) => (ok && reload(), ok))} />
                   ) : null}
                 </div>
@@ -130,16 +141,18 @@ export function UserDetail({ name }: { name: string }) {
               title="Access keys"
               icon={<Icon.AccessKeys />}
               actions={
-                <Button size="sm" icon={<Icon.Add />} onClick={() => setDialog("key")}>
-                  Create access key
-                </Button>
+                u.can_manage && (can("iam:CreateAccessKey") || can("iam:CreateServiceAccount")) ? (
+                  <Button size="sm" icon={<Icon.Add />} onClick={() => setDialog("key")}>
+                    Create access key
+                  </Button>
+                ) : null
               }
             >
-              <KeyTable keys={u.access_keys} onChanged={reload} />
+              <KeyTable keys={u.access_keys} readOnly={!u.can_manage} onChanged={reload} />
             </Card>
             <Card title="Active sessions" icon={<Icon.Sessions />}>
               <Loader data={sessions.data} error={sessions.error}>
-                {(s) => <SessionTable sessions={s} onChanged={reload} />}
+                {(s) => <SessionTable sessions={s} readOnly={!u.can_manage} own={u.is_self} onChanged={reload} />}
               </Loader>
             </Card>
 

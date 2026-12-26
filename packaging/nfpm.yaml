@@ -14,9 +14,11 @@ description: |
   S3 API and the web console. It runs on one server or on a cluster.
 contents:
   - src: ${BIN}/noglobed
+    expand: true
     dst: /usr/bin/noglobed
     file_info: { mode: 0755 }
   - src: ${BIN}/noglobe
+    expand: true
     dst: /usr/bin/noglobe
     file_info: { mode: 0755 }
   - src: packaging/noglobed.service
@@ -26,6 +28,7 @@ contents:
     dst: /usr/share/doc/noglobe/LICENSE
     file_info: { mode: 0644 }
   - src: ${BIN}/THIRD-PARTY-LICENSES.txt
+    expand: true
     dst: /usr/share/doc/noglobe/THIRD-PARTY-LICENSES.txt
     file_info: { mode: 0644 }
 scripts:

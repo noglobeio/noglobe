@@ -88,8 +88,14 @@ over.
 - Size limits: 6 KiB per managed policy, 20 KiB per bucket policy (as in AWS).
 
 Built-in managed policies: `ReadOnly`, `ReadWrite`, `WriteOnly`,
-`ConsoleAdmin` (everything except root-only actions), `IamAdmin`,
-`Diagnostics` (info, metrics, audit read).
+`ConsoleAdmin` (everything except root-only actions), `StorageAdmin`,
+`IamAdmin`, `SecurityAudit` (reads everything about identities, changes
+nothing), `Diagnostics` (info, metrics, audit read).
+
+The session answer lists the `iam:*` and `admin:*` actions that work for the
+user on at least one resource (`permissions`). The console builds its menu and
+buttons from this list, never from policy or role names. It is a convenience;
+`authorize_admin` decides about every call.
 
 **Policy simulator**: `POST /_noglobe/v1/iam/simulate` evaluates
 `(principal, action, resource, context)` and returns the decision plus the

@@ -1,9 +1,11 @@
 // Written by clients/generate.mjs from docs/api/openapi.json.
 export type Error = { error: string; message: string };
 export type Session = { status: "ok" | "mfa_required" | "mfa_enrollment_required"; user: string; csrf_token: string };
+export type SessionInfo = { user: string; is_root: boolean; permissions: Array<string>; status: "ok" | "mfa_required" | "mfa_enrollment_required"; mfa_enrolled: boolean; has_password: boolean; csrf_token: string; expires_at_unix: number; idle_timeout_secs: number };
 export type AccessKey = { access_key_id: string; owner: string; status: "active" | "inactive"; created_at: number; expires_at: number | null; service_account: boolean; description: string };
 export type NewAccessKey = AccessKey & { secret_key: string };
 export type User = { name: string; is_root: boolean; status: "active" | "disabled"; created_at: number; mfa_enabled: boolean; groups: Array<string>; policies: Array<string>; locked: boolean; password_set: boolean };
+export type UserDetail = User & { is_self: boolean; can_manage: boolean; session_count: number; access_keys: Array<AccessKey> };
 export type Group = { name: string; created_at: number; members: Array<string>; policies: Array<string> };
 export type Bucket = { name: string; created_at: number; objects: number; bytes: number; has_policy: boolean };
 export type LifecycleRule = { id: string; enabled: boolean; prefix: string; larger_than?: number | null; smaller_than?: number | null; expire_days?: number | null; expire_date?: number | null; expire_markers?: boolean; noncurrent_days?: number | null; noncurrent_keep?: number | null; abort_days?: number | null; tags?: Record<string, string> };
@@ -22,8 +24,8 @@ export interface Calls {
   startMfaEnrollment(args?: { current_password?: string }): Promise<{ secret: string; otpauth_uri: string; enrollment_token: string }>;
   /** Confirm two-factor enrollment */
   finishMfaEnrollment(args: { enrollment_token: string; code: string }): Promise<{ status: string; recovery_codes: Array<string> }>;
-  /** Who is signed in */
-  getSession(): Promise<any>;
+  /** Who is signed in, and what they may administer */
+  getSession(): Promise<SessionInfo>;
   /** Change your password */
   changePassword(args: { current_password: string; new_password: string }): Promise<any>;
   /** Providers offered on the sign-in page */
@@ -105,7 +107,7 @@ export interface Calls {
   /** Create a user */
   createUser(args: { name: string; password?: string; policies?: Array<string>; groups?: Array<string> }): Promise<any>;
   /** Details of a user */
-  getUser(user: string): Promise<User>;
+  getUser(user: string): Promise<UserDetail>;
   /** Delete a user */
   deleteUser(user: string): Promise<any>;
   /** Enable or disable a user */

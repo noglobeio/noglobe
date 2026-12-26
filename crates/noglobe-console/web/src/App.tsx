@@ -1,5 +1,6 @@
-import { useCallback, useEffect, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { api, ApiError, setUnauthenticatedHandler, type Session } from "./api";
+import { canOf, CanProvider, type Can } from "./can";
 import { Icon } from "./icons";
 import { Login, MfaChallenge, MfaEnroll } from "./pages/Auth";
 import { ClusterPage } from "./pages/Cluster";
@@ -41,6 +42,15 @@ export function App() {
     void refresh();
   }, [refresh]);
 
+  // Permissions may have changed while the window was in the background.
+  const signedIn = state.kind === "session" && state.session.status === "ok";
+  useEffect(() => {
+    if (!signedIn) return;
+    const again = () => void api.session().then((session) => setState({ kind: "session", session }), () => undefined);
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
+  }, [signedIn]);
+
   const signOut = useCallback(async () => {
     await api.logout().catch(() => undefined);
     navigate("/");
@@ -78,29 +88,38 @@ interface Page {
   subtitle: string;
   section: string;
   icon: ReactNode;
+  /** The permission without which the page has nothing to show. */
+  needs?: string;
 }
 
 const SSO = "/security/sso";
 
 const PAGES: Page[] = [
-  { path: "/", label: "Overview", subtitle: "Health of this deployment", section: "", icon: <Icon.Overview /> },
-  { path: "/cluster", label: "Cluster", subtitle: "Nodes, disks and repairs", section: "", icon: <Icon.Cluster /> },
+  { path: "/", label: "Overview", subtitle: "Health of this deployment", section: "", needs: "admin:ServerInfo", icon: <Icon.Overview /> },
+  { path: "/cluster", label: "Cluster", subtitle: "Nodes, disks and repairs", section: "", needs: "admin:ServerInfo", icon: <Icon.Cluster /> },
   { path: "/buckets", label: "Buckets", subtitle: "Store, browse and share objects", section: "Storage", icon: <Icon.Buckets /> },
   { path: "/access-keys", label: "My access keys", subtitle: "Your credentials for S3 clients", section: "Storage", icon: <Icon.AccessKeys /> },
-  { path: "/targets", label: "Targets", subtitle: "Where buckets send notifications and copies", section: "Storage", icon: <Icon.Replication /> },
-  { path: "/iam/users", label: "Users", subtitle: "People and applications that can sign in", section: "Identity", icon: <Icon.Users /> },
-  { path: "/iam/groups", label: "Groups", subtitle: "Grant policies to many users at once", section: "Identity", icon: <Icon.Groups /> },
-  { path: "/iam/policies", label: "Policies", subtitle: "What identities are allowed to do", section: "Identity", icon: <Icon.Policies /> },
-  { path: "/simulator", label: "Policy simulator", subtitle: "Test what a user is allowed to do", section: "Identity", icon: <Icon.Simulator /> },
-  { path: "/security", label: "Security center", subtitle: "What protects this deployment and what needs attention", section: "Security", icon: <Icon.ShieldCheck /> },
-  { path: SSO, label: "Single sign-on (OIDC)", subtitle: "Sign in with your organization's accounts", section: "Security", icon: <Icon.IdentityProviders /> },
-  { path: "/security/keys", label: "All access keys", subtitle: "S3 credentials of every user", section: "Security", icon: <Icon.MasterKey /> },
-  { path: "/security/sessions", label: "Sessions", subtitle: "Who is signed in to the console", section: "Security", icon: <Icon.Sessions /> },
+  { path: "/targets", label: "Targets", subtitle: "Where buckets send notifications and copies", section: "Storage", needs: "admin:ManageConfig", icon: <Icon.Replication /> },
+  { path: "/iam/users", label: "Users", subtitle: "People and applications that can sign in", section: "Identity", needs: "iam:ListUsers", icon: <Icon.Users /> },
+  { path: "/iam/groups", label: "Groups", subtitle: "Grant policies to many users at once", section: "Identity", needs: "iam:ListGroups", icon: <Icon.Groups /> },
+  { path: "/iam/policies", label: "Policies", subtitle: "What identities are allowed to do", section: "Identity", needs: "iam:ListPolicies", icon: <Icon.Policies /> },
+  { path: "/simulator", label: "Policy simulator", subtitle: "Test what a user is allowed to do", section: "Identity", needs: "iam:SimulatePolicy", icon: <Icon.Simulator /> },
+  { path: "/security", label: "Security center", subtitle: "What protects this deployment and what needs attention", section: "Security", needs: "iam:ListUsers", icon: <Icon.ShieldCheck /> },
+  { path: SSO, label: "Single sign-on (OIDC)", subtitle: "Sign in with your organization's accounts", section: "Security", needs: "admin:ConfigureIdentity", icon: <Icon.IdentityProviders /> },
+  { path: "/security/keys", label: "All access keys", subtitle: "S3 credentials of every user", section: "Security", needs: "iam:ListAccessKeys", icon: <Icon.MasterKey /> },
+  { path: "/security/sessions", label: "Sessions", subtitle: "Who is signed in to the console", section: "Security", needs: "iam:ListUsers", icon: <Icon.Sessions /> },
   { path: "/account", label: "My account", subtitle: "Profile, password, two-factor and sessions", section: "Account", icon: <Icon.Account /> },
 ];
 
 /** Resolve the current path to its nav entry and page body. */
-function route(path: string, session: Session, onSessionChanged: () => void): { page: Page; body: ReactNode } {
+function route(path: string, session: Session, can: Can, onSessionChanged: () => void): { page: Page; body: ReactNode } {
+  // Without a view of the deployment, work begins at the buckets.
+  if (path === "/" && !can("admin:ServerInfo")) path = "/buckets";
+  const found = find(path, session, onSessionChanged);
+  return found.page.needs && !can(found.page.needs) ? { page: found.page, body: <NoAccess /> } : found;
+}
+
+function find(path: string, session: Session, onSessionChanged: () => void): { page: Page; body: ReactNode } {
   const p = (to: string) => PAGES.find((x) => x.path === to)!;
   let m: Record<string, string> | null;
   if ((m = match("/iam/users/:name", path))) return { page: p("/iam/users"), body: <UserDetail key={m.name} name={m.name!} /> };
@@ -140,7 +159,7 @@ function route(path: string, session: Session, onSessionChanged: () => void): { 
     case "/":
       return { page: p("/"), body: <Overview /> };
     default:
-      return { page: { ...p("/"), label: "Not found", subtitle: "This page does not exist" }, body: <NotFound /> };
+      return { page: { ...p("/"), needs: undefined, label: "Not found", subtitle: "This page does not exist" }, body: <NotFound /> };
   }
 }
 
@@ -156,11 +175,26 @@ function NotFound() {
   );
 }
 
+function NoAccess() {
+  return (
+    <div className="empty-art">
+      <Art name="not-found" />
+      <h2 className="subhead">You have no access to this page</h2>
+      <p className="muted">Your policies do not include it. Ask an administrator if you need it.</p>
+      <Button variant="secondary" icon={<Icon.Buckets />} onClick={() => navigate("/buckets")}>
+        Go to buckets
+      </Button>
+    </div>
+  );
+}
+
 function Shell({ session, onSignOut, onSessionChanged }: { session: Session; onSignOut: () => void; onSessionChanged: () => void }) {
   const path = usePath();
-  const { page, body } = route(path, session, onSessionChanged);
+  const can = useMemo(() => canOf(session), [session]);
+  const { page, body } = route(path, session, can, onSessionChanged);
   const base = import.meta.env.BASE_URL.replace(/\/$/, "");
-  const sections = [...new Set(PAGES.map((p) => p.section))];
+  const pages = PAGES.filter((p) => !p.needs || can(p.needs));
+  const sections = [...new Set(pages.map((p) => p.section))];
 
   return (
     <div className="shell">
@@ -170,7 +204,7 @@ function Shell({ session, onSignOut, onSessionChanged }: { session: Session; onS
           {sections.map((sec) => (
             <div key={sec} className="nav">
               {sec ? <span className="nav__section">{sec}</span> : null}
-              {PAGES.filter((p) => p.section === sec).map((p) => (
+              {pages.filter((p) => p.section === sec).map((p) => (
                 <a
                   key={p.path}
                   title={p.label}
@@ -207,7 +241,7 @@ function Shell({ session, onSignOut, onSessionChanged }: { session: Session; onS
           </div>
           <div className="topbar__user">
             <ThemeToggle />
-            <UserMenu name={session.user} role={session.is_root ? "Root user" : "User"}>
+            <UserMenu name={session.user} role={session.is_root ? "Root user" : session.permissions.length ? "Administrator" : "User"}>
               <MenuItem icon={<Icon.Account />} onClick={() => navigate("/account")}>
                 My account
               </MenuItem>
@@ -220,7 +254,9 @@ function Shell({ session, onSignOut, onSessionChanged }: { session: Session; onS
             </UserMenu>
           </div>
         </header>
-        <main className="content">{body}</main>
+        <main className="content">
+          <CanProvider value={can}>{body}</CanProvider>
+        </main>
       </div>
     </div>
   );

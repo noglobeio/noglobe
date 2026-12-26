@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from "react";
 import { iam, type PolicyCheck, type PolicyDetail } from "../../api";
 import { dateTime, prettyJson, relative } from "../../format";
+import { useCan } from "../../can";
 import { useAction, useData } from "../../hooks";
 import { Icon } from "../../icons";
 import { navigate } from "../../router";
@@ -10,16 +11,17 @@ import { PolicyBuilder } from "./PolicyBuilder";
 export function Policies() {
   const { data, error } = useData(() => iam.policies(), []);
   const [q, setQ] = useState("");
+  const can = useCan();
   const shown = useMemo(() => (data ?? []).filter((p) => p.name.toLowerCase().includes(q.trim().toLowerCase())), [data, q]);
   return (
     <div className="stack stack--lg">
       <Toolbar>
         <SearchField value={q} onChange={setQ} placeholder="Search policies" />
-        {error ? null : (
-        <Button icon={<Icon.Add />} onClick={() => navigate("/iam/new-policy")}>
-          Create policy
-        </Button>
-        )}
+        {!error && can("iam:CreatePolicy") ? (
+          <Button icon={<Icon.Add />} onClick={() => navigate("/iam/new-policy")}>
+            Create policy
+          </Button>
+        ) : null}
       </Toolbar>
       <Card flush>
         <Loader data={data} error={error}>
@@ -115,7 +117,8 @@ export function PolicyEditor({ name }: { name: string | null }) {
 
 function EditorBody({ policy, onSaved }: { policy: PolicyDetail | null; onSaved: () => void }) {
   const isNew = policy === null;
-  const readOnly = policy?.builtin ?? false;
+  const can = useCan();
+  const readOnly = policy ? policy.builtin || !can("iam:CreatePolicyVersion") : !can("iam:CreatePolicy");
   const [name, setName] = useState("");
   const [copied] = useState(() => (policy ? null : takePendingCopy()));
   const [doc, setDoc] = useState(policy ? prettyJson(policy.document) : (copied ?? JSON.stringify(TEMPLATES["bucket-read"]!.doc, null, 2)));
@@ -152,7 +155,7 @@ function EditorBody({ policy, onSaved }: { policy: PolicyDetail | null; onSaved:
         badges={policy ? policy.builtin ? <Badge tone="info">Built-in</Badge> : <Badge tone="neutral">Custom</Badge> : null}
         meta={policy ? `Created ${relative(policy.created_at)} · ${policy.versions.length} version(s)` : "Identity policy in the AWS IAM JSON format"}
         actions={
-          policy && !policy.builtin ? (
+          policy && !policy.builtin && can("iam:DeletePolicy") ? (
             <Button variant="danger" icon={<Icon.Delete />} onClick={() => setDeleting(true)}>
               Delete
             </Button>
@@ -162,7 +165,7 @@ function EditorBody({ policy, onSaved }: { policy: PolicyDetail | null; onSaved:
       <div className="grid grid--editor">
         <Card title="Document" icon={<Icon.Edit />} actions={readOnly ? null : <ValidationBadge check={check} />}>
           <div className="stack">
-            {readOnly ? <Alert tone="info">Built-in policies are read-only. Copy the document into a new policy to customize it.</Alert> : null}
+            {readOnly ? <Alert tone="info">{policy?.builtin ? "Built-in policies are read-only. Copy the document into a new policy to customize it." : "You may read this policy but not change it."}</Alert> : null}
             {saved ? <Alert tone="success">Saved as a new version. Attached users get the change immediately.</Alert> : null}
             {act.error ? <Alert>{act.error}</Alert> : null}
             {isNew ? (
@@ -213,7 +216,7 @@ function EditorBody({ policy, onSaved }: { policy: PolicyDetail | null; onSaved:
             ) : null}
             <div className="row">
               {readOnly ? (
-                <CopyToNew doc={doc} />
+                can("iam:CreatePolicy") ? <CopyToNew doc={doc} /> : null
               ) : (
                 <>
                   <Button type="button" busy={act.busy} disabled={!valid || !dirty || (isNew && !name.trim())} icon={<Icon.Copied />} onClick={() => void save()}>

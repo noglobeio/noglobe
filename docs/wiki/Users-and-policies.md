@@ -23,12 +23,49 @@ Each enrollment gives ten recovery codes that work once each.
 | `ReadOnly` | List buckets, list and read objects |
 | `ReadWrite` | All S3 operations |
 | `WriteOnly` | Upload only |
-| `IamAdmin` | Manage users, groups, policies and keys |
+| `StorageAdmin` | All S3 operations, targets, disks, server information. No users, no single sign-on |
+| `IamAdmin` | Manage users, groups, policies and keys. No objects, no single sign-on |
+| `SecurityAudit` | Read users, policies, keys, sessions and server information; change nothing |
 | `Diagnostics` | See server information and metrics |
 | `ConsoleAdmin` | Everything |
 
 Each of them that is meant for people includes `console:Login`. Without that
 permission a user cannot open the console.
+
+`StorageAdmin` and `SecurityAudit` are new in 0.4. An installation that was set
+up with an older version does not have them; create policies with the same
+content if you need them.
+
+## Who may do what in the console
+
+A new user may do nothing. What the policies allow decides which pages and
+buttons the console shows, and the server checks every request again, so
+opening an address directly or calling the API gives nobody more.
+
+| Page | Needed permission | Built-in policies that have it |
+|---|---|---|
+| Buckets, My access keys, My account | `console:Login` | all for people |
+| Overview, Cluster | `admin:ServerInfo` | `StorageAdmin`, `SecurityAudit`, `Diagnostics`, `ConsoleAdmin` |
+| Targets | `admin:ManageConfig` | `StorageAdmin`, `ConsoleAdmin` |
+| Users, Security center, Sessions | `iam:ListUsers` | `IamAdmin`, `SecurityAudit`, `ConsoleAdmin` |
+| Groups | `iam:ListGroups` | the same |
+| Policies | `iam:ListPolicies` | the same |
+| Policy simulator | `iam:SimulatePolicy` | the same |
+| All access keys | `iam:ListAccessKeys` | the same |
+| Single sign-on (OIDC) | `admin:ConfigureIdentity` | `ConsoleAdmin` only |
+
+**Nobody can hand out administrative rights that they lack.** Attaching a
+policy, changing one, adding somebody to a group, mapping a group of an identity
+provider, creating a key for somebody or resetting a password is refused if it
+would give away an `iam:*` or `admin:*` right that the caller does not have. An
+`IamAdmin` can therefore not become a `ConsoleAdmin`, nor take over the account
+of one. Refused attempts are in the audit log as `iam.denied` with the reason
+`escalation`. Rights to objects (`s3:*`) are not compared: whoever manages users
+may give access to data, also to themselves, so treat `IamAdmin` as a trusted role.
+
+A sensible start: keep root for emergencies, give one or two people
+`ConsoleAdmin`, and everybody else the narrowest policy that is enough, through
+groups.
 
 ## Writing policies
 

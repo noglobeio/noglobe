@@ -826,38 +826,94 @@ pub(crate) async fn allowed(
     .allowed)
 }
 
-/// MFA is mandatory for root and for anyone who can use `iam:*` or `admin:*`.
-async fn mfa_mandatory(state: &AppState, user: &UserRecord, ctx: &Context) -> ApiResult<bool> {
+/// The first right in `wanted` that the user does not have, if any.
+pub(crate) async fn missing_right(
+    state: &AppState,
+    user: &UserRecord,
+    wanted: &policy::Rights,
+    ctx: &Context,
+) -> ApiResult<Option<String>> {
+    if user.is_root || wanted.is_empty() {
+        return Ok(None);
+    }
+    let held = held(state, user, wanted, ctx).await?;
+    Ok(wanted
+        .iter()
+        .zip(held)
+        .find(|(_, held)| !held)
+        .map(|((action, _), _)| action.clone()))
+}
+
+/// For each right, whether the user has it.
+async fn held(
+    state: &AppState,
+    user: &UserRecord,
+    wanted: &policy::Rights,
+    ctx: &Context,
+) -> ApiResult<Vec<bool>> {
+    let pols = identity_policies(state, user).await?;
+    let set = PolicySet {
+        identity: pols
+            .iter()
+            .map(|(n, p)| Named { name: n, policy: p })
+            .collect(),
+        ..Default::default()
+    };
+    let me = Principal {
+        user_name: user.name.clone(),
+    };
+    Ok(wanted
+        .iter()
+        .map(|(action, resource)| policy::holds(&set, &me, ctx, action, resource))
+        .collect())
+}
+
+/// The rights over people and the deployment that a user has through policies.
+pub(crate) async fn administrative_rights(
+    state: &AppState,
+    user: &UserRecord,
+) -> ApiResult<policy::Rights> {
+    Ok(identity_policies(state, user)
+        .await?
+        .iter()
+        .flat_map(|(_, p)| policy::rights(p, ADMINISTRATIVE, false))
+        .collect())
+}
+
+/// Services whose actions change who may do what, or the deployment.
+pub(crate) const ADMINISTRATIVE: &[&str] = &["iam", "admin"];
+
+/// The actions a user may use on at least some resource, for the console: it
+/// shows only what will work. Every call is checked again when it is made.
+async fn permissions(state: &AppState, user: &UserRecord, ctx: &Context) -> ApiResult<Vec<String>> {
     if user.is_root {
-        return Ok(true);
+        return Ok(policy::action::all()
+            .filter(|a| !a.starts_with("s3:"))
+            .collect());
     }
-    for a in policy::action::IAM {
-        if allowed(
-            state,
-            user,
-            &format!("iam:{a}"),
-            "arn:noglobe:iam:::user/*",
-            ctx,
-        )
+    // Their own user is named by a variable in policies for self-service.
+    let wanted = administrative_rights(state, user)
         .await?
-        {
-            return Ok(true);
-        }
-    }
-    for a in policy::action::ADMIN {
-        if allowed(
-            state,
-            user,
-            &format!("admin:{a}"),
-            policy::action::ADMIN_RESOURCE,
-            ctx,
-        )
-        .await?
-        {
-            return Ok(true);
-        }
-    }
-    Ok(false)
+        .into_iter()
+        .map(|(a, r)| (a, r.replace("${aws:username}", &user.name)))
+        .collect();
+    let held = held(state, user, &wanted, ctx).await?;
+    let mut list: Vec<String> = wanted
+        .into_iter()
+        .zip(held)
+        .filter(|(_, held)| *held)
+        .map(|((action, _), _)| action)
+        .collect();
+    list.dedup();
+    Ok(list)
+}
+
+/// MFA is mandatory for root and for anyone with an `iam:*` or `admin:*`
+/// permission, on whatever resource, because [`authorize_admin`] demands it
+/// for all of them. Rights that a policy itself ties to a second factor do
+/// not count: without one they are simply absent.
+async fn mfa_mandatory(state: &AppState, user: &UserRecord, ctx: &Context) -> ApiResult<bool> {
+    Ok(user.is_root || !permissions(state, user, ctx).await?.is_empty())
 }
 
 pub(crate) async fn hash_slot(state: &AppState) -> ApiResult<tokio::sync::SemaphorePermit<'_>> {
@@ -1261,8 +1317,9 @@ async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiRe
     Ok(r)
 }
 
-async fn session_info(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiResult {
-    let a = authenticate(&state, &headers, false, false).await?;
+async fn session_info(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
+    let ip = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
+    let a = authenticate(&state, req.headers(), false, false).await?;
     let stage = if a.session.mfa_satisfied {
         "ok"
     } else if a.user.mfa_devices.is_empty() {
@@ -1270,9 +1327,17 @@ async fn session_info(State(state): State<Arc<AppState>>, headers: HeaderMap) ->
     } else {
         "mfa_required"
     };
+    let permissions = if stage == "ok" {
+        let mfa = session_has_mfa(&a.session, &a.user);
+        let ctx = request_context(&state, &a.user.name, ip, mfa);
+        permissions(&state, &a.user, &ctx).await?
+    } else {
+        Vec::new()
+    };
     Ok(axum::Json(json!({
         "user": a.user.name,
         "is_root": a.user.is_root,
+        "permissions": permissions,
         "status": stage,
         "mfa_enrolled": !a.user.mfa_devices.is_empty(),
         "has_password": a.user.password_hash.is_some(),

@@ -61,6 +61,8 @@ export type Stage = "ok" | "mfa_required" | "mfa_enrollment_required";
 export interface Session {
   user: string;
   is_root: boolean;
+  /** Actions on users and the deployment, such as `iam:CreateUser`, that work for this user. */
+  permissions: string[];
   status: Stage;
   mfa_enrolled: boolean;
   /** False for people who sign in only through an identity provider. */
@@ -137,6 +139,8 @@ export interface UserDetail extends UserSummary {
   session_count: number;
   external_identity: { provider: string; issuer: string; subject: string; managed_groups: string[]; last_login: number } | null;
   is_self: boolean;
+  /** False if this user has rights that the caller lacks. */
+  can_manage: boolean;
 }
 
 export interface SessionInfo {

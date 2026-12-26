@@ -17,8 +17,10 @@ there is nothing else to install.
 | **All access keys, Sessions** | Everything that is valid at the moment, with one click to end it |
 | **My account** | Password, two-factor, own sessions |
 
-Menu entries are visible to everybody; the server decides about each request.
-Somebody without the right permission sees an explanation instead of data.
+The menu and the buttons show what your policies allow; see
+[who may do what](Users-and-policies#who-may-do-what-in-the-console). The server
+decides about each request again. An address you have no right to shows an
+explanation instead of data.
 
 Uploads run directly to the server and are limited to 5 GiB per file; use an S3
 tool for more. Uploading a file with an existing name asks before it replaces

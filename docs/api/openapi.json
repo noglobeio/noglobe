@@ -309,11 +309,18 @@
     "tags": [
      "Sign-in"
     ],
-    "summary": "Who is signed in",
+    "summary": "Who is signed in, and what they may administer",
     "operationId": "getAuthSession",
     "responses": {
      "2XX": {
-      "description": "Success"
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/SessionInfo"
+        }
+       }
+      }
      },
      "4XX": {
       "description": "Refused",
@@ -2784,7 +2791,7 @@
       "content": {
        "application/json": {
         "schema": {
-         "$ref": "#/components/schemas/User"
+         "$ref": "#/components/schemas/UserDetail"
         }
        }
       }
@@ -4703,6 +4710,59 @@
      }
     }
    },
+   "SessionInfo": {
+    "type": "object",
+    "required": [
+     "user",
+     "is_root",
+     "permissions",
+     "status",
+     "mfa_enrolled",
+     "has_password",
+     "csrf_token",
+     "expires_at_unix",
+     "idle_timeout_secs"
+    ],
+    "properties": {
+     "user": {
+      "type": "string"
+     },
+     "is_root": {
+      "type": "boolean"
+     },
+     "permissions": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Actions on users and the deployment, such as iam:CreateUser, that work on at least one resource. Empty until the second factor is done"
+     },
+     "status": {
+      "type": "string",
+      "enum": [
+       "ok",
+       "mfa_required",
+       "mfa_enrollment_required"
+      ]
+     },
+     "mfa_enrolled": {
+      "type": "boolean"
+     },
+     "has_password": {
+      "type": "boolean"
+     },
+     "csrf_token": {
+      "type": "string"
+     },
+     "expires_at_unix": {
+      "type": "integer",
+      "description": "Unix seconds"
+     },
+     "idle_timeout_secs": {
+      "type": "integer"
+     }
+    }
+   },
    "AccessKey": {
     "type": "object",
     "required": [
@@ -4818,6 +4878,40 @@
       "type": "boolean"
      }
     }
+   },
+   "UserDetail": {
+    "allOf": [
+     {
+      "$ref": "#/components/schemas/User"
+     },
+     {
+      "type": "object",
+      "required": [
+       "is_self",
+       "can_manage",
+       "session_count",
+       "access_keys"
+      ],
+      "properties": {
+       "is_self": {
+        "type": "boolean"
+       },
+       "can_manage": {
+        "type": "boolean",
+        "description": "False if this user has administrative rights that the caller lacks"
+       },
+       "session_count": {
+        "type": "integer"
+       },
+       "access_keys": {
+        "type": "array",
+        "items": {
+         "$ref": "#/components/schemas/AccessKey"
+        }
+       }
+      }
+     }
+    ]
    },
    "Group": {
     "type": "object",

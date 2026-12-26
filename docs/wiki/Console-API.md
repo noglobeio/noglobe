@@ -58,7 +58,7 @@ Administrative calls need a session with two-factor authentication.
 | `POST /auth/mfa` | `code` or `recovery_code` | full session |
 | `POST /auth/mfa/enroll/start` | `current_password` | `secret`, `otpauth_uri`, `enrollment_token` |
 | `POST /auth/mfa/enroll/finish` | `enrollment_token`, `code` | `recovery_codes`, shown once |
-| `GET /auth/session` | | who is signed in |
+| `GET /auth/session` | | who is signed in; `permissions` lists what they may administer |
 | `POST /auth/password` | `current_password`, `new_password` | other sessions end |
 | `POST /auth/logout` | | |
 | `GET /auth/providers` | | providers offered on the sign-in page |
