@@ -21,7 +21,7 @@ jobs:
       version: ${{ steps.version.outputs.version }}
       publish: ${{ steps.version.outputs.publish }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { persist-credentials: false, fetch-depth: 0 }
       - id: version
         run: bash .github/version.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
@@ -41,7 +41,7 @@ jobs:
     runs-on: macos-26-intel
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: npm ci && npm run -s build
@@ -49,7 +49,7 @@ jobs:
       - run: mkdir -p "dist/$VERSION" && bash packaging/build-macos.sh ${{ matrix.arch }}
       - if: matrix.arch == 'amd64'
         run: test "$("dist/$VERSION/darwin-amd64/noglobed" --version)" = "noglobed $VERSION"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v7
         with:
           name: macos-${{ matrix.arch }}
           path: dist/*/noglobe-*-darwin-*.tar.gz
@@ -63,16 +63,16 @@ jobs:
       VERSION: ${{ needs.version.outputs.version }}
       PUBLISH: ${{ needs.version.outputs.publish == 'true' && !inputs.try }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - run: bash packaging/build.sh amd64 arm64
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v8
         with:
           pattern: macos-*
           path: macos
-      - uses: docker/setup-qemu-action@v3
-      - uses: docker/setup-buildx-action@v3
+      - uses: docker/setup-qemu-action@v4
+      - uses: docker/setup-buildx-action@v4
       - name: Try the image
         run: |
           for arch in amd64 arm64; do
@@ -81,7 +81,7 @@ jobs:
           done
           bash .github/try-image.sh noglobe:amd64 "$VERSION"
           [ "$(docker run --rm --platform linux/arm64 noglobe:arm64 --version)" = "noglobed $VERSION" ]
-      - uses: docker/login-action@v3
+      - uses: docker/login-action@v4
         if: env.PUBLISH == 'true'
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -104,8 +104,10 @@ jobs:
           (cd "$out" && sha256sum noglobe-* > SHA256SUMS)
           # https://noglobe.io/download/latest leads here; install.sh reads it.
           echo "$VERSION" > "$out/latest"
+          # What the changelog says about this version comes first.
+          awk -v v="## $VERSION," 'index($0, "## ") == 1 { on = index($0, v) == 1; next } on' CHANGELOG.md > notes.md
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "noglobe $VERSION" --generate-notes --latest \
+            --title "noglobe $VERSION" --notes-file notes.md --generate-notes --latest \
             "$out"/noglobe-* "$out/SHA256SUMS" "$out/latest"
   # The page on Docker Hub is docs/docker-hub.md; after a release, or on any merge.
   page:
@@ -114,7 +116,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { persist-credentials: false }
       - env:
           DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
@@ -129,7 +131,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 70
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with: { persist-credentials: false }
       - env:
           GH_TOKEN: ${{ github.token }}

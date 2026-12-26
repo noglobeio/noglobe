@@ -18,13 +18,14 @@ use noglobe_core::time::Timestamp;
 use noglobe_core::topology::PlacementTarget;
 use noglobe_meta::group::GroupConfig;
 use noglobe_meta::network::{LocalNetwork, LocalRouter};
-use noglobe_meta::{Command, MetaGroup, MetaNode, RaftNodeId};
+use noglobe_meta::{Command, CommandError, MetaError, MetaGroup, MetaNode, RaftNodeId};
 
 pub fn fast_config() -> GroupConfig {
     GroupConfig {
         heartbeat_ms: 50,
-        election_timeout_min_ms: 200,
-        election_timeout_max_ms: 400,
+        // Shorter ones make a busy machine elect a new leader for no reason.
+        election_timeout_min_ms: 500,
+        election_timeout_max_ms: 1000,
         ..GroupConfig::default()
     }
 }
@@ -173,4 +174,26 @@ pub async fn wait_applied(g: &MetaGroup, index: u64) {
         .applied_index_at_least(Some(index), "applied")
         .await
         .unwrap();
+}
+
+/// Commits through whoever leads, as a client does: a leader can lose its place
+/// at any time, and then nobody knows if the write is done, so it is repeated.
+pub async fn commit(
+    groups: &[&MetaGroup],
+    except: Option<RaftNodeId>,
+    bucket: &str,
+) -> (RaftNodeId, u64) {
+    for _ in 0..20 {
+        let id = wait_leader(groups, except).await;
+        let g = groups.iter().find(|g| g.id() == id).unwrap();
+        match g.write_indexed(create_bucket(bucket)).await {
+            Ok((at, Ok(_) | Err(CommandError::BucketAlreadyExists))) => return (id, at),
+            Ok((_, Err(e))) => panic!("{e}"),
+            Err(MetaError::NotLeader { .. } | MetaError::Unavailable(_)) => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            Err(e) => panic!("{e}"),
+        }
+    }
+    panic!("no leader stays");
 }
