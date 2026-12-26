@@ -22,6 +22,7 @@
 //! flushing an append to a file means a commit of the file system's journal,
 //! which costs several times as much as flushing the record itself. The end of
 //! the log is therefore not the end of the file but the first zero record.
+//! While batches are large, records are simply appended ([`Ahead`]).
 //!
 //! Version 1 had records of u32 len ‖ u32 crc32c ‖ payload that end with the
 //! file. Such segments are read, but not appended to.
@@ -54,7 +55,7 @@ use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
 
-use noglobe_disk::direct::{self, Buffer};
+use noglobe_disk::direct::{self, Ahead, Buffer};
 use openraft::storage::{IOFlushed, LogState, RaftLogReader, RaftLogStorage};
 use openraft::{OptionalSend, RaftTypeConfig};
 
@@ -67,6 +68,8 @@ const SEG_VERSION: u16 = 2;
 const HEADER: usize = 20;
 /// Space prepared at a time: as much as is in use, within these limits.
 const PREPARE: std::ops::RangeInclusive<u64> = 256 * 1024..=4 * 1024 * 1024;
+/// Mean size of a batch from which on no space is prepared.
+const LARGE_BATCH: usize = 48 * 1024;
 const SEG_HEADER_LEN: u64 = 32;
 const VOTE_FILE: &str = "vote";
 const PURGED_FILE: &str = "purged";
@@ -711,6 +714,8 @@ impl Inner {
 struct RunWriter {
     joined: Vec<u8>,
     zeros: Option<Buffer>,
+    /// Is space prepared at present?
+    ahead: bool,
 }
 
 impl RunWriter {
@@ -747,6 +752,10 @@ impl RunWriter {
         if end <= s.prepared.load(Relaxed) {
             return Ok(());
         }
+        if !self.ahead {
+            s.prepared.store(end, Relaxed);
+            return Ok(());
+        }
         let more = end.clamp(*PREPARE.start(), *PREPARE.end());
         let to = (end + more).next_multiple_of(direct::PAGE as u64);
         let to = to.min(s.limit).max(end);
@@ -775,6 +784,7 @@ impl RunWriter {
 /// The log IO thread: write queued records in order, one flush per batch.
 fn io_loop(rx: mpsc::Receiver<IoReq>, pending: Pending) {
     let mut runs = RunWriter::default();
+    let mut ahead = Ahead::new(LARGE_BATCH);
     while let Ok(first) = rx.recv() {
         let mut batch = vec![first];
         while let Ok(more) = rx.try_recv() {
@@ -787,6 +797,7 @@ fn io_loop(rx: mpsc::Receiver<IoReq>, pending: Pending) {
                 IoReq::Barrier(_) => &[],
             })
             .collect();
+        runs.ahead = ahead.worthwhile(writes.iter().map(|w| w.record.len()).sum());
         let mut write = || {
             let mut rest = &writes[..];
             while !rest.is_empty() {

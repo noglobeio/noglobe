@@ -43,7 +43,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, PoisonError};
 
 use noglobe_core::id::{ChunkId, IntentId, ObjectId};
-use noglobe_disk::direct::{self, Buffer};
+use noglobe_disk::direct::{self, Ahead, Buffer};
 use noglobe_disk::fsutil::sync_dir;
 use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
 
@@ -68,10 +68,10 @@ const CHECKPOINT_BYTES: u64 = 64 * 1024 * 1024;
 const INDEX_CACHE: usize = 16 * 1024 * 1024;
 /// Appended bytes that share one flush at most.
 const BATCH_BYTES: usize = 32 * 1024 * 1024;
-/// Pages filled with zeros at a time (4 MiB), and the batch size from which on
-/// that is not worth it.
+/// Pages filled with zeros at a time (4 MiB), and the mean size of a batch from
+/// which on that is not worth it.
 const PREPARE: u32 = 1024;
-const LARGE_BATCH: usize = 1024 * 1024;
+const LARGE_BATCH: usize = 176 * 1024;
 
 /// chunk id → pack ‖ page ‖ length (three u32, little endian).
 const PLACES: TableDefinition<&[u8; 16], &[u8; 12]> = TableDefinition::new("places");
@@ -786,6 +786,7 @@ struct Appender {
     active: Option<Active>,
     /// Appended since the index was flushed.
     since_checkpoint: u64,
+    ahead: Ahead,
     changed: bool,
 }
 
@@ -795,6 +796,7 @@ impl Appender {
             shared,
             active,
             since_checkpoint: 0,
+            ahead: Ahead::new(LARGE_BATCH),
             changed: false,
         }
     }
@@ -880,7 +882,7 @@ impl Appender {
             direct::write(&a.pack.file, a.direct.as_ref(), &parts, from)
                 .and_then(|()| {
                     let bytes: usize = parts.iter().map(|p| p.len()).sum();
-                    if bytes < LARGE_BATCH {
+                    if self.ahead.worthwhile(bytes) {
                         a.prepare()
                     } else {
                         Ok(())
