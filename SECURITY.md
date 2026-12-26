@@ -17,4 +17,5 @@ Fixes go into the newest release only. While the version starts with 0, update t
 
 [How noglobe protects data, and how to run it safely](docs/wiki/Security.md) ·
 [threats, keys and algorithms](docs/architecture/security.md) ·
-[the attacks we test](tests/security)
+[the attacks we test](tests/security) ·
+[what happens to a report](docs/SECURITY_PROCESS.md)
