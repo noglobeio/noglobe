@@ -8,6 +8,8 @@ archs=("${@:-amd64 arm64}"); read -ra archs <<< "${archs[*]}"
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 out=dist/$version
 rm -rf "$out"; mkdir -p "$out"
+# Made here, or on Linux they would belong to the root of the container.
+for arch in "${archs[@]}"; do mkdir "$out/linux-$arch"; done
 
 if [ -z "${SKIP_CONSOLE:-}" ]; then
   docker run --rm -v "$PWD/crates/noglobe-console/web:/web" -v /web/node_modules -w /web \
