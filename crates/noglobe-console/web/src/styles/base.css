@@ -15,11 +15,17 @@ body {
   color: var(--text);
   background-color: var(--bg);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+  font-optical-sizing: auto;
   font-feature-settings: "cv11", "ss01";
 }
 
 h1, h2, h3, p { margin: 0; }
-h1, h2, h3 { font-weight: 650; letter-spacing: -0.015em; }
+h1, h2, h3 { font-weight: 650; letter-spacing: -0.015em; text-wrap: balance; }
+p { text-wrap: pretty; }
+/* Figures line up in columns and never shift width as they change. */
+.nums, .table, .stat__value, .meter__value { font-variant-numeric: tabular-nums; }
 code { font-family: var(--font-mono); font-size: 0.92em; }
 a { color: var(--accent); }
 ::selection { background: var(--accent-soft); }
