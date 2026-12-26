@@ -18,7 +18,7 @@ const schemas = {
   Bucket: S({ name: str, created_at: time, objects: int, bytes: int, has_policy: bool }),
   LifecycleRule: S({ id: str, enabled: bool, prefix: str, larger_than: { type: ["integer", "null"] }, smaller_than: { type: ["integer", "null"] }, expire_days: { type: ["integer", "null"] }, expire_date: { type: ["integer", "null"], description: "Unix seconds, midnight UTC" }, expire_markers: bool, noncurrent_days: { type: ["integer", "null"] }, noncurrent_keep: { type: ["integer", "null"] }, abort_days: { type: ["integer", "null"] } }, ["id", "enabled", "prefix"]),
   ObjectVersion: S({ id: str, latest: bool, marker: bool, size: { type: ["integer", "null"] }, etag: { type: ["string", "null"] }, modified: time, legal_hold: bool, retention: { oneOf: [{ type: "null" }, S({ mode: oneOf("GOVERNANCE", "COMPLIANCE"), until: time })] } }),
-  Provider: S({ id: str, display_name: str, enabled: bool, issuer: str, client_id: str, client_secret: { type: "string", description: "Write only; leave out to keep it" }, scopes: list(str), username_claim: str, groups_claim: { type: ["string", "null"] }, group_mappings: { type: "object", additionalProperties: list(str) } }, ["display_name", "enabled", "issuer", "client_id", "scopes", "username_claim"]),
+  Provider: S({ id: str, display_name: str, enabled: bool, issuer: str, client_id: str, client_secret: { type: "string", description: "Write only; leave out to keep it" }, scopes: list(str), username_claim: str, groups_claim: { type: ["string", "null"] }, group_mappings: { type: "object", additionalProperties: list(str) }, default_groups: list(str), create_users: { ...bool, description: "Create an account at the first sign-in" }, remove_client_secret: { ...bool, description: "Only when changing a provider" } }, ["display_name", "enabled", "issuer", "client_id", "scopes", "username_claim", "create_users"]),
   Cluster: S({
     mode: oneOf("standalone", "distributed"), node: int, leader: { type: ["integer", "null"] },
     voters: S({ total: int, online: int, needed: int }),
@@ -74,7 +74,7 @@ const R = [
   ["Users", "post", "/iam/users/{name}/status", "Enable or disable a user", status("active", "disabled")],
   ["Users", "post", "/iam/users/{name}/password", "Set a user's password", S({ password: str })],
   ["Users", "post", "/iam/users/{name}/mfa/reset", "Remove a user's second factor"],
-  ["Users", "post", "/iam/users/{name}/policies", "Attach a policy", S({ name: str })],
+  ["Users", "post", "/iam/users/{name}/policies", "Attach a policy", S({ policy: str })],
   ["Users", "delete", "/iam/users/{name}/policies/{policy}", "Detach a policy"],
   ["Users", "get", "/iam/users/{name}/sessions", "Open sessions of a user"],
   ["Users", "delete", "/iam/sessions/{id}", "End a session"],
@@ -86,9 +86,9 @@ const R = [
   ["Groups", "post", "/iam/groups", "Create a group", S({ name: str })],
   ["Groups", "get", "/iam/groups/{name}", "Details of a group", null, ref("Group")],
   ["Groups", "delete", "/iam/groups/{name}", "Delete a group"],
-  ["Groups", "post", "/iam/groups/{name}/members", "Add a member", S({ name: str })],
+  ["Groups", "post", "/iam/groups/{name}/members", "Add a member", S({ user: str })],
   ["Groups", "delete", "/iam/groups/{name}/members/{user}", "Remove a member"],
-  ["Groups", "post", "/iam/groups/{name}/policies", "Attach a policy", S({ name: str })],
+  ["Groups", "post", "/iam/groups/{name}/policies", "Attach a policy", S({ policy: str })],
   ["Groups", "delete", "/iam/groups/{name}/policies/{policy}", "Detach a policy"],
   ["Policies", "get", "/iam/policies", "List policies"],
   ["Policies", "post", "/iam/policies", "Create or change a policy", S({ name: str, ...doc })],
@@ -128,7 +128,7 @@ for (const [tag, method, path, summary, body, response, query] of R) {
 }
 const spec = {
   openapi: "3.1.0",
-  info: { title: "noglobe console API", version: "0.1.0", description: "Management API used by the web console. Applications store objects through the S3 API." },
+  info: { title: "noglobe console API", version: "0.3.0", description: "Management API used by the web console. Applications store objects through the S3 API." },
   servers: [{ url: "/_noglobe/v1" }],
   security: [{ session: [] }],
   tags: [...new Set(R.map((r) => r[0]))].map((name) => ({ name })),

@@ -2,7 +2,7 @@
  "openapi": "3.1.0",
  "info": {
   "title": "noglobe console API",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "description": "Management API used by the web console. Applications store objects through the S3 API."
  },
  "servers": [
@@ -2245,10 +2245,10 @@
        "schema": {
         "type": "object",
         "required": [
-         "name"
+         "policy"
         ],
         "properties": {
-         "name": {
+         "policy": {
           "type": "string"
          }
         }
@@ -2813,10 +2813,10 @@
        "schema": {
         "type": "object",
         "required": [
-         "name"
+         "user"
         ],
         "properties": {
-         "name": {
+         "user": {
           "type": "string"
          }
         }
@@ -2919,10 +2919,10 @@
        "schema": {
         "type": "object",
         "required": [
-         "name"
+         "policy"
         ],
         "properties": {
-         "name": {
+         "policy": {
           "type": "string"
          }
         }
@@ -4163,7 +4163,8 @@
      "issuer",
      "client_id",
      "scopes",
-     "username_claim"
+     "username_claim",
+     "create_users"
     ],
     "properties": {
      "id": {
@@ -4208,6 +4209,20 @@
         "type": "string"
        }
       }
+     },
+     "default_groups": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "create_users": {
+      "type": "boolean",
+      "description": "Create an account at the first sign-in"
+     },
+     "remove_client_secret": {
+      "type": "boolean",
+      "description": "Only when changing a provider"
      }
     }
    },
