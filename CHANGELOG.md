@@ -4,6 +4,19 @@ Versions follow [semantic versioning](https://semver.org). While they start with
 minor version may change behaviour; this file says so. Disks written by an older version
 can always be read by a newer one, not the other way round.
 
+## 0.5.2, December 2026
+
+**Changed**
+
+- The container image is now built on a distroless base (glibc, libgcc and CA certificates only),
+  with no shell, package manager or perl. The vulnerabilities that scanners reported against the
+  Debian base packages, none of which were in noglobe itself, are gone, and the attack surface is
+  smaller. The image still runs as the non-root user `10001` and behaves the same.
+- Console typography: numbers in tables, stats and meters line up (tabular figures), with finer
+  rendering on Firefox/macOS.
+
+Nothing changes on disk. In a cluster, update one node after the other.
+
 ## 0.5.1, December 2026
 
 **Fixed**
