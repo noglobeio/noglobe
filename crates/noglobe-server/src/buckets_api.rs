@@ -11,7 +11,7 @@ use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use noglobe_core::id::UploadId;
-use noglobe_core::manifest::{SEALED_KEY, VersionBody};
+use noglobe_core::manifest::{CUSTOMER_KEY, SEALED_KEY, VersionBody};
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::policy::{DurabilityPolicy, Redundancy};
 use noglobe_iam::policy::Context;
@@ -421,7 +421,10 @@ async fn head(
         .iter()
         .map(|s| json!({"algorithm": s.algorithm, "value": noglobe_s3::checksum::to_base64(s)}))
         .collect();
-    let shown = |k: &str| k != SEALED_KEY && k != noglobe_core::bucket::TAGGING;
+    let hidden = [SEALED_KEY, CUSTOMER_KEY, noglobe_core::bucket::TAGGING];
+    let shown = |k: &str| !hidden.contains(&k);
+    // Without the key there is nothing to show or to download.
+    let locked = d.needs_customer_key();
     let headers: std::collections::BTreeMap<_, _> =
         d.headers.iter().filter(|(k, _)| shown(k)).collect();
     let mine = format!("{}/{}", arn(&b), k.as_str());
@@ -436,8 +439,9 @@ async fn head(
         "modified": ts(at),
         "etag": d.etag.trim_matches('"'),
         "content_type": d.content_type,
-        "preview": preview::of(k.as_str(), &d).map(|p| p.kind),
+        "preview": preview::of(k.as_str(), &d).filter(|_| !locked).map(|p| p.kind),
         "encrypted": d.is_encrypted(),
+        "customer_key": locked,
         "headers": headers,
         "metadata": d.user_metadata,
         "tags": tags,
@@ -529,7 +533,7 @@ async fn download(
     };
     let (at, d) = found.ok_or(S3Error::from(Code::NoSuchKey))?;
     let size = d.size();
-    let body = ObjectReader::new(state.clone(), &d, 0, size)?
+    let body = ObjectReader::new(state.clone(), &d, None, 0, size)?
         .into_body()
         .await?;
     let mut r = Response::new(body);
@@ -601,7 +605,7 @@ async fn preview(
         "sandbox; default-src 'none'; style-src 'unsafe-inline'"
     };
     s3::put_header(h, "content-security-policy", csp);
-    *r.body_mut() = ObjectReader::new(state.clone(), &d, start, len)?
+    *r.body_mut() = ObjectReader::new(state.clone(), &d, None, start, len)?
         .into_body()
         .await?;
     Ok(r)

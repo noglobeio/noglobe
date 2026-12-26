@@ -658,6 +658,10 @@ async fn replicate_one(
             let VersionBody::Data(d) = &v.body else {
                 return Ok(());
             };
+            if d.needs_customer_key() {
+                let m = "the object is encrypted with a key that only the client has";
+                return Err(RemoteError::Impossible(m.into()));
+            }
             if matches!(e.kind, EventKind::TagsSet | EventKind::TagsRemoved) {
                 let newest = current.is_some_and(|c| c.version_id == v.version_id);
                 if !newest {
@@ -746,7 +750,8 @@ async fn body(
     start: u64,
     len: u64,
 ) -> Result<Option<(reqwest::Body, u64)>, RemoteError> {
-    let reader = ObjectReader::new(state.clone(), d, start, len).map_err(|e| local(e.message))?;
+    let reader =
+        ObjectReader::new(state.clone(), d, None, start, len).map_err(|e| local(e.message))?;
     let body: Body = reader.into_body().await.map_err(|e| local(e.message))?;
     let stream = body.into_data_stream();
     Ok(Some((reqwest::Body::wrap_stream(stream), len)))

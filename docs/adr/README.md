@@ -26,3 +26,6 @@ supersede an earlier one. Status values: *Proposed*, *Accepted*, *Superseded*.
 | [ADR-018](ADR-018-packs.md) | Packs: many small chunks share a file and a flush | Accepted |
 | [ADR-019](ADR-019-encryption-at-rest.md) | Encryption at rest | Accepted |
 | [ADR-020](ADR-020-versioning-lock-lifecycle.md) | Versioning, object lock and lifecycle rules | Accepted |
+| [ADR-021](ADR-021-events-and-replication.md) | Events, notifications and replication | Accepted |
+| [ADR-022](ADR-022-scrub-and-rebalance.md) | Checking and moving stored data | Accepted |
+| [ADR-023](ADR-023-keys.md) | Master keys, key management service, keys of the client | Accepted |

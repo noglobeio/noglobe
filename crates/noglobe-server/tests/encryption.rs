@@ -160,7 +160,6 @@ async fn buckets_and_servers_can_require_it() {
     // Keys that this server does not have are refused, not ignored.
     for h in [
         (SSE.0, "aws:kms"),
-        ("x-amz-server-side-encryption-customer-algorithm", "AES256"),
         ("x-amz-server-side-encryption-aws-kms-key-id", "k"),
     ] {
         let r = c.send("PUT", "/bkt/k", &[h], b"x").await;
@@ -175,5 +174,159 @@ async fn buckets_and_servers_can_require_it() {
     let c = root(&e).await;
     assert_eq!(c.get("/bkt?encryption").await.tag("SSEAlgorithm"), "AES256");
     assert_eq!(c.put("/bkt/k", &secret(50_000)).await.h(SSE.0), "AES256");
+    assert!(!readable(&e));
+}
+
+struct Own {
+    key: String,
+    md5: String,
+}
+
+impl Own {
+    fn new(byte: u8) -> Self {
+        let mut m = noglobe_s3::checksum::Hasher::md5();
+        m.update(&[byte; 32]);
+        Self {
+            key: data_encoding::BASE64.encode(&[byte; 32]),
+            md5: noglobe_s3::checksum::to_base64(&m.finish()),
+        }
+    }
+    fn headers(&self) -> [(&str, &str); 3] {
+        [
+            ("x-amz-server-side-encryption-customer-algorithm", "AES256"),
+            ("x-amz-server-side-encryption-customer-key", &self.key),
+            ("x-amz-server-side-encryption-customer-key-md5", &self.md5),
+        ]
+    }
+    fn source(&self) -> [(&str, &str); 3] {
+        let p = "x-amz-copy-source-server-side-encryption-customer-";
+        let name = |n: &str| &*Box::leak(format!("{p}{n}").into_boxed_str());
+        [
+            (name("algorithm"), "AES256"),
+            (name("key"), &self.key),
+            (name("key-md5"), &self.md5),
+        ]
+    }
+}
+
+#[tokio::test]
+async fn keys_of_the_client() {
+    let e = env().await;
+    let c = root(&e).await;
+    let (own, other) = (Own::new(7), Own::new(8));
+    let h = own.headers();
+    for n in [0, 100, 50_000, 3_000_000] {
+        let (path, body) = (format!("/bkt/k{n}"), secret(n));
+        let r = c.send("PUT", &path, &h, &body).await;
+        assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        assert_eq!((r.h(h[0].0), r.h(h[2].0)), ("AES256", &*own.md5));
+        assert_eq!(r.h(SSE.0), "", "not a key of the server");
+        let etag = r.h("etag").to_string();
+        let mut sum = noglobe_s3::checksum::Hasher::md5();
+        sum.update(&body);
+        let plain = hex(&sum.finish().digest);
+        assert_ne!(
+            etag.trim_matches('"'),
+            plain,
+            "says nothing about the content"
+        );
+
+        for m in ["GET", "HEAD"] {
+            let r = c.send(m, &path, &[], b"").await;
+            assert_eq!(r.status, StatusCode::BAD_REQUEST);
+            let r = c.send(m, &path, &other.headers(), b"").await;
+            assert_eq!(r.status, StatusCode::FORBIDDEN);
+            let r = c.send(m, &path, &h, b"").await;
+            assert_eq!((r.status, r.h("etag")), (StatusCode::OK, &*etag));
+            assert_eq!(r.h("content-length"), n.to_string());
+            assert_hidden(&r);
+            assert!(r.headers.iter().all(|(_, v)| v != own.key.as_str()));
+        }
+        assert!(c.send("GET", &path, &h, b"").await.body == body);
+    }
+    assert!(!readable(&e));
+    let mut ranged = h.to_vec();
+    ranged.push(("range", "bytes=70000-70099"));
+    let r = c.send("GET", "/bkt/k3000000", &ranged, b"").await;
+    assert_eq!(r.body, &secret(3_000_000)[70_000..70_100]);
+
+    // An object of the server does not take one.
+    c.send("PUT", "/bkt/server", &[SSE], b"x").await;
+    let r = c.send("GET", "/bkt/server", &h, b"").await;
+    assert_eq!(r.code(), "InvalidRequest");
+
+    // Mistakes are refused, not ignored.
+    let short = data_encoding::BASE64.encode(&[7; 16]);
+    for bad in [
+        vec![h[0], h[1]],
+        vec![h[1], h[2]],
+        vec![
+            ("x-amz-server-side-encryption-customer-algorithm", "aws:kms"),
+            h[1],
+            h[2],
+        ],
+        vec![h[0], (h[1].0, &*short), h[2]],
+        vec![h[0], h[1], (h[2].0, &*other.md5)],
+        vec![SSE, h[0], h[1], h[2]],
+    ] {
+        let r = c.send("PUT", "/bkt/bad", &bad, b"x").await;
+        assert_eq!(r.code(), "InvalidArgument", "{bad:?}");
+    }
+    let mut open = h.to_vec();
+    open.push(("x-test-network", "1"));
+    let r = c.send("PUT", "/bkt/bad", &open, b"x").await;
+    assert!(r.text().contains("only be sent over HTTPS"), "{}", r.text());
+    assert_eq!(c.get("/bkt/bad").await.status, StatusCode::NOT_FOUND);
+}
+
+#[tokio::test]
+async fn copies_and_parts_with_keys_of_the_client() {
+    let e = env().await;
+    let c = root(&e).await;
+    let (own, other) = (Own::new(7), Own::new(8));
+    let body = secret(200_000);
+    c.send("PUT", "/bkt/a", &own.headers(), &body).await;
+    let from = ("x-amz-copy-source", "/bkt/a");
+    let r = c.send("PUT", "/bkt/b", &[from], b"").await;
+    assert_eq!(r.code(), "InvalidRequest", "the key is needed");
+    // To another key, and to one of the server.
+    let mut h = vec![from];
+    h.extend(own.source());
+    assert_eq!(c.send("PUT", "/bkt/b", &h, b"").await.h(SSE.0), "AES256");
+    assert!(c.get("/bkt/b").await.body == body);
+    h.extend(other.headers());
+    let r = c.send("PUT", "/bkt/c", &h, b"").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert!(c.send("GET", "/bkt/c", &other.headers(), b"").await.body == body);
+    let r = c.send("GET", "/bkt/c", &own.headers(), b"").await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+
+    let up = c.send("POST", "/bkt/m?uploads", &own.headers(), b"").await;
+    assert_eq!(up.h(own.headers()[2].0), own.md5);
+    let part = |n: u32| format!("/bkt/m?partNumber={n}&uploadId={}", up.tag("UploadId"));
+    let big = secret(5 << 20);
+    let r = c.send("PUT", &part(1), &[], &big).await;
+    assert_eq!(r.code(), "InvalidRequest");
+    let r = c.send("PUT", &part(1), &other.headers(), &big).await;
+    assert_eq!(r.code(), "AccessDenied");
+    let mut doc = String::from("<CompleteMultipartUpload>");
+    let mut copy = own.headers().to_vec();
+    copy.push(from);
+    copy.extend(own.source());
+    let one = c
+        .send("PUT", &part(1), &own.headers(), &big)
+        .await
+        .h("etag")
+        .to_string();
+    let two = c.send("PUT", &part(2), &copy, b"").await.tag("ETag");
+    for (n, t) in [(1, one), (2, two)] {
+        doc += &format!("<Part><PartNumber>{n}</PartNumber><ETag>{t}</ETag></Part>");
+    }
+    doc += "</CompleteMultipartUpload>";
+    let path = format!("/bkt/m?uploadId={}", up.tag("UploadId"));
+    let r = c.send("POST", &path, &[], doc.as_bytes()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let r = c.send("GET", "/bkt/m", &own.headers(), b"").await;
+    assert!(r.body == [big, body].concat());
     assert!(!readable(&e));
 }

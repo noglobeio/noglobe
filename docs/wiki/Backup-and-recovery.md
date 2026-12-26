@@ -24,10 +24,13 @@ never confirmed, and is ready. No repair command is needed.
 
 ## A damaged chunk
 
-Every read is checked. If one copy is damaged, another is used. To check a
-whole disk, stop the server (in a cluster: that node) and run
-`noglobe disk verify PATH`. With `--quarantine`, damaged chunks are moved to
-`quarantine/corrupt/`. There is no background check of all data yet.
+Every read is checked. If one copy is damaged, another is used. In addition, each
+node reads all its data again [every 30 days](Configuration.md#storage), moves damaged
+copies to `quarantine/corrupt/` and has them replaced from good ones. The cluster page
+of the console shows the last check and can start one. If it names an object as lost,
+there is no good copy: restore it from your backup.
+
+`noglobe disk verify PATH` does the same check for a disk whose server is stopped.
 
 ## A failed disk
 

@@ -151,7 +151,9 @@ async fn server_refuses_missing_wrong_or_exposed_key() {
     // A different key (e.g. from another cluster).
     let original = std::fs::read(env.key_path()).unwrap();
     std::fs::remove_file(env.key_path()).unwrap();
-    noglobe_server::keyfile::create(&env.key_path()).unwrap();
+    noglobe_server::keyfile::create(&env.key_path(), None)
+        .await
+        .unwrap();
     let err = Server::bind(cfg.clone()).await.unwrap_err();
     assert!(format!("{err:#}").contains("does not belong"), "{err:#}");
 

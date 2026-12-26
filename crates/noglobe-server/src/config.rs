@@ -136,6 +136,29 @@ pub struct SecurityConfig {
     /// Cluster master key file (mode 0600, **not** on a data disk). Seals
     /// access-key and TOTP secrets. Required once IAM is bootstrapped.
     pub master_key_file: Option<PathBuf>,
+    /// Service that has encrypted the keys in that file.
+    pub kms: Option<KmsConfig>,
+}
+
+/// The transit engine of HashiCorp Vault or OpenBao.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct KmsConfig {
+    /// `https://host:port`
+    pub url: String,
+    /// Name of the key in the engine.
+    pub key: String,
+    /// Where the engine is mounted.
+    #[serde(default = "transit")]
+    pub mount: String,
+    /// Token that may encrypt and decrypt with the key (mode 0600).
+    pub token_file: PathBuf,
+    /// Certificates to trust besides the usual ones.
+    pub ca_file: Option<PathBuf>,
+}
+
+fn transit() -> String {
+    "transit".into()
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -294,6 +317,25 @@ impl Config {
         }
         if self.s3.listen == self.admin.listen && self.s3.listen.port() != 0 {
             return invalid("s3.listen and admin.listen must differ");
+        }
+        if let Some(k) = &self.security.kms {
+            let url = k.url.parse::<reqwest::Url>().ok();
+            let local = |u: &reqwest::Url| {
+                let host = u.host_str().unwrap_or_default();
+                let ip = host.trim_matches(['[', ']']).parse::<std::net::IpAddr>();
+                host == "localhost" || ip.is_ok_and(|i| i.is_loopback())
+            };
+            let safe = |u: &reqwest::Url| match u.scheme() {
+                "https" => u.host_str().is_some(),
+                "http" => local(u),
+                _ => false,
+            };
+            if !url.as_ref().is_some_and(safe) {
+                return invalid("security.kms.url must begin with https://");
+            }
+            if k.key.is_empty() || k.mount.is_empty() {
+                return invalid("security.kms.key and mount must not be empty");
+            }
         }
         if let Some(k) = &self.security.master_key_file {
             if !k.is_absolute() {

@@ -30,7 +30,8 @@ use noglobe_core::bucket::{Lock, TAGGING};
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::{UploadId, VersionId};
 use noglobe_core::manifest::{
-    BucketRecord, MultipartUpload, ObjectData, SEALED_KEY, VersionBody, VersioningState, plain_len,
+    BucketRecord, CUSTOMER_KEY, MultipartUpload, ObjectData, SEALED_KEY, VersionBody,
+    VersioningState, plain_len,
 };
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::time::Timestamp;
@@ -53,7 +54,9 @@ use crate::objects::{
     self, Attributes, MAX_PUT, ObjectReader, Payload, Source, Verifier, command_error, commit,
     internal, meta_error,
 };
+use crate::sealing::{CustomerKey, DataKey};
 use crate::state::AppState;
+use zeroize::Zeroizing;
 
 pub(crate) mod forward;
 pub(crate) mod tags;
@@ -187,6 +190,8 @@ struct Call {
     query: Query,
     signed: Signed,
     signer: ChunkSigner,
+    /// Is the connection encrypted, or does it stay on this machine?
+    private: bool,
 }
 
 /// An object to be read.
@@ -284,6 +289,7 @@ async fn authenticate(
         query,
         signed: auth.payload,
         signer,
+        private: state.config.s3.tls_cert_file.is_some() || ip.is_some_and(|i| i.is_loopback()),
     })
 }
 
@@ -402,6 +408,7 @@ impl Call {
             query: Query::default(),
             signed: Signed::Unsigned,
             signer: self.signer.clone(),
+            private: false,
         }
     }
 
@@ -486,7 +493,8 @@ impl Call {
             ]
             .iter()
             .any(|p| name.starts_with(p));
-            if refused {
+            let known = name.starts_with(CUSTOMER) || name.starts_with(COPY_CUSTOMER);
+            if refused && !known {
                 return Err(unsupported(format!("{name} is not implemented")));
             }
         }
@@ -504,13 +512,61 @@ impl Call {
         Ok(())
     }
 
+    /// The key the client sends for an object, checked for typing mistakes.
+    fn customer_key(&self, prefix: &str) -> Outcome<Option<CustomerKey>> {
+        let get = |n: &str| self.header(&format!("{prefix}{n}"));
+        let (algorithm, key, md5) = (get("algorithm"), get("key"), get("key-md5"));
+        if algorithm.or(key).or(md5).is_none() {
+            return Ok(None);
+        }
+        let bad = |m: &str| Err(Failure::new(Code::InvalidArgument, m));
+        if algorithm != Some("AES256") {
+            return bad("the algorithm for a key of the client must be AES256");
+        }
+        let (Some(key), Some(md5)) = (key, md5) else {
+            return bad("a key of the client needs its MD5 and the algorithm");
+        };
+        if !self.private {
+            return Err(Failure::new(
+                Code::InvalidRequest,
+                "a key may only be sent over HTTPS",
+            ));
+        }
+        let key = data_encoding::BASE64
+            .decode(key.as_bytes())
+            .map(Zeroizing::new);
+        let key = key
+            .ok()
+            .and_then(|k| <[u8; 32]>::try_from(k.as_slice()).ok());
+        let Some(key) = key.map(Zeroizing::new) else {
+            return bad("a key of the client must have 256 bits, in base64");
+        };
+        let mut sum = checksum::Hasher::md5();
+        sum.update(&*key);
+        if checksum::to_base64(&sum.finish()) != md5 {
+            return bad("the MD5 of the key does not match");
+        }
+        let md5 = md5.to_string();
+        Ok(Some(CustomerKey { key, md5 }))
+    }
+
     /// Content type, stored headers and user metadata of a new object.
     fn attributes(&self) -> Outcome<Attributes> {
         let mut a = Attributes {
             content_type: self.header("content-type").map(str::to_string),
             encrypt: self.headers.contains_key(ENCRYPTED),
+            customer: self.customer_key(CUSTOMER)?,
             ..Attributes::default()
         };
+        if a.customer.is_some() {
+            if a.encrypt {
+                return Err(Failure::new(
+                    Code::InvalidArgument,
+                    "an object has either a key of the server or one of the client",
+                ));
+            }
+            a.encrypt = true;
+        }
         for name in STORED_HEADERS {
             let Some(v) = self.header(name) else { continue };
             // aws-chunked describes the transfer, not the object.
@@ -625,6 +681,8 @@ impl Call {
 }
 
 const ENCRYPTED: &str = "x-amz-server-side-encryption";
+const CUSTOMER: &str = "x-amz-server-side-encryption-customer-";
+const COPY_CUSTOMER: &str = "x-amz-copy-source-server-side-encryption-customer-";
 
 /// Standard headers stored with an object.
 pub(crate) const STORED_HEADERS: &[&str] = &[
@@ -1213,8 +1271,9 @@ pub(crate) async fn restore_version(
         user_metadata: d.user_metadata.clone(),
         headers,
         encrypt: d.is_encrypted() || versions::encryption(state, b).await?,
+        customer: None,
     };
-    let reader = ObjectReader::new(state.clone(), &d, 0, d.size())?;
+    let reader = ObjectReader::new(state.clone(), &d, None, 0, d.size())?;
     let source = Source::Copy(Box::new(reader));
     objects::put(state.clone(), rec, k.clone(), attributes, None, source).await?;
     let version = version_name(id);
@@ -1248,9 +1307,13 @@ pub(crate) async fn delete_version(
     })
 }
 
-fn encryption_header(r: &mut Response, encrypted: bool) {
-    if encrypted {
-        put_header(r.headers_mut(), ENCRYPTED, "AES256");
+/// `customer` is the MD5 of a key of the client.
+fn encryption_header(h: &mut HeaderMap, encrypted: bool, customer: Option<&str>) {
+    if let Some(md5) = customer {
+        put_header(h, &format!("{CUSTOMER}algorithm"), "AES256");
+        put_header(h, &format!("{CUSTOMER}key-md5"), md5);
+    } else if encrypted {
+        put_header(h, ENCRYPTED, "AES256");
     }
 }
 
@@ -1264,7 +1327,7 @@ fn etag_response(w: &objects::Written) -> Response {
     let mut r = StatusCode::OK.into_response();
     put_header(r.headers_mut(), "etag", &w.etag);
     version_header(&mut r, w.version);
-    encryption_header(&mut r, w.encrypted);
+    encryption_header(r.headers_mut(), w.encrypted, w.customer.as_deref());
     if let Some(c) = &w.checksum
         && let Some(n) = checksum::header_name(c.algorithm)
     {
@@ -1309,12 +1372,14 @@ pub(crate) fn object_headers(h: &mut HeaderMap, at: Timestamp, d: &ObjectData) {
     put_header(h, "content-type", ct);
     for (k, v) in &d.headers {
         match k.as_str() {
-            SEALED_KEY => put_header(h, ENCRYPTED, "AES256"),
+            SEALED_KEY | CUSTOMER_KEY => {}
             // Has a permission of its own.
             TAGGING => {}
             _ => put_header(h, k, v),
         }
     }
+    let customer = d.headers.get(CUSTOMER_KEY).map(String::as_str);
+    encryption_header(h, d.is_encrypted(), customer);
     for (k, v) in &d.user_metadata {
         put_header(h, &format!("x-amz-meta-{k}"), v);
     }
@@ -1340,6 +1405,9 @@ async fn get_object(c: &Call, b: &BucketName, k: &ObjectKey, with_body: bool) ->
         version,
         lock,
     } = c.load(b, k, c.version_id()?).await?;
+    let customer = c.customer_key(CUSTOMER)?;
+    let keys = &c.state.identity.master_keys;
+    DataKey::of(keys, customer.as_ref(), d.manifest.object_id, &d.headers)?;
     let conditions = Conditions {
         if_match: c.header("if-match"),
         if_none_match: c.header("if-none-match"),
@@ -1392,7 +1460,7 @@ async fn get_object(c: &Call, b: &BucketName, k: &ObjectKey, with_body: bool) ->
     }
     let ByteRange { start, len } = apply_range(&mut resp, range, size);
     if with_body {
-        let reader = ObjectReader::new(c.state.clone(), &d, start, len)?;
+        let reader = ObjectReader::new(c.state.clone(), &d, customer.as_ref(), start, len)?;
         *resp.body_mut() = reader.into_body().await?;
     }
     Ok(resp)
@@ -1420,6 +1488,7 @@ struct CopySource {
     by_version: bool,
     version: Option<String>,
     data: ObjectData,
+    customer: Option<CustomerKey>,
 }
 
 /// The object named by `x-amz-copy-source`, its conditions checked.
@@ -1443,6 +1512,7 @@ async fn copy_source(c: &Call) -> Outcome<CopySource> {
         by_version: which.is_some(),
         version: o.version,
         data: o.data,
+        customer: c.customer_key(COPY_CUSTOMER)?,
     })
 }
 
@@ -1493,8 +1563,12 @@ async fn copy_object(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
             user_metadata: d.user_metadata.clone(),
             headers: d.headers.clone(),
             encrypt: c.headers.contains_key(ENCRYPTED),
+            customer: None,
         }
     };
+    attributes.customer = c.customer_key(CUSTOMER)?;
+    attributes.encrypt |= attributes.customer.is_some();
+    attributes.headers.remove(CUSTOMER_KEY);
     // The copy gets a key of its own, and is not less protected.
     attributes.headers.remove(SEALED_KEY);
     attributes.encrypt |= d.is_encrypted() || versions::encryption(&c.state, b).await?;
@@ -1513,7 +1587,7 @@ async fn copy_object(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
         }
     }
     mark_copy(&c.state, &mut attributes.headers);
-    let reader = ObjectReader::new(c.state.clone(), &d, 0, d.size())?;
+    let reader = ObjectReader::new(c.state.clone(), &d, from.customer.as_ref(), 0, d.size())?;
     let source = Source::Copy(Box::new(reader));
     let w = objects::put(
         c.state.clone(),
@@ -1541,7 +1615,11 @@ fn copy_result(root: &'static str, written: &objects::Written, from: Option<Stri
         .leaf("ETag", &written.etag);
     let mut r = xml_response(w.finish());
     version_header(&mut r, written.version);
-    encryption_header(&mut r, written.encrypted);
+    encryption_header(
+        r.headers_mut(),
+        written.encrypted,
+        written.customer.as_deref(),
+    );
     if let Some(v) = from {
         put_header(r.headers_mut(), "x-amz-copy-source-version-id", &v);
     }
@@ -1560,10 +1638,11 @@ async fn create_upload(c: &Call, b: BucketName, k: ObjectKey) -> Outcome {
     let mut a = c.attributes()?;
     c.lock_settings(&b, &k, &mut a.headers).await?;
     let upload_id = UploadId::generate();
+    let customer = a.customer.take();
     let encrypt = a.encrypt || versions::encryption(&c.state, &b).await?;
     if encrypt {
         let object_id = MultipartUpload::object_id(upload_id);
-        objects::create_key(&c.state, object_id, &mut a.headers)?;
+        objects::create_key(&c.state, customer.as_ref(), object_id, &mut a.headers)?;
     }
     let upload = MultipartUpload {
         upload_id,
@@ -1583,7 +1662,8 @@ async fn create_upload(c: &Call, b: BucketName, k: ObjectKey) -> Outcome {
     let upload = Box::new(upload);
     commit(&c.state, Command::CreateUpload { upload }).await?;
     let mut r = xml_response(w.finish());
-    encryption_header(&mut r, encrypt);
+    let md5 = customer.as_ref().map(|c| &*c.md5);
+    encryption_header(r.headers_mut(), encrypt, md5);
     Ok(r)
 }
 
@@ -1591,9 +1671,10 @@ async fn upload_part(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Out
     c.on_object(b, k, "PutObject").await?;
     let n = c.part_number()?;
     let up = objects::upload(&c.state, b, k, c.upload_id()?).await?;
+    let own = c.customer_key(CUSTOMER)?;
     if !c.headers.contains_key("x-amz-copy-source") {
         let source = Source::Client(Box::new(c.payload(body, MAX_PUT)?));
-        let w = objects::put_part(c.state.clone(), up, n, source).await?;
+        let w = objects::put_part(c.state.clone(), up, n, own, source).await?;
         return Ok(etag_response(&w));
     }
     let from = copy_source(c).await?;
@@ -1609,8 +1690,9 @@ async fn upload_part(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Out
     if r.len > MAX_PUT {
         return Err(Code::EntityTooLarge.into());
     }
-    let reader = ObjectReader::new(c.state.clone(), &d, r.start, r.len)?;
-    let w = objects::put_part(c.state.clone(), up, n, Source::Copy(Box::new(reader))).await?;
+    let reader = ObjectReader::new(c.state.clone(), &d, from.customer.as_ref(), r.start, r.len)?;
+    let source = Source::Copy(Box::new(reader));
+    let w = objects::put_part(c.state.clone(), up, n, own, source).await?;
     Ok(copy_result("CopyPartResult", &w, from.version))
 }
 

@@ -88,7 +88,8 @@ Rules delete by themselves, once a day after midnight UTC:
 - delete markers with nothing behind them
 - unfinished multipart uploads
 
-A rule applies to a prefix, and if you want to objects of a certain size. In the
+A rule applies to a prefix, and if you want to objects of a certain size or with
+certain tags. In the
 console they are on the **Lifecycle** tab. A new rule starts within a minute, for
 everything that is old enough already.
 
@@ -104,6 +105,22 @@ copy an object onto itself to encrypt it.
 > objects are lost.** [Back it up](Backup-and-recovery.md) first.
 
 Names, sizes, dates and metadata of objects are not encrypted.
+
+### With a key of your own (SSE-C)
+
+The server can also encrypt with a key that you send with each upload and download
+and that it never stores. Without this key nobody can read the object, not even
+with the master key. **If you lose it, the object is lost.**
+
+```sh
+openssl rand 32 > my.key
+aws --profile noglobe s3 cp secret.pdf s3://documents/ --sse-c AES256 --sse-c-key fileb://my.key
+aws --profile noglobe s3 cp s3://documents/secret.pdf . --sse-c AES256 --sse-c-key fileb://my.key
+```
+
+Such requests need HTTPS configured in noglobe itself; a proxy that ends TLS in
+front of it is not enough. The console cannot show these objects, and they are not
+replicated to other sites.
 
 ## Previews
 

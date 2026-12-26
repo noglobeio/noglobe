@@ -20,7 +20,8 @@ use noglobe_meta::{Command, MetaGroup, MetaNode, RaftNodeId};
 
 use crate::cluster::{self, Cluster};
 use crate::config::Config;
-use crate::{keyfile, startup};
+use crate::keyfile::{KeyFile, Stored};
+use crate::{keyfile, kms, startup};
 
 pub const GROUP_DIR: &str = "groups/0";
 const STANDALONE_NODE: RaftNodeId = 1;
@@ -103,9 +104,16 @@ pub async fn load(config: &Config, group: &MetaGroup) -> anyhow::Result<Identity
     let Some(path) = &config.security.master_key_file else {
         bail!("IAM is bootstrapped but security.master_key_file is not configured");
     };
-    let key = keyfile::load(path)?;
+    let file = KeyFile::read(path)?;
+    let kms = kms::of(config)?;
+    if kms.is_some() && file.keys.iter().any(|(_, k)| matches!(k, Stored::Plain(_))) {
+        tracing::warn!(
+            "the master key file has keys that are not wrapped: run `noglobe admin master-key wrap`"
+        );
+    }
+    let keys = file.open(kms.as_ref()).await?;
     let check = check.context("bootstrap record lacks the master key check value")?;
-    if secret::open(std::slice::from_ref(&key), KEY_CHECK_PURPOSE, b"", &check).is_err() {
+    if secret::open(&keys, KEY_CHECK_PURPOSE, b"", &check).is_err() {
         bail!(
             "master key file {} does not belong to this cluster",
             path.display()
@@ -113,7 +121,7 @@ pub async fn load(config: &Config, group: &MetaGroup) -> anyhow::Result<Identity
     }
     Ok(Identity {
         bootstrapped,
-        master_keys: vec![key],
+        master_keys: keys,
     })
 }
 
@@ -173,11 +181,14 @@ pub async fn bootstrap(
         if group.read(|v| v.is_bootstrapped()).await? {
             bail!("IAM is already bootstrapped");
         }
-        let (key, created) = if key_path.exists() {
-            (keyfile::load(&key_path)?, false)
+        let kms = kms::of(config)?;
+        let (keys, created) = if key_path.exists() {
+            let file = KeyFile::read(&key_path)?;
+            (file.open(kms.as_ref()).await?, false)
         } else {
-            (keyfile::create(&key_path)?, true)
+            (keyfile::create(&key_path, kms.as_ref()).await?, true)
         };
+        let key = keys.last().context("the master key file is empty")?;
         let hash = {
             let password = password.clone();
             tokio::task::spawn_blocking(move || {
@@ -202,7 +213,7 @@ pub async fn bootstrap(
                 }],
             })
             .collect();
-        let key_check = secret::seal(&key, KEY_CHECK_PURPOSE, b"", KEY_CHECK_PLAINTEXT);
+        let key_check = secret::seal(key, KEY_CHECK_PURPOSE, b"", KEY_CHECK_PLAINTEXT);
         group
             .write(Command::Iam(IamCommand::Bootstrap {
                 root: Box::new(root),

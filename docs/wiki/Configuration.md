@@ -63,6 +63,30 @@ placed:
 In a standalone server the metadata database lives on the **first** disk only.
 See [Backup and recovery](Backup-and-recovery.md).
 
+## `[security.kms]`
+
+Optional: a key management service that keeps the master key, the transit engine of
+HashiCorp Vault or OpenBao. The master key file is then useless without the service.
+The nodes ask it when they start; it may be away while they run.
+
+```toml
+[security.kms]
+url = "https://vault.example.com:8200"
+key = "noglobe"
+token_file = "/etc/noglobe/vault-token"
+```
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `url` | | Address of the service, `https://` |
+| `key` | | Name of the key in the transit engine |
+| `token_file` | | File with a token that may `encrypt` and `decrypt` with this key; only readable for the server's account |
+| `mount` | `transit` | Where the engine is mounted |
+| `ca_file` | | Certificates to trust besides the usual ones, PEM |
+
+With this section, `admin bootstrap` creates a wrapped key. For an existing key: back
+it up, add the section, run `noglobe admin master-key wrap` and restart.
+
 ## `[storage]`
 
 | Setting | Default | Meaning |

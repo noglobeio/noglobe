@@ -145,10 +145,18 @@ pub async fn raw(
     for (k, v) in headers {
         b = b.header(k, v);
     }
-    let r = s3::router(state.clone())
-        .oneshot(b.body(body).unwrap())
-        .await
-        .unwrap();
+    let mut req = b.body(body).unwrap();
+    // Keys of the client are only taken over a private connection.
+    let has = |n: &str| headers.iter().any(|(k, _)| k.contains(n));
+    let ip = match has("x-test-network") {
+        true => "192.0.2.1:5555",
+        false => "127.0.0.1:5555",
+    };
+    if has("encryption-customer") {
+        let ip: std::net::SocketAddr = ip.parse().unwrap();
+        req.extensions_mut().insert(axum::extract::ConnectInfo(ip));
+    }
+    let r = s3::router(state.clone()).oneshot(req).await.unwrap();
     let (status, headers) = (r.status(), r.headers().clone());
     let body = r
         .into_body()

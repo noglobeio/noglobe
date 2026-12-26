@@ -28,6 +28,9 @@ pub const MAX_PART_NUMBER: u32 = 10_000;
 /// Name in [`ObjectData::headers`] under which an encrypted object keeps its
 /// key, itself encrypted. Never shown to clients.
 pub const SEALED_KEY: &str = "x-noglobe-sealed-key";
+/// Header of objects whose key is sealed with a key only the client has
+/// (SSE-C): the MD5 of that key, as the client names it.
+pub const CUSTOMER_KEY: &str = "x-noglobe-customer-key";
 /// Encrypted payloads consist of frames of this many bytes (on-disk format).
 pub const FRAME: u64 = 64 * 1024;
 /// Bytes that follow each frame.
@@ -104,6 +107,12 @@ impl ObjectData {
     #[must_use]
     pub fn is_encrypted(&self) -> bool {
         self.headers.contains_key(SEALED_KEY)
+    }
+
+    /// Can only the client's own key open it?
+    #[must_use]
+    pub fn needs_customer_key(&self) -> bool {
+        self.headers.contains_key(CUSTOMER_KEY)
     }
 
     /// Bytes of the object as clients see it.

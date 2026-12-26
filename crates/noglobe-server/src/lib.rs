@@ -19,6 +19,7 @@ pub mod hashing;
 pub mod iam_api;
 pub mod identity;
 pub mod keyfile;
+pub mod kms;
 pub mod lifecycle;
 pub mod maintenance;
 pub mod metrics;

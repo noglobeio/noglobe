@@ -14,7 +14,7 @@
 | Between nodes | mutual TLS 1.3 with the cluster's own authority; a node without its certificate is refused |
 | Objects on disk, if turned on | AES-256-GCM with a random key per object, sealed with the master key ([details](../adr/ADR-019-encryption-at-rest.md)) |
 | Objects against deletion | [object lock](Buckets-and-objects.md#object-lock), checked by every node |
-| Stored data | CRC32C for each block and BLAKE3 for each chunk, checked on reading |
+| Stored data | CRC32C for each block and BLAKE3 for each chunk, checked on reading and again every [30 days](Configuration.md#storage) |
 | Files of the server | readable only for the account it runs as |
 | Uploaded files in the browser | served in a sandbox, so scripts in them do not run |
 
@@ -22,6 +22,18 @@
 [whole server](Configuration.md#storage). Names, sizes and metadata of objects are
 never encrypted, so use disk encryption (LUKS) as well if a stolen disk is a
 concern.
+
+## Changing the master key
+
+New secrets and object keys are sealed with the active key. Old ones stay in the file,
+because what they have sealed can only be opened with them: **never remove a key**.
+
+1. `noglobe admin master-key add --config FILE`
+2. Copy the file to every node and restart the nodes one after the other.
+3. `noglobe admin master-key activate 2 --config FILE`
+4. Copy and restart again, and back up the file.
+
+In a standalone server one restart at the end is enough.
 
 ## Checklist before going live
 

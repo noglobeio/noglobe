@@ -6,9 +6,10 @@ the hard way.
 **Not there yet**
 
 - Transitions to other storage classes
-- Encryption with keys from a KMS or from the client (SSE-C), and a command to
-  change the master key
-- MFA delete
+- Encryption with a different key of a KMS for each bucket (SSE-KMS). A KMS can
+  protect the master key. Old master keys stay necessary after a change
+- MFA delete: use object lock
+- Replication and preview of objects with a key of the client (SSE-C)
 - Metadata sharding. All metadata is on every node, so the number of objects is
   limited by one node's disk and write speed
 - A background check of objects up to 16 KiB, which are stored with the

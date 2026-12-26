@@ -18,21 +18,51 @@ use std::collections::{BTreeMap, VecDeque};
 use aws_lc_rs::aead::{AES_256_GCM, Aad, LessSafeKey, Nonce, UnboundKey};
 use aws_lc_rs::hkdf;
 use bytes::Bytes;
+use noglobe_core::checksum::Checksum;
 use noglobe_core::id::{ChunkId, ObjectId};
-use noglobe_core::manifest::{FRAME, ObjectData, SEALED_KEY, TAG, plain_len, sealed_len};
+use noglobe_core::manifest::{
+    CUSTOMER_KEY, FRAME, ObjectData, SEALED_KEY, TAG, plain_len, sealed_len,
+};
 use noglobe_disk::pool::Pooled;
 use noglobe_iam::secret::{self, MasterKey};
-use noglobe_s3::S3Error;
+use noglobe_s3::{Code, S3Error};
 use zeroize::Zeroizing;
 
 use crate::objects::internal;
 
 const PURPOSE: &str = "object-key";
+const CUSTOMER_PURPOSE: &str = "object-key-customer";
+const ETAG: &str = "noglobe 2026 etag of an object with a customer key";
 const INFO: &[u8] = b"noglobe object payload v1";
+
+/// A key that the client sends with every request (SSE-C). It is used for
+/// this request only and never stored.
+#[derive(Clone)]
+pub struct CustomerKey {
+    pub key: Zeroizing<[u8; 32]>,
+    /// In base64, as the client sent it.
+    pub md5: String,
+}
+
+impl std::fmt::Debug for CustomerKey {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CustomerKey")
+    }
+}
+
+impl CustomerKey {
+    fn master(&self) -> MasterKey {
+        MasterKey::from_bytes(0, *self.key)
+    }
+}
 
 /// The key of one object.
 #[derive(Clone)]
-pub struct DataKey(Zeroizing<[u8; 32]>);
+pub struct DataKey {
+    key: Zeroizing<[u8; 32]>,
+    /// Is it sealed with a key of the client?
+    customer: bool,
+}
 
 impl std::fmt::Debug for DataKey {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -44,12 +74,18 @@ impl DataKey {
     /// A new key for `object`, recorded in its `headers`.
     pub fn create(
         keys: &[MasterKey],
+        customer: Option<&CustomerKey>,
         object: ObjectId,
         headers: &mut BTreeMap<String, String>,
     ) -> Result<(), S3Error> {
-        let master = keys.last().ok_or_else(|| internal("no master key"))?;
         let key = Zeroizing::new(noglobe_iam::token::random_bytes::<32>());
-        let sealed = secret::seal(master, PURPOSE, object.as_bytes(), &*key);
+        let sealed = if let Some(c) = customer {
+            headers.insert(CUSTOMER_KEY.into(), c.md5.clone());
+            secret::seal(&c.master(), CUSTOMER_PURPOSE, object.as_bytes(), &*key)
+        } else {
+            let master = keys.last().ok_or_else(|| internal("no master key"))?;
+            secret::seal(master, PURPOSE, object.as_bytes(), &*key)
+        };
         headers.insert(SEALED_KEY.into(), data_encoding::BASE64.encode(&sealed));
         Ok(())
     }
@@ -57,26 +93,64 @@ impl DataKey {
     /// The key in `headers`, if the object is encrypted.
     pub fn of(
         keys: &[MasterKey],
+        customer: Option<&CustomerKey>,
         object: ObjectId,
         headers: &BTreeMap<String, String>,
     ) -> Result<Option<Self>, S3Error> {
+        let refuse = |m: &str| Err(S3Error::new(Code::InvalidRequest, m));
+        let own = headers.contains_key(CUSTOMER_KEY);
+        if !own && customer.is_some() {
+            return refuse("the object is not encrypted with a key of the client");
+        }
         let Some(sealed) = headers.get(SEALED_KEY) else {
             return Ok(None);
         };
         let sealed = data_encoding::BASE64
             .decode(sealed.as_bytes())
             .map_err(internal)?;
-        let key = secret::open(keys, PURPOSE, object.as_bytes(), &sealed);
-        let key = Zeroizing::new(key.map_err(|e| internal(format!("object key: {e}")))?);
+        let key = match customer {
+            Some(c) => {
+                let keys = [c.master()];
+                let key = secret::open(&keys, CUSTOMER_PURPOSE, object.as_bytes(), &sealed);
+                key.map_err(|_| {
+                    S3Error::new(Code::AccessDenied, "this is not the key of the object")
+                })?
+            }
+            None if own => {
+                return refuse(
+                    "the object is encrypted with a key of the client, which must be sent along",
+                );
+            }
+            None => secret::open(keys, PURPOSE, object.as_bytes(), &sealed)
+                .map_err(|e| internal(format!("object key: {e}")))?,
+        };
+        let key = Zeroizing::new(key);
         let key = <[u8; 32]>::try_from(key.as_slice()).map_err(internal)?;
-        Ok(Some(Self(Zeroizing::new(key))))
+        Ok(Some(Self {
+            key: Zeroizing::new(key),
+            customer: own,
+        }))
+    }
+
+    /// What becomes the ETag. The MD5 of the content would let anybody who
+    /// reads the metadata check a guess of what the client wants to hide.
+    pub fn etag(&self, md5: Checksum) -> Checksum {
+        if !self.customer {
+            return md5;
+        }
+        let key = Zeroizing::new(blake3::derive_key(ETAG, &*self.key));
+        let hash = blake3::keyed_hash(&key, &md5.digest);
+        Checksum {
+            digest: hash.as_bytes()[..md5.digest.len()].to_vec(),
+            ..md5
+        }
     }
 
     /// Key of the part whose first chunk is `chunk`.
     fn derive(&self, chunk: ChunkId) -> Result<LessSafeKey, S3Error> {
         let bad = |_| internal("cannot derive a key");
         let salt = hkdf::Salt::new(hkdf::HKDF_SHA384, chunk.as_bytes());
-        let secret = salt.extract(&*self.0);
+        let secret = salt.extract(&*self.key);
         let okm = secret.expand(&[INFO], &AES_256_GCM).map_err(bad)?;
         Ok(LessSafeKey::new(UnboundKey::from(okm)))
     }
@@ -273,8 +347,10 @@ mod tests {
         let keys = [MasterKey::generate(1)];
         let object_id = ObjectId::generate();
         let mut headers = BTreeMap::new();
-        DataKey::create(&keys, object_id, &mut headers).unwrap();
-        let key = DataKey::of(&keys, object_id, &headers).unwrap().unwrap();
+        DataKey::create(&keys, None, object_id, &mut headers).unwrap();
+        let key = DataKey::of(&keys, None, object_id, &headers)
+            .unwrap()
+            .unwrap();
         let (mut plain, mut stored, mut parts) = (Vec::new(), Vec::new(), Vec::new());
         let sum = |a, n| Checksum::new(a, vec![0; n]).unwrap();
         for (i, len) in lens.iter().enumerate() {
@@ -385,8 +461,8 @@ mod tests {
         assert!(read(&other, all, 1 << 20).is_err());
         let keys = [MasterKey::generate(1)];
         let mut h = BTreeMap::new();
-        DataKey::create(&keys, ObjectId::generate(), &mut h).unwrap();
-        assert!(DataKey::of(&keys, ObjectId::generate(), &h).is_err());
+        DataKey::create(&keys, None, ObjectId::generate(), &mut h).unwrap();
+        assert!(DataKey::of(&keys, None, ObjectId::generate(), &h).is_err());
     }
 
     #[test]
@@ -394,8 +470,8 @@ mod tests {
         let keys = [MasterKey::generate(1)];
         let id = ObjectId::generate();
         let mut h = BTreeMap::new();
-        DataKey::create(&keys, id, &mut h).unwrap();
-        let key = DataKey::of(&keys, id, &h).unwrap().unwrap();
+        DataKey::create(&keys, None, id, &mut h).unwrap();
+        let key = DataKey::of(&keys, None, id, &h).unwrap().unwrap();
         let mut s = Sealer::new(&key, ChunkId::generate(), 100_000).unwrap();
         assert!(s.seal(&[0; 1000]).is_err(), "a short frame in the middle");
         let mut s = Sealer::new(&key, ChunkId::generate(), 10).unwrap();

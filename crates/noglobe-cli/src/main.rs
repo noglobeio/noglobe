@@ -85,12 +85,46 @@ enum AdminCommand {
         #[arg(long)]
         generate_password: bool,
     },
+    /// Change or wrap the master key.
+    ///
+    /// Changing it takes two steps, so that every node knows a key before one
+    /// of them uses it: `add`, copy the file to all nodes and restart them;
+    /// then `activate`, copy and restart again. Old keys stay in the file:
+    /// what was sealed with them can only be opened with them.
+    #[command(subcommand)]
+    MasterKey(MasterKeyCommand),
     /// Exit 0 if a running server is ready for requests (for health checks).
     Ready {
         /// The server's admin listener.
         #[arg(long, default_value = "127.0.0.1:9001")]
         admin: String,
     },
+}
+
+#[derive(Debug, clap::Args)]
+struct ConfigFile {
+    /// Server configuration file (the same one noglobed uses).
+    #[arg(long, env = "NOGLOBE_CONFIG")]
+    config: PathBuf,
+}
+
+#[derive(Debug, Subcommand)]
+enum MasterKeyCommand {
+    /// Show which keys the file has, but not the keys themselves.
+    Show(ConfigFile),
+    /// Add a new key that is not used yet.
+    Add(ConfigFile),
+    /// Seal everything new with key ID from now on.
+    Activate {
+        id: u32,
+        #[command(flatten)]
+        config: ConfigFile,
+    },
+    /// Let the service in [security.kms] encrypt the keys in the file. Back up
+    /// the file first: without it or without the service all is lost.
+    Wrap(ConfigFile),
+    /// Write the keys in plain text again, to do without the service.
+    Unwrap(ConfigFile),
 }
 
 #[derive(Debug, Subcommand)]
@@ -193,6 +227,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             password_stdin,
             generate_password: _,
         }) => bootstrap(&config, &user, password_stdin),
+        Command::Admin(AdminCommand::MasterKey(c)) => master_key(&c),
         Command::Admin(AdminCommand::Ready { admin }) => ready(&admin),
         Command::Disk(DiskCommand::Inspect { path, json }) => {
             let report = noglobe_disk::inspect(&path)?;
@@ -275,6 +310,67 @@ fn verify(path: &std::path::Path, quarantine: bool) -> anyhow::Result<ExitCode> 
     } else {
         ExitCode::from(4)
     })
+}
+
+fn master_key(c: &MasterKeyCommand) -> anyhow::Result<ExitCode> {
+    use MasterKeyCommand as M;
+    use noglobe_server::keyfile::{KeyFile, Stored};
+    let (M::Show(from)
+    | M::Add(from)
+    | M::Wrap(from)
+    | M::Unwrap(from)
+    | M::Activate { config: from, .. }) = c;
+    let config = noglobe_server::Config::load(&from.config)?;
+    let path = config.security.master_key_file.as_ref();
+    let path = path.context("security.master_key_file is not configured")?;
+    let kms = noglobe_server::kms::of(&config)?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()?;
+    let mut f = KeyFile::read(path)?;
+    let before = f.clone();
+    let next = match c {
+        M::Show(_) => "",
+        M::Add(_) => {
+            f.add()?;
+            if let Some(kms) = &kms {
+                rt.block_on(f.wrap(kms))?;
+            }
+            "Copy the file to every node and restart them one after the other. Then run `activate`."
+        }
+        M::Activate { id, .. } => {
+            f.activate(*id)?;
+            // A key that cannot be used must not become the active one.
+            rt.block_on(f.clone().open(kms.as_ref()))?;
+            "Copy the file to every node and restart them one after the other."
+        }
+        M::Wrap(_) => {
+            let kms = kms.as_ref().context("[security.kms] is not configured")?;
+            rt.block_on(f.wrap(kms))?;
+            "Copy the file to every node. Copies with plain keys, also in backups, open everything: keep one in a safe place, and remove the others."
+        }
+        M::Unwrap(_) => {
+            rt.block_on(f.unwrap_all(kms.as_ref()))?;
+            "The file opens everything now. Remove [security.kms] from the configuration."
+        }
+    };
+    if f != before {
+        f.replace(path)?;
+    }
+    for (id, k) in &f.keys {
+        let active = if *id == f.active { "  active" } else { "" };
+        let kind = match k {
+            Stored::Plain(_) => "plain",
+            Stored::Wrapped(_) => "wrapped",
+        };
+        println!("key {id}  {kind}{active}");
+    }
+    if f != before {
+        println!("{next}");
+    } else if !matches!(c, M::Show(_)) {
+        println!("Nothing had to be changed.");
+    }
+    Ok(ExitCode::SUCCESS)
 }
 
 fn bootstrap(

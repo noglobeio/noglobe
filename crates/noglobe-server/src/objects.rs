@@ -47,7 +47,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::cluster::{Confirmed, NewChunk, Peer, RemoteWriter};
-use crate::sealing::{DataKey, Opener, Sealer};
+use crate::sealing::{CustomerKey, DataKey, Opener, Sealer};
 use crate::state::{AppState, UPLOAD_UNIT};
 
 /// Bytes handed to the disk thread at a time.
@@ -1329,11 +1329,14 @@ pub struct Attributes {
     pub headers: BTreeMap<String, String>,
     /// Is the object to be encrypted?
     pub encrypt: bool,
+    /// With this key, if so.
+    pub customer: Option<CustomerKey>,
 }
 
 /// Give a new object a key of its own.
 pub fn create_key(
     state: &AppState,
+    customer: Option<&CustomerKey>,
     object: ObjectId,
     headers: &mut BTreeMap<String, String>,
 ) -> Result<(), S3Error> {
@@ -1345,7 +1348,7 @@ pub fn create_key(
             "objects cannot be encrypted while the cluster is being upgraded",
         ));
     }
-    DataKey::create(&state.identity.master_keys, object, headers)
+    DataKey::create(&state.identity.master_keys, customer, object, headers)
 }
 
 /// What a finished write reports back to the client.
@@ -1357,6 +1360,8 @@ pub struct Written {
     /// Id of the new version in a bucket with versioning.
     pub version: Option<Option<VersionId>>,
     pub encrypted: bool,
+    /// MD5 of the key, if it is one of the client.
+    pub customer: Option<String>,
 }
 
 /// The id a publication reports, in a bucket with versioning.
@@ -1364,6 +1369,15 @@ pub fn new_version(o: &noglobe_meta::Outcome) -> Option<Option<VersionId>> {
     match o {
         noglobe_meta::Outcome::PublishedVersion { version } => Some(*version),
         _ => None,
+    }
+}
+
+/// How the MD5 of the content becomes the ETag.
+fn etag_of(key: Option<&DataKey>) -> impl FnOnce(Checksum) -> Checksum + Send + 'static {
+    let key = key.cloned();
+    move |md5| match key {
+        Some(k) => k.etag(md5),
+        None => md5,
     }
 }
 
@@ -1393,6 +1407,7 @@ impl NewObject {
             at: self.at,
             version: None,
             encrypted: self.attributes.encrypt,
+            customer: self.attributes.customer.map(|c| c.md5),
         };
         let part = PartManifest {
             part_number: 1,
@@ -1429,6 +1444,7 @@ async fn put_inline(
 ) -> Result<Written, S3Error> {
     let _slot = upload_slot(state, source.len()).await?;
     let chunk_id = ChunkId::generate();
+    let etag = etag_of(key.as_ref());
     let sealer = key.map(|k| Sealer::new(&k, chunk_id, source.len()));
     let small = source.collect(state, sealer.transpose()?).await?;
     let size = small.data.len() as u64;
@@ -1442,7 +1458,7 @@ async fn put_inline(
         },
     };
     let created_at = new.at;
-    let (data, mut written) = new.finish(size, small.md5, small.checksum, vec![chunk]);
+    let (data, mut written) = new.finish(size, etag(small.md5), small.checksum, vec![chunk]);
     let cmd = Command::PutInline {
         bucket,
         key: name,
@@ -1473,11 +1489,15 @@ pub async fn put(
 ) -> Result<Written, S3Error> {
     tokio::spawn(async move {
         let object_id = ObjectId::generate();
+        let customer = attributes.customer.clone();
+        let customer = customer.as_ref();
         if attributes.encrypt {
-            create_key(&state, object_id, &mut attributes.headers)?;
+            create_key(&state, customer, object_id, &mut attributes.headers)?;
         }
         let len = stored_len(source.len(), attributes.encrypt);
-        let data_key = DataKey::of(&state.identity.master_keys, object_id, &attributes.headers)?;
+        let keys = &state.identity.master_keys;
+        let data_key = DataKey::of(keys, customer, object_id, &attributes.headers)?;
+        let etag = etag_of(data_key.as_ref());
         let new = NewObject {
             object_id,
             policy: policy_for(&state, bucket.default_policy, len),
@@ -1492,7 +1512,7 @@ pub async fn put(
         let policy = new.policy;
         let publish = |intent_id, s: Stored| {
             let created_at = new.at;
-            let (data, written) = new.finish(s.size, s.md5, s.checksum, s.chunks);
+            let (data, written) = new.finish(s.size, etag(s.md5), s.checksum, s.chunks);
             let cmd = Command::PublishVersion {
                 intent_id,
                 bucket: bucket.name.clone(),
@@ -1517,13 +1537,16 @@ pub async fn put_part(
     state: Arc<AppState>,
     upload: MultipartUpload,
     part_number: u32,
+    customer: Option<CustomerKey>,
     source: Source,
 ) -> Result<Written, S3Error> {
     tokio::spawn(async move {
         let at = state.clock.now();
         let object_id = MultipartUpload::object_id(upload.upload_id);
         let target = (&upload.bucket, &upload.key);
-        let data_key = DataKey::of(&state.identity.master_keys, object_id, &upload.headers)?;
+        let keys = &state.identity.master_keys;
+        let data_key = DataKey::of(keys, customer.as_ref(), object_id, &upload.headers)?;
+        let etag = etag_of(data_key.as_ref());
         write_with_intent(
             &state,
             target,
@@ -1532,12 +1555,14 @@ pub async fn put_part(
             upload.policy,
             data_key,
             |intent_id, s| {
+                let md5 = etag(s.md5);
                 let written = Written {
-                    etag: quoted(&s.md5),
+                    etag: quoted(&md5),
                     checksum: s.checksum.clone(),
                     at,
                     version: None,
                     encrypted: upload.headers.contains_key(SEALED_KEY),
+                    customer: customer.map(|c| c.md5),
                 };
                 let cmd = Command::PutPart {
                     intent_id,
@@ -1548,7 +1573,7 @@ pub async fn put_part(
                         manifest: PartManifest {
                             part_number,
                             size: s.size,
-                            md5: s.md5,
+                            md5,
                             chunks: s.chunks,
                         },
                         checksum: s.checksum,
@@ -1647,11 +1672,12 @@ impl ObjectReader {
     pub fn new(
         state: Arc<AppState>,
         data: &ObjectData,
+        customer: Option<&CustomerKey>,
         start: u64,
         len: u64,
     ) -> Result<Self, S3Error> {
         let keys = &state.identity.master_keys;
-        let key = DataKey::of(keys, data.manifest.object_id, &data.headers)?;
+        let key = DataKey::of(keys, customer, data.manifest.object_id, &data.headers)?;
         let (opener, from, n) = match key {
             None => (None, start, len),
             Some(k) => {
