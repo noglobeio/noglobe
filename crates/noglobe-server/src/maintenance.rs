@@ -5,6 +5,7 @@
 //! Files are deleted before their bookkeeping entry, so a crash in between
 //! only repeats a harmless deletion.
 
+use std::collections::HashSet;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -23,6 +24,7 @@ use crate::objects::{
     Candidate, Place, candidates, copy_chunk, locate, remove_replica, remove_replicas,
     restore_shard,
 };
+use crate::rebalance;
 use crate::state::AppState;
 
 const PAGE: usize = 1000;
@@ -115,12 +117,30 @@ async fn collect_garbage(
     loop {
         let due = state.meta.read(move |v| v.gc_due(now, PAGE)).await?;
         let full = due.len() == PAGE;
+        // A chunk that was moved away may have come back to the same disk.
+        let all: Vec<_> = due
+            .iter()
+            .flat_map(|e| e.targets.iter().map(|t| (t.disk_id, e.chunk_id)))
+            .collect();
+        let kept = state
+            .meta
+            .read(move |v| {
+                let mut kept = HashSet::new();
+                for (disk, chunk) in all {
+                    if v.chunk_in_use(disk, chunk)? {
+                        kept.insert((disk, chunk));
+                    }
+                }
+                Ok(kept)
+            })
+            .await?;
         let (s, lost, rt) = (state.clone(), lost.to_vec(), Handle::current());
         let done = tokio::task::spawn_blocking(move || {
             // An entry stays queued until every replica is gone; a disk that
             // is only unreachable is asked again later.
             let replicas = |e: &GcEntry| {
-                let targets = e.targets.iter().filter(|t| !lost.contains(&t.disk_id));
+                let gone = |d: &DiskId| lost.contains(d) || kept.contains(&(*d, e.chunk_id));
+                let targets = e.targets.iter().filter(|t| !gone(&t.disk_id));
                 let id = e.chunk_id;
                 targets.map(|t| (t.disk_id, id)).collect::<Vec<_>>()
             };
@@ -436,12 +456,16 @@ pub async fn run(state: Arc<AppState>, mut stop: tokio::sync::watch::Receiver<bo
     loop {
         // Every step can be repeated, so stopping in the middle is safe.
         let pass = tokio::select! {
-            r = run_once(&state) => r,
+            r = async {
+                let r = run_once(&state).await?;
+                let more = state.meta.is_leader() && rebalance::step(&state).await?;
+                anyhow::Ok((r, more))
+            } => r,
             _ = stop.wait_for(|s| *s) => return,
         };
         noglobe_disk::pool::trim();
         let pause = match pass {
-            Ok(r) if r.repaired == REPAIRS => Duration::ZERO,
+            Ok((r, more)) if more || r.repaired == REPAIRS => Duration::ZERO,
             Ok(_) if state.cluster.is_some() => CLUSTER_INTERVAL,
             Ok(_) => INTERVAL,
             Err(e) => {

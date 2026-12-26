@@ -222,6 +222,16 @@ pub enum Command {
         /// JSON.
         value: Option<String>,
     },
+    /// One replica or shard is durable on `to` as well; the one on `from` is
+    /// deleted later, when nobody can be reading it any more.
+    MoveChunk {
+        bucket: BucketName,
+        key: ObjectKey,
+        chunk_id: ChunkId,
+        from: DiskId,
+        to: PlacementTarget,
+        at: Timestamp,
+    },
 }
 
 /// Settings of a bucket that the state machine stores without looking inside.
@@ -439,6 +449,9 @@ impl std::fmt::Display for Command {
             Self::SetBucketPolicy { bucket, .. } => write!(f, "SetBucketPolicy({bucket})"),
             Self::FinishGc { entries } => write!(f, "FinishGc({} chunks)", entries.len()),
             Self::PutInline { bucket, .. } => write!(f, "PutInline(in {bucket})"),
+            Self::MoveChunk { chunk_id, to, .. } => {
+                write!(f, "MoveChunk({chunk_id} to {})", to.disk_id)
+            }
             Self::MoveReplicas { chunk_id, .. } => write!(f, "MoveReplicas({chunk_id})"),
             Self::MarkDiskLost { disk_id, .. } => write!(f, "MarkDiskLost({disk_id})"),
             Self::PlaceShard {

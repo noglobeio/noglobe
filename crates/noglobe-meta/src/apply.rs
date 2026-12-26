@@ -401,6 +401,32 @@ pub fn apply_command(
         } => change_chunk(&mut kv, bucket, key, *chunk_id, |layout, _| {
             place_shard(layout, *index, shard)
         }),
+        Command::MoveChunk {
+            bucket,
+            key,
+            chunk_id,
+            from,
+            to,
+            at,
+        } => {
+            let mut left = None;
+            let r = change_chunk(&mut kv, bucket, key, *chunk_id, |layout, _| {
+                left = move_one(layout, *from, *to)?;
+                Ok(())
+            })?;
+            if let (Ok(_), Some(left)) = (&r, left) {
+                let due = Timestamp(at.0.saturating_add(GC_DELAY_NANOS));
+                let entry = GcEntry {
+                    chunk_id: *chunk_id,
+                    targets: vec![left],
+                    bucket: bucket.clone(),
+                    key: key.clone(),
+                    due,
+                };
+                put(&mut kv, &keys::gc(due, *chunk_id), &entry)?;
+            }
+            Ok(r)
+        }
         Command::MarkDiskLost { disk_id, at } => {
             put(&mut kv, &keys::lost_disk(*disk_id), at)?;
             Ok(Ok(Outcome::Done))
@@ -867,6 +893,28 @@ fn move_replicas(
             *shards = next;
             Ok(())
         }
+        _ => Err(CommandError::ChunkNotCurrent),
+    }
+}
+
+/// Let `to` take the place of `from`, which is returned. `None` if that has
+/// happened already.
+fn move_one(
+    layout: &mut ChunkLayout,
+    from: DiskId,
+    to: PlacementTarget,
+) -> Result<Option<PlacementTarget>, CommandError> {
+    let mut all: Vec<&mut PlacementTarget> = match layout {
+        ChunkLayout::Replicated { replicas } => replicas.iter_mut().collect(),
+        ChunkLayout::ErasureCoded { shards, .. } => {
+            shards.iter_mut().flatten().map(|s| &mut s.target).collect()
+        }
+        ChunkLayout::Inline { .. } => Vec::new(),
+    };
+    let there = all.iter().any(|t| t.disk_id == to.disk_id);
+    match all.iter_mut().find(|t| t.disk_id == from) {
+        Some(t) if !there => Ok(Some(std::mem::replace(*t, to))),
+        None if there => Ok(None),
         _ => Err(CommandError::ChunkNotCurrent),
     }
 }

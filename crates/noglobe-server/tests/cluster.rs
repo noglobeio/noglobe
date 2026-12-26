@@ -15,7 +15,7 @@ use noglobe_core::manifest::{ChunkLayout, ObjectData, VersionBody};
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_disk::FormatOptions;
 use noglobe_meta::Command;
-use noglobe_server::{AppState, Config, Server, cluster, identity};
+use noglobe_server::{AppState, Config, Server, cluster, identity, rebalance, scrub};
 use openraft::async_runtime::watch::WatchReceiver;
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use tokio::sync::oneshot;
@@ -455,6 +455,59 @@ async fn lost_shards_are_computed_again() {
     assert!(queue.is_empty());
     assert!(c.get("/bkt/big").await.body == big);
     for n in nodes {
+        n.stop().await;
+    }
+    drop(c);
+    n1.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn shards_move_to_a_node_that_was_away() {
+    let lab = Lab::with(5).await;
+    let (n1, n2, n3, n4, n5) = tokio::join!(
+        lab.start(1),
+        lab.start(2),
+        lab.start(3),
+        lab.start(4),
+        lab.start(5)
+    );
+    let c = key(&n1.state, "root", None).await;
+    c.put("/bkt", b"").await;
+    let others = |up: usize| {
+        let peers = &n1.state.cluster.as_ref().unwrap().peers;
+        peers.values().filter(|p| p.is_alive()).count() == up
+    };
+    eventually("all nodes see each other", async || others(4)).await;
+    let id = n5.state.stores[0].disk().superblock().disk_id;
+    n5.stop().await;
+    eventually("the node is missed", async || others(3)).await;
+    let body = |i: usize| data(2_000_000 + i);
+    for i in 0..12 {
+        c.put(&format!("/bkt/k{i}"), &body(i)).await;
+    }
+    let n5 = lab.start(5).await;
+    eventually("the node is back", async || others(4)).await;
+    let there = async || {
+        let page = n1.state.meta.read(move |v| v.chunks_on(id, None, 100));
+        page.await.unwrap().len()
+    };
+    assert_eq!(there().await, 0);
+    assert!(rebalance::switch(&n1.state, true).await.unwrap());
+    eventually("the shards are spread", async || {
+        !rebalance::load(&n1.state).await.unwrap().running
+    })
+    .await;
+    let p = rebalance::load(&n1.state).await.unwrap();
+    assert_eq!((p.failed, p.moved as usize), (0, there().await), "{p:?}");
+    assert!((5..=12).contains(&there().await), "{p:?}");
+    for i in 0..12 {
+        assert_eq!(shards(&n1.state, &format!("k{i}")).await, [4]);
+        assert!(on(&c, &n5).get(&format!("/bkt/k{i}")).await.body == body(i));
+    }
+    let mut p = scrub::Progress::default();
+    scrub::run_once(&n5.state, 0, &mut p).await.unwrap();
+    assert_eq!((p.chunks as usize, p.replaced), (there().await, 0));
+    for n in [n2, n3, n4, n5] {
         n.stop().await;
     }
     drop(c);

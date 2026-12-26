@@ -26,7 +26,9 @@ pub mod net;
 pub mod objects;
 pub mod oidc;
 mod preview;
+pub mod rebalance;
 pub mod s3;
+pub mod scrub;
 pub mod sealing;
 pub mod security_api;
 pub mod sso;
@@ -198,7 +200,8 @@ impl Server {
         );
         let upkeep = tokio::spawn(maintenance::run(self.state.clone(), rx.clone()));
         let rules = tokio::spawn(lifecycle::run(self.state.clone(), rx.clone()));
-        let events = tokio::spawn(delivery::run(self.state.clone(), rx));
+        let events = tokio::spawn(delivery::run(self.state.clone(), rx.clone()));
+        let check = tokio::spawn(scrub::run(self.state.clone(), rx));
 
         let state = self.state.clone();
         tokio::spawn(async move {
@@ -211,7 +214,7 @@ impl Server {
         self.state.ready.store(true, Ordering::SeqCst);
         tracing::info!(%s3_addr, scheme, %admin_addr, "noglobed ready");
         let (a, b) = tokio::join!(s3, admin);
-        let _ = tokio::join!(upkeep, rules, events);
+        let _ = tokio::join!(upkeep, rules, events, check);
         let closed = self.state.meta.shutdown().await;
         for l in self.links {
             l.abort();

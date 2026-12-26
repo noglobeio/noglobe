@@ -43,6 +43,11 @@ pub struct StorageConfig {
     /// Encrypt all new objects, whatever the client or the bucket says. The
     /// same on every node.
     pub encrypt: bool,
+    /// Read everything on this node's disks again after this many days and
+    /// replace what is damaged; 0 switches the check off.
+    pub scrub_days: u16,
+    /// How fast each disk is read for that.
+    pub scrub_mib_per_second: u32,
 }
 
 impl Default for StorageConfig {
@@ -51,6 +56,8 @@ impl Default for StorageConfig {
             keep_deleted_hours: 24,
             erasure_coding: true,
             encrypt: false,
+            scrub_days: 30,
+            scrub_mib_per_second: 32,
         }
     }
 }

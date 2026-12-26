@@ -20,7 +20,9 @@ use crate::auth::{ApiError, ApiResult, Authed, authorize_admin, parse};
 use crate::cluster::{Removal, remove_member};
 use crate::iam_api::{authn, split};
 use crate::metrics::ClusterGauges;
+use crate::s3::versions::require_same_version;
 use crate::state::AppState;
+use crate::{rebalance, scrub};
 
 /// The repair queue is counted up to here.
 const QUEUE_SHOWN: usize = 1000;
@@ -29,6 +31,8 @@ pub fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route("/v1/cluster", get(overview))
         .route("/v1/cluster/lost-disks", post(mark_lost))
+        .route("/v1/cluster/rebalance", post(rebalance))
+        .route("/v1/cluster/scrub", post(scrub))
         .route("/v1/cluster/nodes/{id}", delete(remove_node))
 }
 
@@ -150,6 +154,12 @@ async fn overview(State(state): State<Arc<AppState>>, req: Request) -> ApiResult
         })
         .collect();
     let (total, up) = self::voters(&state);
+    let checks = scrub::all(&state).map_err(ApiError::internal)?;
+    let checks: serde_json::Map<_, _> = checks
+        .into_iter()
+        .map(|(disk, p)| (disk, check_json(&p)))
+        .collect();
+    let moving = rebalance::load(&state).await.map_err(ApiError::internal);
     Ok(axum::Json(json!({
         "mode": if state.cluster.is_some() { "distributed" } else { "standalone" },
         "node": me,
@@ -158,8 +168,80 @@ async fn overview(State(state): State<Arc<AppState>>, req: Request) -> ApiResult
         "nodes": nodes,
         "disks": disks,
         "repair": { "queued": queued.min(QUEUE_SHOWN), "more": queued > QUEUE_SHOWN },
+        "scrub": { "days": state.config.storage.scrub_days, "disks": checks },
+        "rebalance": moving.ok().map(|p| moving_json(&p)),
     }))
     .into_response())
+}
+
+fn secs(nanos: i64) -> Option<i64> {
+    (nanos > 0).then_some(nanos / 1_000_000_000)
+}
+
+fn check_json(p: &scrub::Progress) -> Value {
+    json!({
+        "started_at": secs(p.started),
+        "finished_at": p.finished.and_then(secs),
+        "chunks": p.chunks,
+        "bytes": p.bytes,
+        "replaced": p.replaced,
+        "lost": p.lost,
+        "lost_objects": p.lost_objects,
+        "stopped": p.stopped,
+    })
+}
+
+fn moving_json(p: &rebalance::Progress) -> Value {
+    json!({
+        "running": p.running,
+        "started_at": secs(p.started),
+        "finished_at": p.finished.and_then(secs),
+        "checked": p.checked,
+        "moved": p.moved,
+        "bytes": p.bytes,
+        "failed": p.failed,
+        "waiting": p.waiting,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Switch {
+    running: bool,
+}
+
+/// Start or stop moving existing data to where new data would go.
+async fn rebalance(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
+    let (a, body) = change(&state, req, "admin:ManageDisks").await?;
+    let on = parse::<Switch>(&body)?.running;
+    require_same_version(&state)?;
+    let done = rebalance::switch(&state, on).await;
+    if done.map_err(ApiError::internal)? {
+        let event = if on { "start" } else { "stop" };
+        tracing::warn!(target: "audit", event = "cluster.rebalance", user = %a.user.name, change = event);
+    }
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Check all data of every disk now and not when the time has come.
+async fn scrub(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
+    let (a, _) = change(&state, req, "admin:ManageDisks").await?;
+    if state.config.storage.scrub_days == 0 {
+        return Err(conflict(
+            "the check is switched off: storage.scrub_days is 0",
+        ));
+    }
+    require_same_version(&state)?;
+    let mut begun = 0;
+    for disk in online_disks(&state).into_keys() {
+        let new = scrub::request(&state, disk).await;
+        begun += usize::from(new.map_err(ApiError::internal)?);
+    }
+    if begun == 0 {
+        return Err(conflict("every disk is being checked already"));
+    }
+    tracing::info!(target: "audit", event = "cluster.scrub", user = %a.user.name, disks = begun);
+    Ok(StatusCode::NO_CONTENT.into_response())
 }
 
 async fn change(

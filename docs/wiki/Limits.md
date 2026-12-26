@@ -5,15 +5,15 @@ the hard way.
 
 **Not there yet**
 
-- Object tags, and lifecycle rules that use them; transitions to other storage
-  classes; CORS; replication between deployments; notifications
+- Transitions to other storage classes
 - Encryption with keys from a KMS or from the client (SSE-C), and a command to
   change the master key
 - MFA delete
 - Metadata sharding. All metadata is on every node, so the number of objects is
   limited by one node's disk and write speed
-- A background check of all stored data, and online backup of the metadata
-- Moving existing objects to new nodes or disks (rebalancing)
+- A background check of objects up to 16 KiB, which are stored with the
+  metadata (they are checked whenever they are read), and online backup of the
+  metadata
 - Forcing a cluster to continue after the majority is lost
 - A central view of sign-in throttling: failed attempts per address are counted
   on each node, and a single sign-on must finish on the node where it started
