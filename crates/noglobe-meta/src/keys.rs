@@ -6,7 +6,7 @@
 //!   never fall inside an object prefix (ADR-014).
 //! * Range-local system keys `\x01r/{range_id:be64}/{kind}/…`.
 
-use noglobe_core::id::{ChunkId, DiskId, IntentId, UploadId};
+use noglobe_core::id::{ChunkId, DiskId, IntentId, UploadId, VersionId};
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::time::Timestamp;
 
@@ -17,6 +17,8 @@ pub const BUCKET_PREFIX: &[u8] = b"c/bucket/";
 /// Disks an operator declared permanently lost.
 pub const LOST_DISK: &[u8] = b"c/lost-disk/";
 pub const BUCKET_POLICY: &[u8] = b"c/bucket-policy/";
+pub const OBJECT_LOCK: &[u8] = b"c/object-lock/";
+pub const LIFECYCLE: &[u8] = b"c/lifecycle/";
 pub const IAM_USER: &[u8] = b"c/iam/user/";
 pub const IAM_GROUP: &[u8] = b"c/iam/group/";
 pub const IAM_POLICY: &[u8] = b"c/iam/policy/";
@@ -56,6 +58,10 @@ pub const T_INTENT: u8 = b'I';
 pub const T_LATEST: u8 = b'L';
 pub const T_UPLOAD: u8 = b'U';
 pub const T_VERSION: u8 = b'V';
+/// `… W {version id}` → `inv_seq`; only in buckets with versioning.
+pub const T_INDEX: u8 = b'W';
+/// `… X {inv_seq}` → [`Lock`](noglobe_core::bucket::Lock) of a version.
+pub const T_LOCK: u8 = b'X';
 
 #[must_use]
 pub fn bucket(name: &BucketName) -> Vec<u8> {
@@ -86,6 +92,31 @@ pub fn latest(b: &BucketName, k: &ObjectKey) -> Vec<u8> {
 pub fn version(b: &BucketName, k: &ObjectKey, inv_seq: u64) -> Vec<u8> {
     let mut v = object_prefix(b, k);
     v.push(T_VERSION);
+    v.extend_from_slice(&inv_seq.to_be_bytes());
+    v
+}
+
+/// All versions of an object.
+#[must_use]
+pub fn versions(b: &BucketName, k: &ObjectKey) -> Vec<u8> {
+    let mut v = object_prefix(b, k);
+    v.push(T_VERSION);
+    v
+}
+
+/// Finds a version by its id; the null version has the id zero.
+#[must_use]
+pub fn version_index(b: &BucketName, k: &ObjectKey, id: Option<VersionId>) -> Vec<u8> {
+    let mut v = object_prefix(b, k);
+    v.push(T_INDEX);
+    v.extend_from_slice(&id.map_or([0; 16], |id| *id.as_bytes()));
+    v
+}
+
+#[must_use]
+pub fn lock(b: &BucketName, k: &ObjectKey, inv_seq: u64) -> Vec<u8> {
+    let mut v = object_prefix(b, k);
+    v.push(T_LOCK);
     v.extend_from_slice(&inv_seq.to_be_bytes());
     v
 }
@@ -147,6 +178,16 @@ pub fn upload_index(b: &BucketName, k: &ObjectKey, id: UploadId) -> Vec<u8> {
 #[must_use]
 pub fn bucket_policy(b: &BucketName) -> Vec<u8> {
     join(BUCKET_POLICY, b.as_str().as_bytes())
+}
+
+#[must_use]
+pub fn object_lock(b: &BucketName) -> Vec<u8> {
+    join(OBJECT_LOCK, b.as_str().as_bytes())
+}
+
+#[must_use]
+pub fn lifecycle(b: &BucketName) -> Vec<u8> {
+    join(LIFECYCLE, b.as_str().as_bytes())
 }
 
 /// Object count and bytes of one bucket in this range.

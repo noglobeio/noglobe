@@ -4,8 +4,9 @@
 //! randomness (timestamps, ids) is chosen by the proposer and carried inside
 //! the command, so every replica applies identical effects.
 
+use noglobe_core::bucket::{LifecycleRule, ObjectLock, Retention};
 use noglobe_core::checksum::Checksum;
-use noglobe_core::id::{ChunkId, DiskId, IntentId, UploadId};
+use noglobe_core::id::{ChunkId, DiskId, IntentId, UploadId, VersionId};
 use noglobe_core::manifest::{MultipartUpload, ObjectData, Shard, UploadedPart};
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::policy::DurabilityPolicy;
@@ -21,7 +22,9 @@ pub enum Command {
         default_policy: DurabilityPolicy,
     },
     /// Fails with `BucketNotEmpty` while any object, intent or upload exists.
-    DeleteBucket { name: BucketName },
+    DeleteBucket {
+        name: BucketName,
+    },
     /// Register an in-flight write before any chunk is written (ADR-004).
     BeginIntent {
         intent_id: IntentId,
@@ -52,11 +55,16 @@ pub enum Command {
         at: Timestamp,
     },
     /// Abort intents whose `expires_at <= now`, at most `limit` per command.
-    ExpireIntents { now: Timestamp, limit: u32 },
+    ExpireIntents {
+        now: Timestamp,
+        limit: u32,
+    },
     /// Identity and access management (control keyspace).
     Iam(crate::iam::IamCommand),
     /// Start a multipart upload.
-    CreateUpload { upload: Box<MultipartUpload> },
+    CreateUpload {
+        upload: Box<MultipartUpload>,
+    },
     /// Record a part whose chunks are durable; resolves its write intent.
     PutPart {
         intent_id: IntentId,
@@ -88,9 +96,13 @@ pub enum Command {
         document: Option<String>,
     },
     /// Forget GC entries whose chunk files were deleted.
-    FinishGc { entries: Vec<(Timestamp, ChunkId)> },
+    FinishGc {
+        entries: Vec<(Timestamp, ChunkId)>,
+    },
     /// Forget aborted intents whose chunk files were deleted.
-    FinishAborted { intents: Vec<IntentId> },
+    FinishAborted {
+        intents: Vec<IntentId>,
+    },
     /// Publish a small object whose payload travels in the command itself
     /// ([`ChunkLayout::Inline`](noglobe_core::manifest::ChunkLayout)). There
     /// is no chunk file, hence nothing to clean up and no write intent.
@@ -111,7 +123,10 @@ pub enum Command {
         drop: Vec<DiskId>,
     },
     /// An operator declares that a disk will never come back.
-    MarkDiskLost { disk_id: DiskId, at: Timestamp },
+    MarkDiskLost {
+        disk_id: DiskId,
+        at: Timestamp,
+    },
     /// Shard `index` of an erasure-coded chunk was restored.
     PlaceShard {
         bucket: BucketName,
@@ -120,6 +135,79 @@ pub enum Command {
         index: u8,
         shard: Shard,
     },
+    /// Like `CreateBucket`, with versioning and object lock from the start.
+    CreateLockedBucket {
+        name: BucketName,
+        created_at: Timestamp,
+        default_policy: DurabilityPolicy,
+    },
+    SetVersioning {
+        bucket: BucketName,
+        enabled: bool,
+    },
+    /// Turns on object lock and with it versioning.
+    SetObjectLock {
+        bucket: BucketName,
+        lock: ObjectLock,
+    },
+    /// An empty list removes the rules.
+    SetLifecycle {
+        bucket: BucketName,
+        rules: Vec<LifecycleRule>,
+    },
+    /// Delete one version for good. `None` is the null version.
+    DeleteVersion {
+        bucket: BucketName,
+        key: ObjectKey,
+        version: Option<VersionId>,
+        /// The caller may and wants to ignore governance retention.
+        bypass: bool,
+        at: Timestamp,
+    },
+    ChangeLock {
+        bucket: BucketName,
+        key: ObjectKey,
+        version: WhichVersion,
+        change: LockChange,
+        bypass: bool,
+        at: Timestamp,
+    },
+    /// Delete what lifecycle rules selected, unless it changed since then.
+    Expire {
+        bucket: BucketName,
+        items: Vec<Expired>,
+        at: Timestamp,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum WhichVersion {
+    Current,
+    /// `None` is the null version.
+    Id(Option<VersionId>),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum LockChange {
+    Retention(Option<Retention>),
+    LegalHold(bool),
+}
+
+/// A version whose time is over. `seq` identifies it within its key.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Expired {
+    pub key: ObjectKey,
+    pub seq: u64,
+    pub kind: ExpiredKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ExpiredKind {
+    /// Deleted as by a client: with versioning, a delete marker hides it.
+    Current,
+    Noncurrent,
+    /// A delete marker that is the only version left.
+    Marker,
 }
 
 impl Command {
@@ -140,6 +228,7 @@ impl Command {
                 | Self::MoveReplicas { .. }
                 | Self::MarkDiskLost { .. }
                 | Self::PlaceShard { .. }
+                | Self::Expire { .. }
         )
     }
 }
@@ -175,6 +264,19 @@ pub enum Outcome {
     SignedIn {
         user: String,
         created: bool,
+    },
+    /// Published in a bucket with versioning; `None` is the null version.
+    PublishedVersion {
+        version: Option<VersionId>,
+    },
+    /// A delete marker became the current version.
+    MarkerCreated {
+        version: Option<VersionId>,
+    },
+    DeletedVersion {
+        existed: bool,
+        /// Was it a delete marker?
+        marker: bool,
     },
 }
 
@@ -216,6 +318,12 @@ pub enum CommandError {
     InvalidBucketPolicy(String),
     #[error("the chunk is not part of a current object")]
     ChunkNotCurrent,
+    #[error("the version is protected by object lock")]
+    ObjectLocked,
+    #[error("no such version")]
+    NoSuchVersion,
+    #[error("{0}")]
+    InvalidSetting(String),
 }
 
 pub type CommandResult = Result<Outcome, CommandError>;
@@ -256,6 +364,19 @@ impl std::fmt::Display for Command {
             Self::PlaceShard {
                 chunk_id, index, ..
             } => write!(f, "PlaceShard({chunk_id} #{index})"),
+            Self::CreateLockedBucket { name, .. } => write!(f, "CreateLockedBucket({name})"),
+            Self::SetVersioning { bucket, enabled } => {
+                write!(f, "SetVersioning({bucket}: {enabled})")
+            }
+            Self::SetObjectLock { bucket, .. } => write!(f, "SetObjectLock({bucket})"),
+            Self::SetLifecycle { bucket, rules } => {
+                write!(f, "SetLifecycle({bucket}: {} rules)", rules.len())
+            }
+            Self::DeleteVersion { bucket, .. } => write!(f, "DeleteVersion(in {bucket})"),
+            Self::ChangeLock { bucket, .. } => write!(f, "ChangeLock(in {bucket})"),
+            Self::Expire { bucket, items, .. } => {
+                write!(f, "Expire({} in {bucket})", items.len())
+            }
             Self::FinishAborted { intents } => write!(f, "FinishAborted({})", intents.len()),
         }
     }

@@ -10,6 +10,7 @@
 //! default external tagging; internally tagged enums (`#[serde(tag = ...)]`)
 //! are not allowed in this crate.
 
+pub mod bucket;
 pub mod checksum;
 pub mod error;
 pub mod id;

@@ -268,7 +268,11 @@ async fn repair_chunk(
     owner: &DiskRef,
 ) -> anyhow::Result<bool> {
     let (b, k) = (owner.bucket.clone(), owner.key.clone());
-    let Some(version) = state.meta.read(move |v| v.object(&b, &k)).await? else {
+    let Some(version) = state
+        .meta
+        .read(move |v| v.version_with_chunk(&b, &k, chunk_id))
+        .await?
+    else {
         return Ok(false);
     };
     let VersionBody::Data(d) = version.body else {

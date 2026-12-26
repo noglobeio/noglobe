@@ -3,7 +3,8 @@
 
 use std::io;
 
-use noglobe_core::id::{ChunkId, DiskId, IntentId, UploadId};
+use noglobe_core::bucket::{LifecycleRule, Lock, ObjectLock};
+use noglobe_core::id::{ChunkId, DiskId, IntentId, UploadId, VersionId};
 use noglobe_core::manifest::{
     BucketRecord, ChunkLayout, MultipartUpload, ObjectVersion, UploadedPart, VersionBody,
 };
@@ -60,6 +61,56 @@ pub struct ListPage {
     pub truncated: bool,
 }
 
+/// Position in a listing of versions: behind version `seq` of `key`, or behind
+/// everything `key` stands for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VersionPosition {
+    pub key: String,
+    pub seq: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum VersionEntry {
+    Version {
+        /// Smaller for newer versions of the same key.
+        seq: u64,
+        is_latest: bool,
+        version: Box<ObjectVersion>,
+    },
+    /// A rolled-up common prefix.
+    Prefix(String),
+}
+
+impl VersionEntry {
+    #[must_use]
+    pub fn position(&self) -> VersionPosition {
+        match self {
+            Self::Version { seq, version, .. } => VersionPosition {
+                key: version.key.as_str().to_string(),
+                seq: Some(*seq),
+            },
+            Self::Prefix(p) => VersionPosition {
+                key: p.clone(),
+                seq: None,
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct VersionPage {
+    pub entries: Vec<VersionEntry>,
+    pub truncated: bool,
+}
+
+/// `key` up to the first `delimiter` behind `prefix`.
+fn roll_up(key: &str, prefix: &str, delimiter: Option<&str>) -> Option<String> {
+    let d = delimiter?;
+    let rest = key.strip_prefix(prefix)?;
+    let i = rest.find(d)?;
+    Some(key[..prefix.len() + i + d.len()].to_string())
+}
+
 impl ReadView {
     pub(crate) fn new(txn: &ReadTransaction) -> io::Result<Self> {
         match txn.open_table(KV) {
@@ -111,27 +162,183 @@ impl ReadView {
     }
 
     /// Current version of `key`, if any, with the payload of inline chunks.
+    /// It may be a delete marker.
     pub fn object(
         &self,
         bucket: &BucketName,
         key: &ObjectKey,
     ) -> io::Result<Option<ObjectVersion>> {
-        let Some(ptr) = self.get::<LatestPointer>(&keys::latest(bucket, key))? else {
+        match self.get::<LatestPointer>(&keys::latest(bucket, key))? {
+            Some(p) => self.complete(bucket, key, p.inv_seq).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Like [`Self::object`], for a certain version; `None` is the null one.
+    pub fn object_version(
+        &self,
+        bucket: &BucketName,
+        key: &ObjectKey,
+        id: Option<VersionId>,
+    ) -> io::Result<Option<ObjectVersion>> {
+        match self.find(bucket, key, id)? {
+            Some(inv) => self.complete(bucket, key, inv).map(Some),
+            None => Ok(None),
+        }
+    }
+
+    /// Position of a version within its key.
+    fn find(
+        &self,
+        bucket: &BucketName,
+        key: &ObjectKey,
+        id: Option<VersionId>,
+    ) -> io::Result<Option<u64>> {
+        if let Some(inv) = self.get::<u64>(&keys::version_index(bucket, key, id))? {
+            return Ok(Some(inv));
+        }
+        if id.is_some() {
+            return Ok(None);
+        }
+        let Some(p) = self.get::<LatestPointer>(&keys::latest(bucket, key))? else {
             return Ok(None);
         };
-        let mut v = self
-            .get::<ObjectVersion>(&keys::version(bucket, key, ptr.inv_seq))?
-            .ok_or_else(|| invalid("latest pointer refers to a missing version"))?;
+        let v = self.version(bucket, key, p.inv_seq)?;
+        Ok(v.version_id.is_none().then_some(p.inv_seq))
+    }
+
+    fn version(&self, b: &BucketName, k: &ObjectKey, inv: u64) -> io::Result<ObjectVersion> {
+        self.get(&keys::version(b, k, inv))?
+            .ok_or_else(|| invalid("a pointer refers to a missing version"))
+    }
+
+    fn complete(&self, b: &BucketName, k: &ObjectKey, inv: u64) -> io::Result<ObjectVersion> {
+        let mut v = self.version(b, k, inv)?;
         if let VersionBody::Data(d) = &mut v.body {
             for c in d.manifest.parts.iter_mut().flat_map(|p| &mut p.chunks) {
                 if let ChunkLayout::Inline { payload } = &mut c.layout {
                     *payload = self
-                        .get(&keys::inline_data(bucket, key, c.chunk_id))?
+                        .get(&keys::inline_data(b, k, c.chunk_id))?
                         .ok_or_else(|| invalid("inline payload is missing"))?;
                 }
             }
         }
-        Ok(Some(v))
+        Ok(v)
+    }
+
+    /// Protection of a version against deletion.
+    pub fn lock(
+        &self,
+        bucket: &BucketName,
+        key: &ObjectKey,
+        id: Option<VersionId>,
+    ) -> io::Result<Lock> {
+        let Some(inv) = self.find(bucket, key, id)? else {
+            return Ok(Lock::default());
+        };
+        Ok(self.get(&keys::lock(bucket, key, inv))?.unwrap_or_default())
+    }
+
+    pub fn object_lock(&self, bucket: &BucketName) -> io::Result<Option<ObjectLock>> {
+        self.get(&keys::object_lock(bucket))
+    }
+
+    pub fn lifecycle(&self, bucket: &BucketName) -> io::Result<Vec<LifecycleRule>> {
+        Ok(self.get(&keys::lifecycle(bucket))?.unwrap_or_default())
+    }
+
+    /// The version of `key` that `chunk` belongs to.
+    pub fn version_with_chunk(
+        &self,
+        bucket: &BucketName,
+        key: &ObjectKey,
+        chunk: ChunkId,
+    ) -> io::Result<Option<ObjectVersion>> {
+        let Some(kv) = &self.kv else { return Ok(None) };
+        let prefix = keys::versions(bucket, key);
+        for item in kv
+            .range(prefix.as_slice()..keys::prefix_end(&prefix).as_slice())
+            .map_err(store_err)?
+        {
+            let v: ObjectVersion = decode_value(item.map_err(store_err)?.1.value())?;
+            if crate::apply::holds(&v, chunk) {
+                return Ok(Some(v));
+            }
+        }
+        Ok(None)
+    }
+
+    /// One page of all versions: keys in order, the versions of each newest
+    /// first. `after` is the position of the last entry of the page before.
+    pub fn list_versions(
+        &self,
+        bucket: &BucketName,
+        prefix: &str,
+        delimiter: Option<&str>,
+        after: Option<&VersionPosition>,
+        limit: usize,
+    ) -> io::Result<VersionPage> {
+        let mut page = VersionPage::default();
+        let Some(kv) = &self.kv else { return Ok(page) };
+        let delimiter = delimiter.filter(|d| !d.is_empty());
+        let base = keys::bucket_objects(bucket);
+        let at = |s: &str| [base.as_slice(), s.as_bytes()].concat();
+        let end = keys::prefix_end(&at(prefix));
+        let mut start = at(prefix);
+        if let Some(p) = after {
+            let rolled = roll_up(&p.key, prefix, delimiter).as_deref() == Some(&*p.key);
+            let next = match p.seq {
+                Some(seq) => {
+                    let mut k = at(&p.key);
+                    k.extend_from_slice(&[0, keys::T_VERSION]);
+                    k.extend_from_slice(&seq.to_be_bytes());
+                    keys::prefix_end(&k)
+                }
+                None if rolled => keys::prefix_end(&at(&p.key)),
+                None => keys::prefix_end(&[at(&p.key).as_slice(), b"\0"].concat()),
+            };
+            start = start.max(next);
+        }
+        // The first version of a key is the current one, unless the page
+        // begins in the middle of the key.
+        let mut last_key = after
+            .filter(|p| p.seq.is_some())
+            .map(|p| p.key.clone())
+            .unwrap_or_default();
+        'seek: while start < end {
+            for item in kv
+                .range(start.as_slice()..end.as_slice())
+                .map_err(store_err)?
+            {
+                let (k, v) = item.map_err(store_err)?;
+                let Some((key, ty, rest)) = keys::parse_object_key(k.value(), base.len()) else {
+                    return Err(invalid("malformed object key"));
+                };
+                if ty != keys::T_VERSION {
+                    continue;
+                }
+                if page.entries.len() >= limit {
+                    page.truncated = true;
+                    return Ok(page);
+                }
+                if let Some(p) = roll_up(key, prefix, delimiter) {
+                    start = keys::prefix_end(&at(&p));
+                    page.entries.push(VersionEntry::Prefix(p));
+                    continue 'seek;
+                }
+                let seq = rest
+                    .try_into()
+                    .map_err(|_| invalid("malformed version key"))?;
+                page.entries.push(VersionEntry::Version {
+                    seq: u64::from_be_bytes(seq),
+                    is_latest: key != last_key,
+                    version: Box::new(decode_value(v.value())?),
+                });
+                last_key = key.to_string();
+            }
+            break;
+        }
+        Ok(page)
     }
 
     /// Chunks with fewer replicas than wanted: `(chunk, owner)`.
@@ -271,6 +478,9 @@ impl ReadView {
             let version = self
                 .get::<ObjectVersion>(&keys::version(bucket, &key, ptr.inv_seq))?
                 .ok_or_else(|| invalid("latest pointer refers to a missing version"))?;
+            if matches!(version.body, VersionBody::DeleteMarker) {
+                continue;
+            }
             out.push(ListedObject { key, version });
         }
         Ok(out)
@@ -290,12 +500,7 @@ impl ReadView {
         let mut page = ListPage::default();
         let Some(kv) = &self.kv else { return Ok(page) };
         let delimiter = delimiter.filter(|d| !d.is_empty());
-        let rollup = |key: &str| -> Option<String> {
-            let d = delimiter?;
-            let rest = key.strip_prefix(prefix)?;
-            let i = rest.find(d)?;
-            Some(key[..prefix.len() + i + d.len()].to_string())
-        };
+        let rollup = |key: &str| roll_up(key, prefix, delimiter);
         let base = keys::bucket_objects(bucket);
         let at = |s: &str| [base.as_slice(), s.as_bytes()].concat();
         let end = keys::prefix_end(&at(prefix));
@@ -310,6 +515,7 @@ impl ReadView {
             start = start.max(next);
         }
         'seek: while start < end {
+            let mut skipped = 0;
             for item in kv
                 .range(start.as_slice()..end.as_slice())
                 .map_err(store_err)?
@@ -319,22 +525,35 @@ impl ReadView {
                     return Err(invalid("malformed object key"));
                 };
                 if ty != keys::T_LATEST {
+                    skipped += 1;
+                    if skipped < 16 {
+                        continue;
+                    }
+                    // Many versions: jump over the rest of them.
+                    let latest = [at(key).as_slice(), &[0, keys::T_LATEST]].concat();
+                    start = if k.value() < latest.as_slice() {
+                        latest
+                    } else {
+                        keys::prefix_end(&[at(key).as_slice(), b"\0"].concat())
+                    };
+                    continue 'seek;
+                }
+                skipped = 0;
+                let ptr: LatestPointer = decode_value(v.value())?;
+                let key = ObjectKey::new(key).map_err(|e| invalid(e.to_string()))?;
+                let version = self.version(bucket, &key, ptr.inv_seq)?;
+                if matches!(version.body, VersionBody::DeleteMarker) {
                     continue;
                 }
                 if page.entries.len() >= limit {
                     page.truncated = true;
                     return Ok(page);
                 }
-                if let Some(p) = rollup(key) {
+                if let Some(p) = rollup(key.as_str()) {
                     start = keys::prefix_end(&at(&p));
                     page.entries.push(ListEntry::Prefix(p));
                     continue 'seek;
                 }
-                let ptr: LatestPointer = decode_value(v.value())?;
-                let key = ObjectKey::new(key).map_err(|e| invalid(e.to_string()))?;
-                let version = self
-                    .get::<ObjectVersion>(&keys::version(bucket, &key, ptr.inv_seq))?
-                    .ok_or_else(|| invalid("latest pointer refers to a missing version"))?;
                 page.entries
                     .push(ListEntry::Object(Box::new(ListedObject { key, version })));
             }

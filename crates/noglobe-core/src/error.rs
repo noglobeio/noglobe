@@ -11,6 +11,8 @@ pub enum ValidationError {
     Manifest(String),
     #[error("invalid durability policy: {0}")]
     Policy(String),
+    #[error("invalid bucket setting: {0}")]
+    Bucket(String),
     #[error("invalid identifier: {0}")]
     Identifier(String),
 }

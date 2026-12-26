@@ -2,6 +2,7 @@
 
 use std::io;
 
+use noglobe_core::bucket::{ObjectLock, check_rules};
 use noglobe_core::checksum::Checksum;
 use noglobe_core::id::{ChunkId, DiskId, IntentId, UploadId};
 use noglobe_core::manifest::{
@@ -18,7 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::codec::{decode_value, encode_value};
 use crate::command::{Command, CommandError, CommandResult, Outcome, WriteCondition};
-use crate::keys;
+use crate::{keys, versions};
 
 /// Ordered metadata keyspace.
 pub const KV: TableDefinition<&[u8], &[u8]> = TableDefinition::new("kv");
@@ -160,7 +161,7 @@ pub fn missing_replicas(c: &ChunkRef, policy: DurabilityPolicy) -> usize {
 }
 
 /// Unreference `chunks` and queue them for deletion at `due`.
-fn queue_chunks(
+pub(crate) fn queue_chunks(
     kv: &mut Kv<'_>,
     bucket: &BucketName,
     key: &ObjectKey,
@@ -199,14 +200,14 @@ pub struct BucketUsage {
     pub bytes: u64,
 }
 
-fn add_usage(kv: &mut Kv<'_>, bucket: &BucketName, bytes: u64) -> io::Result<()> {
+pub(crate) fn add_usage(kv: &mut Kv<'_>, bucket: &BucketName, bytes: u64) -> io::Result<()> {
     let mut u = get::<BucketUsage>(kv, &keys::usage(bucket))?.unwrap_or_default();
     u.objects += 1;
     u.bytes = u.bytes.saturating_add(bytes);
     put(kv, &keys::usage(bucket), &u)
 }
 
-fn sub_usage(kv: &mut Kv<'_>, bucket: &BucketName, bytes: u64) -> io::Result<()> {
+pub(crate) fn sub_usage(kv: &mut Kv<'_>, bucket: &BucketName, bytes: u64) -> io::Result<()> {
     let mut u = get::<BucketUsage>(kv, &keys::usage(bucket))?.unwrap_or_default();
     u.objects = u.objects.saturating_sub(1);
     u.bytes = u.bytes.saturating_sub(bytes);
@@ -242,19 +243,32 @@ pub fn apply_command(
             name,
             created_at,
             default_policy,
+        }
+        | Command::CreateLockedBucket {
+            name,
+            created_at,
+            default_policy,
         } => {
             let key = keys::bucket(name);
             if kv.get(key.as_slice()).map_err(store_err)?.is_some() {
                 return Ok(Err(CommandError::BucketAlreadyExists));
             }
+            let locked = matches!(cmd, Command::CreateLockedBucket { .. });
             let rec = BucketRecord {
                 name: name.clone(),
                 created_at: *created_at,
-                versioning: VersioningState::Unversioned,
+                versioning: if locked {
+                    VersioningState::Enabled
+                } else {
+                    VersioningState::Unversioned
+                },
                 default_policy: *default_policy,
                 generation: log_index,
             };
             put(&mut kv, &key, &rec)?;
+            if locked {
+                put(&mut kv, &keys::object_lock(name), &ObjectLock::default())?;
+            }
             Ok(Ok(Outcome::Done))
         }
         Command::DeleteBucket { name } => {
@@ -266,8 +280,14 @@ pub fn apply_command(
                 return Ok(Err(CommandError::BucketNotEmpty));
             }
             del(&mut kv, &key)?;
-            del(&mut kv, &keys::bucket_policy(name))?;
-            del(&mut kv, &keys::usage(name))?;
+            for key in [
+                keys::bucket_policy(name),
+                keys::usage(name),
+                keys::object_lock(name),
+                keys::lifecycle(name),
+            ] {
+                del(&mut kv, &key)?;
+            }
             Ok(Ok(Outcome::Done))
         }
         Command::BeginIntent {
@@ -367,25 +387,70 @@ pub fn apply_command(
             put(&mut kv, &keys::lost_disk(*disk_id), at)?;
             Ok(Ok(Outcome::Done))
         }
-        Command::DeleteObject { bucket, key, at } => {
-            if kv
-                .get(keys::bucket(bucket).as_slice())
-                .map_err(store_err)?
-                .is_none()
-            {
-                return Ok(Err(CommandError::NoSuchBucket));
+        Command::DeleteObject { bucket, key, at } => with_bucket(&mut kv, bucket, |kv, rec| {
+            Ok(Ok(versions::delete(kv, rec, key, *at, log_index)?))
+        }),
+        Command::DeleteVersion {
+            bucket,
+            key,
+            version,
+            bypass,
+            at,
+        } => with_bucket(&mut kv, bucket, |kv, _| {
+            versions::delete_version(kv, bucket, key, *version, *at, *bypass)
+        }),
+        Command::ChangeLock {
+            bucket,
+            key,
+            version,
+            change,
+            bypass,
+            at,
+        } => with_bucket(&mut kv, bucket, |kv, _| {
+            versions::change_lock(kv, bucket, key, *version, *change, (*at, *bypass))
+        }),
+        Command::Expire { bucket, items, at } => with_bucket(&mut kv, bucket, |kv, rec| {
+            Ok(Ok(versions::expire(kv, rec, items, *at, log_index)?))
+        }),
+        Command::SetVersioning { bucket, enabled } => with_bucket(&mut kv, bucket, |kv, rec| {
+            if !enabled && get::<ObjectLock>(kv, &keys::object_lock(bucket))?.is_some() {
+                return Ok(Err(CommandError::InvalidSetting(
+                    "versioning cannot be suspended in a bucket with object lock".into(),
+                )));
             }
-            let existed = remove_current(&mut kv, bucket, key, *at)?;
-            Ok(Ok(Outcome::Deleted { existed }))
-        }
+            rec.versioning = if *enabled {
+                VersioningState::Enabled
+            } else {
+                VersioningState::Suspended
+            };
+            put(kv, &keys::bucket(bucket), rec)?;
+            Ok(Ok(Outcome::Done))
+        }),
+        Command::SetObjectLock { bucket, lock } => with_bucket(&mut kv, bucket, |kv, rec| {
+            rec.versioning = VersioningState::Enabled;
+            put(kv, &keys::bucket(bucket), rec)?;
+            put(kv, &keys::object_lock(bucket), lock)?;
+            Ok(Ok(Outcome::Done))
+        }),
+        Command::SetLifecycle { bucket, rules } => with_bucket(&mut kv, bucket, |kv, _| {
+            if rules.is_empty() {
+                del(kv, &keys::lifecycle(bucket))?;
+            } else if let Err(e) = check_rules(rules) {
+                return Ok(Err(CommandError::InvalidSetting(e.to_string())));
+            } else {
+                put(kv, &keys::lifecycle(bucket), rules)?;
+            }
+            Ok(Ok(Outcome::Done))
+        }),
         Command::Iam(c) => crate::iam::apply(&mut kv, c),
         Command::CreateUpload { upload } => {
-            if kv
-                .get(keys::bucket(&upload.bucket).as_slice())
-                .map_err(store_err)?
-                .is_none()
-            {
+            let Some(rec) = get::<BucketRecord>(&kv, &keys::bucket(&upload.bucket))? else {
                 return Ok(Err(CommandError::NoSuchBucket));
+            };
+            // Refused now rather than after gigabytes were transferred.
+            let mut headers = upload.headers.clone();
+            if let Err(e) = versions::lock_for(&kv, &rec, upload.initiated_at, &mut headers)? {
+                return Ok(Err(e));
             }
             let (b, k, id) = (&upload.bucket, &upload.key, upload.upload_id);
             put(&mut kv, &keys::upload(b, k, id), upload.as_ref())?;
@@ -494,6 +559,17 @@ pub fn apply_command(
     }
 }
 
+fn with_bucket(
+    kv: &mut Kv<'_>,
+    name: &BucketName,
+    f: impl FnOnce(&mut Kv<'_>, &mut BucketRecord) -> io::Result<CommandResult>,
+) -> io::Result<CommandResult> {
+    match get::<BucketRecord>(kv, &keys::bucket(name))? {
+        Some(mut rec) => f(kv, &mut rec),
+        None => Ok(Err(CommandError::NoSuchBucket)),
+    }
+}
+
 fn abort_intent(
     kv: &mut Kv<'_>,
     id: IntentId,
@@ -520,41 +596,6 @@ fn abort_intent(
     Ok(true)
 }
 
-fn current(
-    kv: &Kv<'_>,
-    bucket: &BucketName,
-    key: &ObjectKey,
-) -> io::Result<Option<(u64, ObjectVersion)>> {
-    let Some(ptr) = get::<LatestPointer>(kv, &keys::latest(bucket, key))? else {
-        return Ok(None);
-    };
-    let v = get::<ObjectVersion>(kv, &keys::version(bucket, key, ptr.inv_seq))?
-        .ok_or_else(|| crate::codec::invalid("latest pointer refers to a missing version"))?;
-    Ok(Some((ptr.inv_seq, v)))
-}
-
-/// Remove the current (unversioned) object, queueing its chunks for GC.
-fn remove_current(
-    kv: &mut Kv<'_>,
-    bucket: &BucketName,
-    key: &ObjectKey,
-    at: Timestamp,
-) -> io::Result<bool> {
-    let Some((inv, old)) = current(kv, bucket, key)? else {
-        return Ok(false);
-    };
-    if let VersionBody::Data(d) = &old.body {
-        let due = Timestamp(at.0.saturating_add(GC_DELAY_NANOS));
-        for p in &d.manifest.parts {
-            queue_chunks(kv, bucket, key, &p.chunks, due)?;
-        }
-        sub_usage(kv, bucket, d.manifest.size)?;
-    }
-    del(kv, &keys::version(bucket, key, inv))?;
-    del(kv, &keys::latest(bucket, key))?;
-    Ok(true)
-}
-
 #[allow(clippy::too_many_arguments)]
 fn publish(
     kv: &mut Kv<'_>,
@@ -569,37 +610,30 @@ fn publish(
     let Some(brec) = get::<BucketRecord>(kv, &keys::bucket(bucket))? else {
         return Ok(Err(CommandError::NoSuchBucket));
     };
-    let cur = current(kv, bucket, key)?;
     let ikey = keys::intent(bucket, key, intent_id);
     let Some(intent) = get::<IntentRecord>(kv, &ikey)? else {
         // Idempotent replay: the same publication was already applied.
-        if let Some((_, VersionBody::Data(d))) = cur.as_ref().map(|(i, v)| (i, &v.body))
-            && d.manifest.object_id == data.manifest.object_id
-        {
-            return Ok(Ok(Outcome::Published {
-                replaced: false,
-                idempotent_replay: true,
-            }));
-        }
-        return Ok(Err(CommandError::NoSuchIntent));
+        let done = versions::already_published(kv, &brec, key, data.manifest.object_id)?;
+        return Ok(done.ok_or(CommandError::NoSuchIntent));
     };
     if let Err(e) = data.manifest.validate() {
         return Ok(Err(CommandError::InvalidManifest(e.to_string())));
     }
-    if !condition_holds(cur.as_ref().map(|(_, v)| v), condition) {
+    if !condition_holds(kv, bucket, key, condition)? {
         return Ok(Err(CommandError::PreconditionFailed));
     }
-    debug_assert_eq!(brec.versioning, VersioningState::Unversioned);
-    let replaced = set_current(kv, bucket, key, created_at, data.clone(), log_index)?;
+    let mut data = data.clone();
+    let lock = match versions::lock_for(kv, &brec, created_at, &mut data.headers)? {
+        Ok(l) => l,
+        Err(e) => return Ok(Err(e)),
+    };
     for p in &data.manifest.parts {
         index_chunks(kv, bucket, key, &p.chunks, data.manifest.policy)?;
     }
+    let done = versions::publish(kv, &brec, key, created_at, (data, lock), log_index)?;
     del(kv, &ikey)?;
     del(kv, &keys::intent_expiry(intent.expires_at, intent_id))?;
-    Ok(Ok(Outcome::Published {
-        replaced,
-        idempotent_replay: false,
-    }))
+    Ok(Ok(done))
 }
 
 /// Publish an object whose payload is in the command (no intent, no chunks).
@@ -613,18 +647,13 @@ fn put_inline(
     condition: Option<&WriteCondition>,
     log_index: u64,
 ) -> io::Result<CommandResult> {
-    if kv
-        .get(keys::bucket(bucket).as_slice())
-        .map_err(store_err)?
-        .is_none()
-    {
+    let Some(brec) = get::<BucketRecord>(kv, &keys::bucket(bucket))? else {
         return Ok(Err(CommandError::NoSuchBucket));
-    }
+    };
     if let Err(e) = data.manifest.validate() {
         return Ok(Err(CommandError::InvalidManifest(e.to_string())));
     }
-    let cur = current(kv, bucket, key)?;
-    if !condition_holds(cur.as_ref().map(|(_, v)| v), condition) {
+    if !condition_holds(kv, bucket, key, condition)? {
         return Ok(Err(CommandError::PreconditionFailed));
     }
     let mut data = data.clone();
@@ -641,19 +670,27 @@ fn put_inline(
             }
         }
     }
-    // Retire the old version first: it may own a payload record as well.
-    let replaced = set_current(kv, bucket, key, created_at, data, log_index)?;
+    let lock = match versions::lock_for(kv, &brec, created_at, &mut data.headers)? {
+        Ok(l) => l,
+        Err(e) => return Ok(Err(e)),
+    };
+    let done = versions::publish(kv, &brec, key, created_at, (data, lock), log_index)?;
     for (id, payload) in payloads {
         put(kv, &keys::inline_data(bucket, key, id), &payload)?;
     }
-    Ok(Ok(Outcome::Published {
-        replaced,
-        idempotent_replay: false,
-    }))
+    Ok(Ok(done))
 }
 
-/// Change where one chunk of a current object is stored, and keep the reverse
-/// index and the repair queue in step.
+pub(crate) fn holds(v: &ObjectVersion, chunk: ChunkId) -> bool {
+    let VersionBody::Data(d) = &v.body else {
+        return false;
+    };
+    let mut chunks = d.manifest.parts.iter().flat_map(|p| &p.chunks);
+    chunks.any(|c| c.chunk_id == chunk)
+}
+
+/// Change where one chunk of a published version is stored, and keep the
+/// reverse index and the repair queue in step.
 fn change_chunk(
     kv: &mut Kv<'_>,
     bucket: &BucketName,
@@ -661,7 +698,14 @@ fn change_chunk(
     chunk_id: ChunkId,
     change: impl FnOnce(&mut ChunkLayout, DurabilityPolicy) -> Result<(), CommandError>,
 ) -> io::Result<CommandResult> {
-    let Some((inv, mut version)) = current(kv, bucket, key)? else {
+    let mut found = None;
+    versions::each_version(kv, bucket, key, |inv, v| {
+        if holds(&v, chunk_id) {
+            found = Some((inv, v));
+        }
+        found.is_none()
+    })?;
+    let Some((inv, mut version)) = found else {
         return Ok(Err(CommandError::ChunkNotCurrent));
     };
     let VersionBody::Data(d) = &mut version.body else {
@@ -768,40 +812,23 @@ fn place_shard(layout: &mut ChunkLayout, index: u8, shard: &Shard) -> Result<(),
     }
 }
 
-fn condition_holds(cur: Option<&ObjectVersion>, condition: Option<&WriteCondition>) -> bool {
-    let etag = cur.and_then(|v| match &v.body {
-        VersionBody::Data(d) => Some(d.etag.as_str()),
-        VersionBody::DeleteMarker => None,
-    });
-    match condition {
-        Some(WriteCondition::IfNoneMatch) => etag.is_none(),
-        Some(WriteCondition::IfMatch(want)) => etag == Some(want.as_str()),
-        None => true,
-    }
-}
-
-/// Make `data` the current object, retiring the previous one.
-fn set_current(
-    kv: &mut Kv<'_>,
+fn condition_holds(
+    kv: &Kv<'_>,
     bucket: &BucketName,
     key: &ObjectKey,
-    created_at: Timestamp,
-    data: ObjectData,
-    log_index: u64,
+    condition: Option<&WriteCondition>,
 ) -> io::Result<bool> {
-    let replaced = remove_current(kv, bucket, key, created_at)?;
-    add_usage(kv, bucket, data.manifest.size)?;
-    let inv_seq = u64::MAX - log_index;
-    let version = ObjectVersion {
-        bucket: bucket.clone(),
-        key: key.clone(),
-        version_id: None,
-        created_at,
-        body: VersionBody::Data(Box::new(data)),
+    let Some(condition) = condition else {
+        return Ok(true);
     };
-    put(kv, &keys::version(bucket, key, inv_seq), &version)?;
-    put(kv, &keys::latest(bucket, key), &LatestPointer { inv_seq })?;
-    Ok(replaced)
+    let etag = versions::current(kv, bucket, key)?.and_then(|(_, v)| match v.body {
+        VersionBody::Data(d) => Some(d.etag),
+        VersionBody::DeleteMarker => None,
+    });
+    Ok(match condition {
+        WriteCondition::IfNoneMatch => etag.is_none(),
+        WriteCondition::IfMatch(want) => etag.as_ref() == Some(want),
+    })
 }
 
 fn put_part(
@@ -896,19 +923,12 @@ fn complete_upload(
     log_index: u64,
 ) -> io::Result<CommandResult> {
     let object_id = MultipartUpload::object_id(upload_id);
-    let cur = current(kv, bucket, key)?.map(|(_, v)| v);
-    let Some(up) = get::<MultipartUpload>(kv, &keys::upload(bucket, key, upload_id))? else {
-        // A repeated completion of the object that is still current.
-        if let Some(VersionBody::Data(d)) = cur.as_ref().map(|v| &v.body)
-            && d.manifest.object_id == object_id
-            && d.etag == etag
-        {
-            return Ok(Ok(Outcome::Published {
-                replaced: false,
-                idempotent_replay: true,
-            }));
-        }
-        return Ok(Err(CommandError::NoSuchUpload));
+    let Some(brec) = get::<BucketRecord>(kv, &keys::bucket(bucket))? else {
+        return Ok(Err(CommandError::NoSuchBucket));
+    };
+    let Some(mut up) = get::<MultipartUpload>(kv, &keys::upload(bucket, key, upload_id))? else {
+        let done = versions::already_published(kv, &brec, key, object_id)?;
+        return Ok(done.ok_or(CommandError::NoSuchUpload));
     };
     let mut chosen: Vec<UploadedPart> = Vec::with_capacity(listed.len());
     let (mut prev, mut size) = (0u32, 0u64);
@@ -930,9 +950,13 @@ fn complete_upload(
     if size > MAX_OBJECT_SIZE {
         return Ok(Err(CommandError::ObjectTooLarge));
     }
-    if !condition_holds(cur.as_ref(), condition) {
+    if !condition_holds(kv, bucket, key, condition)? {
         return Ok(Err(CommandError::PreconditionFailed));
     }
+    let lock = match versions::lock_for(kv, &brec, at, &mut up.headers)? {
+        Ok(l) => l,
+        Err(e) => return Ok(Err(e)),
+    };
     let manifest = ObjectManifest {
         format_version: MANIFEST_FORMAT_VERSION,
         object_id,
@@ -961,9 +985,6 @@ fn complete_upload(
         checksums: Vec::new(),
         manifest,
     };
-    let replaced = set_current(kv, bucket, key, at, data, log_index)?;
-    Ok(Ok(Outcome::Published {
-        replaced,
-        idempotent_replay: false,
-    }))
+    let done = versions::publish(kv, &brec, key, at, (data, lock), log_index)?;
+    Ok(Ok(done))
 }

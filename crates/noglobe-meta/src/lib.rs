@@ -27,8 +27,12 @@ pub mod read;
 pub mod snapshot;
 pub mod state_machine;
 pub mod types;
+mod versions;
 
-pub use command::{Command, CommandError, CommandResult, Outcome, WriteCondition};
+pub use command::{
+    Command, CommandError, CommandResult, Expired, ExpiredKind, LockChange, Outcome, WhichVersion,
+    WriteCondition,
+};
 pub use error::MetaError;
 pub use group::{MetaGroup, one_request};
 pub use types::{MetaNode, RaftNodeId, TypeConfig};
