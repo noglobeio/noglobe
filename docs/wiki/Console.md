@@ -18,7 +18,7 @@ there is nothing else to install.
 | **My account** | Password, two-factor, own sessions |
 
 The menu and the buttons show what your policies allow; see
-[who may do what](Users-and-policies#who-may-do-what-in-the-console). The server
+[who may do what](Users-and-policies.md#who-may-do-what-in-the-console). The server
 decides about each request again. An address you have no right to shows an
 explanation instead of data.
 
