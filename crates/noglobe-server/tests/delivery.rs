@@ -10,6 +10,9 @@ use std::time::{Duration, Instant};
 use axum::http::{HeaderMap, StatusCode};
 use common::client::*;
 use common::*;
+use noglobe_core::name::BucketName;
+use noglobe_meta::Command;
+use noglobe_meta::read::VersionEntry;
 use noglobe_server::{delivery, s3};
 use serde_json::{Value, json};
 use tokio::sync::watch;
@@ -303,6 +306,48 @@ async fn objects_are_replicated() {
     assert_eq!(b.c.get("/dst/late").await.status, StatusCode::NOT_FOUND);
     let code = a.c.get("/src?replication").await.code();
     assert_eq!(code, "ReplicationConfigurationNotFoundError");
+}
+
+/// The list of what exists already is read before it is queued. What changes in
+/// between is queued first, and must not be undone by the older version.
+#[tokio::test(flavor = "multi_thread")]
+async fn existing_objects_do_not_undo_newer_changes() {
+    let (a, b) = (Site::new().await, Site::new().await);
+    a.c.put("/src", b"").await;
+    b.c.put("/dst", b"").await;
+    a.c.put("/src?versioning", VERSIONING).await;
+    b.c.put("/dst?versioning", VERSIONING).await;
+    connect(&a, &b, rule()).await;
+    a.idle(REPLICATION).await;
+    a.c.put("/src/changed", b"one").await;
+    a.c.put("/src/gone", b"x").await;
+    a.c.put("/src/same", b"same").await;
+    let bucket: BucketName = BucketName::new("src").unwrap();
+    let (state, of) = (a.e.state.clone(), bucket.clone());
+    let read = move |v: &noglobe_meta::read::ReadView| v.list_versions(&of, "", None, None, 100);
+    let items = state.meta.read(read).await.unwrap().entries;
+    let items: Vec<_> = items
+        .into_iter()
+        .filter_map(|e| match e {
+            VersionEntry::Version { seq, version, .. } => Some((version.key, seq)),
+            VersionEntry::Prefix(_) => None,
+        })
+        .collect();
+    assert_eq!(items.len(), 3);
+    a.c.put("/src/changed", b"two").await;
+    a.c.send("DELETE", "/src/gone", &[], b"").await;
+    let rule = serde_json::from_value(rule()).unwrap();
+    let cmd = Command::EnqueueExisting {
+        queue: delivery::replicate_queue(&bucket, &rule),
+        bucket,
+        items,
+        at: state.clock.now(),
+    };
+    state.meta.write(cmd).await.unwrap().unwrap();
+    a.idle(REPLICATION).await;
+    assert_eq!(b.c.get("/dst/changed").await.body, b"two");
+    assert_eq!(b.c.get("/dst/gone").await.h("x-amz-delete-marker"), "true");
+    assert_eq!(b.c.get("/dst/same").await.body, b"same");
 }
 
 #[tokio::test(flavor = "multi_thread")]
