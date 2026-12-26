@@ -32,9 +32,14 @@ stays. Profiling on Linux (4 processors, 4 GiB, ext4) showed what it cost:
 3. **New data bypasses the page cache** (`O_DIRECT`) where the system allows it.
 4. **MD5 is computed for four uploads side by side** in vector registers, in
    safe Rust. Uploads share a queue.
-5. **Small uploads are received at once,** within a quarter of the memory the
-   process may use. The metadata cache is limited to 128 MiB.
-6. **mimalloc** replaces the allocator of the C library.
+5. **Memory for uploads has a budget** made from the memory the process may use:
+   a quarter for small uploads, which are received completely and at once, and a
+   quarter for large ones. Whoever does not fit waits. The metadata cache is
+   limited to 128 MiB.
+6. **Buffers of 1 MiB are shared by all threads** and used again. Every allocator
+   we tried keeps freed blocks for the thread that allocated them. In a cluster
+   node 100 MiB in use had become 950 MiB, and nodes with 1 GiB were killed.
+   Data for other nodes is now sent without extra threads.
 
 Raft log segments therefore have a new version (2). The log no longer ends with
 the file, so each record says how much of the segment had been flushed when it
@@ -60,6 +65,15 @@ Same machine and limits, every write flushed before it is confirmed:
 
 "Before" for 1 MiB, for one client and for the memory is a build that already had
 packs but none of the other changes, or, for one client, no prepared space.
+
+## Considered and dropped
+
+- mimalloc instead of the allocator of the C library. It was 6 % faster at first.
+  With the shared buffers there is no difference in speed left, and it needs more
+  memory, because it asks the system for huge pages.
+- A shorter interval between the durable commits of the state machine (every 512
+  entries instead of 4096). The 99th percentile of small writes fell from 23 to
+  14 ms, but 12 % fewer writes were possible.
 
 ## Consequences
 

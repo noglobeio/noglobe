@@ -34,6 +34,7 @@ use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::policy::{DurabilityPolicy, Redundancy};
 use noglobe_core::time::Timestamp;
 use noglobe_core::topology::FailureDomainLevel;
+use noglobe_disk::pool::Pooled;
 use noglobe_meta::{Command, CommandError, MetaError, RaftNodeId, WriteCondition};
 use noglobe_s3::checksum::{self, Hasher};
 use noglobe_s3::chunked::Decoder;
@@ -56,6 +57,8 @@ pub const INLINE_MAX: u64 = 16 * 1024;
 const PARALLEL: usize = 256 * 1024;
 /// A client that sends nothing for this long is disconnected.
 const IDLE: Duration = Duration::from_secs(60);
+/// The same for a small upload, for which memory is reserved.
+const IDLE_SMALL: Duration = Duration::from_secs(20);
 const INTENT_TTL_NANOS: i64 = 24 * 3600 * 1_000_000_000;
 /// Largest single PUT or part.
 pub const MAX_PUT: u64 = 5 * 1024 * 1024 * 1024;
@@ -325,7 +328,12 @@ impl Payload {
     }
 
     async fn next(&mut self, out: &mut Vec<Bytes>) -> Result<bool, S3Error> {
-        let frame = match tokio::time::timeout(IDLE, self.body.next()).await {
+        let patience = if self.len <= PACK_MAX {
+            IDLE_SMALL
+        } else {
+            IDLE
+        };
+        let frame = match tokio::time::timeout(patience, self.body.next()).await {
             Err(_) => return Err(Code::RequestTimeout.into()),
             Ok(None) => return Ok(false),
             Ok(Some(Err(e))) => {
@@ -491,7 +499,7 @@ impl Writer {
     fn write(&mut self, rt: &Handle, b: &Bytes) -> Result<(), String> {
         match self {
             Self::Here(w) => w.write(b).map_err(|e| e.to_string()),
-            Self::There(w) => w.write(rt, b),
+            Self::There(w) => rt.block_on(w.write(b.clone())),
         }
     }
 
@@ -499,9 +507,25 @@ impl Writer {
     fn finish(self, rt: &Handle) -> Result<Checksum, String> {
         match self {
             Self::Here(w) => w.finish().map(|i| i.digest).map_err(|e| e.to_string()),
-            Self::There(w) => w.finish(rt),
+            Self::There(w) => rt.block_on(w.finish()),
         }
     }
+}
+
+/// Do `f` for each item at the same time. The calling thread does its share, so
+/// a single item needs no other thread.
+fn side_by_side<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> Vec<Option<R>> {
+    let mut items = items.into_iter();
+    let Some(last) = items.next_back() else {
+        return Vec::new();
+    };
+    std::thread::scope(|s| {
+        let f = &f;
+        let jobs: Vec<_> = items.map(|t| s.spawn(move || f(t))).collect();
+        let last = f(last);
+        let others = jobs.into_iter().map(|j| j.join().ok());
+        others.chain([Some(last)]).collect()
+    })
 }
 
 struct OpenChunk {
@@ -566,32 +590,40 @@ impl Sink {
             };
             let room = usize::try_from(self.chunk_size - c.len).unwrap_or(usize::MAX);
             let now = data.split_to(room.min(data.len()));
-            let rt = &self.rt;
-            let results: Vec<_> = if c.writers.len() > 1 && now.len() >= PARALLEL / 4 {
-                std::thread::scope(|s| {
-                    let jobs: Vec<_> = c
-                        .writers
-                        .iter_mut()
-                        .map(|(_, w)| s.spawn(|| w.write(rt, &now)))
-                        .collect();
-                    jobs.into_iter()
-                        .map(|j| j.join().unwrap_or_else(|_| Err("writer panicked".into())))
-                        .collect()
-                })
-            } else {
-                c.writers
-                    .iter_mut()
-                    .map(|(_, w)| w.write(rt, &now))
-                    .collect()
-            };
-            let mut results = results.into_iter();
-            c.writers.retain(|(disk, _)| match results.next() {
-                Some(Err(e)) => {
-                    tracing::warn!(error = %e, disk_id = %disk, "chunk write failed");
-                    false
+            let (mut here, mut there) = (Vec::new(), Vec::new());
+            for (disk, w) in &mut c.writers {
+                match w {
+                    Writer::Here(w) => here.push((*disk, w)),
+                    Writer::There(w) => there.push((*disk, &*w)),
                 }
-                _ => true,
-            });
+            }
+            // Other nodes receive the data while it is written here.
+            let mut results = Vec::with_capacity(self.copies);
+            if !there.is_empty() {
+                let sent = there.into_iter().map(|(disk, w)| {
+                    let now = now.clone();
+                    async move { (disk, w.write(now).await) }
+                });
+                results.extend(self.rt.block_on(futures_util::future::join_all(sent)));
+            }
+            let write = |(disk, w): (DiskId, &mut Box<ChunkWriter>)| {
+                (disk, w.write(&now).map_err(|e| e.to_string()))
+            };
+            if now.len() >= PARALLEL / 4 {
+                results.extend(side_by_side(here, write).into_iter().flatten());
+            } else {
+                results.extend(here.into_iter().map(write));
+            }
+            // A writer without a result has panicked.
+            c.writers
+                .retain(|(disk, _)| match results.iter().find(|(d, _)| d == disk) {
+                    Some((_, Ok(()))) => true,
+                    Some((_, Err(e))) => {
+                        tracing::warn!(error = %e, disk_id = %disk, "chunk write failed");
+                        false
+                    }
+                    None => false,
+                });
             require(self.quorum, c.writers.len())?;
             c.len += now.len() as u64;
             if c.len == self.chunk_size {
@@ -609,27 +641,31 @@ impl Sink {
             let committed = self.rt.block_on(intent);
             committed.map_err(|_| internal("intent task ended"))??;
         }
-        let rt = &self.rt;
         self.touched
             .extend(c.writers.iter().map(|(d, _)| (*d, c.id)));
-        let results: Vec<_> = std::thread::scope(|s| {
-            let mut writers = c.writers.into_iter();
-            let last = writers.next_back();
-            let jobs: Vec<_> = writers
-                .map(|(disk, w)| (disk, s.spawn(move || w.finish(rt))))
-                .collect();
-            // The calling thread does its share.
-            let last = last.map(|(disk, w)| (disk, w.finish(rt)));
-            jobs.into_iter()
-                .map(|(d, j)| {
-                    (
-                        d,
-                        j.join().unwrap_or_else(|_| Err("writer panicked".into())),
-                    )
-                })
-                .chain(last)
-                .collect()
+        let (mut here, mut there) = (Vec::new(), Vec::new());
+        for (disk, w) in c.writers {
+            match w {
+                Writer::Here(w) => here.push((disk, w)),
+                Writer::There(w) => there.push((disk, w)),
+            }
+        }
+        if !there.is_empty() {
+            let ends = there.iter_mut().map(|(_, w)| w.end());
+            self.rt.block_on(futures_util::future::join_all(ends));
+        }
+        let done = side_by_side(here, |(disk, w)| {
+            let r = w.finish().map(|i| i.digest).map_err(|e| e.to_string());
+            (disk, r)
         });
+        let mut results: Vec<_> = done.into_iter().flatten().collect();
+        if !there.is_empty() {
+            let answers = there
+                .into_iter()
+                .map(|(disk, w)| async move { (disk, w.finish().await) });
+            let answers = futures_util::future::join_all(answers);
+            results.extend(self.rt.block_on(answers));
+        }
         let mut digest: Option<Checksum> = None;
         let mut replicas = Vec::new();
         for (disk_id, r) in results {
@@ -843,21 +879,21 @@ async fn store(
     let received = async {
         // Batches are copied together: the pieces are parts of larger
         // buffers, and hashing is faster without seams.
-        let (mut batch, mut pieces) = (Vec::with_capacity(BATCH), Vec::new());
+        let (mut batch, mut pieces) = (Pooled::with_capacity(BATCH), Vec::new());
         while source.next(&mut pieces).await? {
             for mut b in pieces.drain(..) {
                 while !b.is_empty() {
                     let now = b.split_to(b.len().min(BATCH - batch.len()));
                     batch.extend_from_slice(&now);
                     if batch.len() == BATCH {
-                        let full = std::mem::replace(&mut batch, Vec::with_capacity(BATCH));
-                        pump.push(full.into()).await?;
+                        let full = std::mem::replace(&mut batch, Pooled::with_capacity(BATCH));
+                        pump.push(full.into_bytes()).await?;
                     }
                 }
             }
         }
         if !batch.is_empty() {
-            pump.push(batch.into()).await?;
+            pump.push(batch.into_bytes()).await?;
         }
         pump.settle().await?;
         source.trailers()
@@ -1021,7 +1057,7 @@ async fn upload_slot(
 ) -> Result<tokio::sync::OwnedSemaphorePermit, S3Error> {
     let slot = if len <= PACK_MAX {
         // The data, the record made of it, and bookkeeping.
-        let units = (2 * len).div_ceil(UPLOAD_UNIT) + 1;
+        let units = (2 * len * state.upload_copies).div_ceil(UPLOAD_UNIT) + 1;
         let units = u32::try_from(units).unwrap_or(1);
         state.small_uploads.clone().acquire_many_owned(units)
     } else {
@@ -1477,7 +1513,7 @@ fn from_memory(state: &AppState, p: &Piece) -> Option<Bytes> {
         if r.len() != p.chunk.len || r.digest() != p.chunk.digest {
             return None;
         }
-        r.read_from_memory(p.offset, p.len).map(Bytes::from)
+        r.read_from_memory(p.offset, p.len)
     })
 }
 
@@ -1533,10 +1569,7 @@ fn read_piece(
             _ => open_replica(state, &p.chunk, &mut cursor.failed)?,
         };
         let r = match &replica {
-            Replica::Here(r) => r
-                .read(p.offset, p.len)
-                .map(Bytes::from)
-                .map_err(|e| e.to_string()),
+            Replica::Here(r) => r.read(p.offset, p.len).map_err(|e| e.to_string()),
             Replica::There(peer) => rt
                 .block_on(peer.read_chunk(disk, id, p.offset, p.len))
                 .map_err(|e| e.to_string()),

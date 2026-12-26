@@ -18,6 +18,7 @@ pub mod error;
 pub mod format;
 pub mod fsutil;
 pub mod layout;
+pub mod pool;
 pub mod superblock;
 
 pub use disk::{Disk, SlotStatus, SuperblockHealth, inspect, open};

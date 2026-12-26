@@ -6,8 +6,10 @@ use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use bytes::Bytes;
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::ChunkId;
+use noglobe_disk::pool::Pooled;
 
 use crate::ChunkError;
 use crate::format::{self, BLOCK_CRC_LEN, FOOTER_LEN, Footer, HEADER_LEN, Header};
@@ -241,7 +243,7 @@ impl ChunkReader {
     }
 
     /// Verified bytes `[offset, offset + len)`.
-    pub fn read(&self, offset: u64, len: u64) -> Result<Vec<u8>, ChunkError> {
+    pub fn read(&self, offset: u64, len: u64) -> Result<Bytes, ChunkError> {
         self.read_with(offset, len, File::read_exact_at)
     }
 
@@ -249,7 +251,7 @@ impl ChunkReader {
     /// memory, so that this never waits for the disk. `None` means "read it
     /// the normal way", whatever the reason.
     #[must_use]
-    pub fn read_from_memory(&self, offset: u64, len: u64) -> Option<Vec<u8>> {
+    pub fn read_from_memory(&self, offset: u64, len: u64) -> Option<Bytes> {
         self.read_with(offset, len, read_without_waiting).ok()
     }
 
@@ -258,24 +260,20 @@ impl ChunkReader {
         offset: u64,
         len: u64,
         read: impl Fn(&File, &mut [u8], u64) -> std::io::Result<()>,
-    ) -> Result<Vec<u8>, ChunkError> {
+    ) -> Result<Bytes, ChunkError> {
         let blocks = self.blocks(offset, len)?;
         if len == 0 {
-            return Ok(Vec::new());
+            return Ok(Bytes::new());
         }
         let b = u64::from(self.chunk.header.block_size);
         let skip = (offset % b) as usize;
         // Whole blocks go straight into the result; the ends are cut off.
         let span = (blocks.end - blocks.start) * b;
-        let mut out = Vec::with_capacity(span as usize + BLOCK_CRC_LEN);
+        let mut out = Pooled::with_capacity(span as usize + BLOCK_CRC_LEN);
         for i in blocks {
             self.chunk.append_block_with(i, &mut out, &read)?;
         }
-        out.truncate(skip + len as usize);
-        if skip > 0 {
-            out.drain(..skip);
-        }
-        Ok(out)
+        Ok(out.into_bytes().slice(skip..skip + len as usize))
     }
 
     /// Stream `len` logical bytes starting at `offset` into `out`, verifying

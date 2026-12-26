@@ -28,11 +28,14 @@ pub struct AppState {
     pub oidc: crate::oidc::Oidc,
     /// Identity of this node in chunk placements.
     pub node_id: noglobe_core::id::NodeId,
-    /// Limits concurrent large object writes (each needs a few MiB of memory).
+    /// Limits concurrent large object writes, see [`UPLOAD_MEMORY`].
     pub uploads: Arc<tokio::sync::Semaphore>,
     /// Memory for small uploads, which are received completely, in units of
     /// [`UPLOAD_UNIT`] bytes.
     pub small_uploads: Arc<tokio::sync::Semaphore>,
+    /// Nodes that hold a small upload in memory at the same time. The nodes
+    /// receive each other's replicas, so each counts its uploads this often.
+    pub upload_copies: u64,
     pub md5: crate::hashing::Md5Queue,
 }
 
@@ -40,10 +43,15 @@ pub struct AppState {
 const MAX_UPLOADS: usize = 256;
 pub const UPLOAD_UNIT: u64 = 4096;
 
-/// Memory for small uploads: a quarter of what this process may use.
+/// Memory for one large upload: two batches of 1 MiB and the write buffer. In a
+/// cluster also what waits for other nodes, and what they send in return.
+const UPLOAD_MEMORY: u64 = 4 * 1024 * 1024;
+const UPLOAD_MEMORY_CLUSTER: u64 = 8 * 1024 * 1024;
+
+/// Memory for uploads of each kind: a quarter of what this process may use.
 /// Clients that have to wait keep their data in buffers of the kernel, which
 /// are limited for the whole machine, so it must not be too little.
-fn small_upload_memory() -> u64 {
+fn upload_memory() -> u64 {
     const MIB: u64 = 1024 * 1024;
     (memory_limit().unwrap_or(1024 * MIB) / 4).clamp(64 * MIB, 4096 * MIB)
 }
@@ -110,14 +118,22 @@ impl AppState {
     ) -> Self {
         let stores = stores.into();
         let metrics = Metrics::new(&stores);
+        let each = match cluster {
+            Some(_) => UPLOAD_MEMORY_CLUSTER,
+            None => UPLOAD_MEMORY,
+        };
+        let large_uploads = usize::try_from(upload_memory() / each)
+            .unwrap_or(MAX_UPLOADS)
+            .clamp(8, MAX_UPLOADS);
         Self {
             auth: crate::auth::AuthRuntime::new(config.auth.max_concurrent_password_checks),
             oidc: crate::oidc::Oidc::default(),
             node_id: crate::objects::node_id(&stores, meta.id()),
-            uploads: Arc::new(tokio::sync::Semaphore::new(MAX_UPLOADS)),
+            uploads: Arc::new(tokio::sync::Semaphore::new(large_uploads)),
+            upload_copies: if cluster.is_some() { 3 } else { 1 },
             md5: crate::hashing::Md5Queue::default(),
             small_uploads: Arc::new(tokio::sync::Semaphore::new(
-                usize::try_from(small_upload_memory() / UPLOAD_UNIT).unwrap_or(1),
+                usize::try_from(upload_memory() / UPLOAD_UNIT).unwrap_or(1),
             )),
             config,
             stores,

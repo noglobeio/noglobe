@@ -10,12 +10,14 @@ use std::io;
 use std::os::unix::fs::FileExt;
 use std::path::Path;
 
+use crate::pool::Pooled;
+
 pub const PAGE: usize = 4096;
 
 /// A buffer of a fixed capacity that begins at a page boundary.
 #[derive(Debug)]
 pub struct Buffer {
-    bytes: Vec<u8>,
+    bytes: Pooled,
     start: usize,
     capacity: usize,
 }
@@ -23,7 +25,7 @@ pub struct Buffer {
 impl Buffer {
     #[must_use]
     pub fn new(capacity: usize) -> Self {
-        let mut bytes: Vec<u8> = Vec::with_capacity(capacity + PAGE);
+        let mut bytes = Pooled::with_capacity(capacity + PAGE);
         // Allocated once and never grown, so the boundary stays where it is.
         let start = bytes.as_ptr().align_offset(PAGE).min(PAGE);
         bytes.resize(start, 0);

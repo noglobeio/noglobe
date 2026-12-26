@@ -46,7 +46,7 @@ fn get(s: &ChunkStore, id: ChunkId) -> Result<Vec<u8>, ChunkError> {
     let mut r = s.open(id)?;
     r.verify()?;
     let n = r.len();
-    r.read(0, n)
+    r.read(0, n).map(Into::into)
 }
 
 fn files(dir: &Path, sub: &str) -> Vec<PathBuf> {

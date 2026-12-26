@@ -46,9 +46,9 @@ start_cluster() {
       docker run --rm --user 0 --entrypoint bash "${OPTS[@]}" -v "$PWD/../deploy/compose/setup.sh:/setup.sh:ro" \
         -e NODES="1 2 3 4" -e HOST_PREFIX=n -e ROOT_PASSWORD=benchmark-passphrase-42 noglobe:dev /setup.sh > tmp/cluster-setup.log 2>&1 || { cat tmp/cluster-setup.log; return 1; }
       for i in 1 2 3 4; do
-        OPTS=(-v bench-etc:/etc/noglobe:ro -e "NOGLOBE_CONFIG=/etc/noglobe/node-$i.toml")
+        OPTS=(-v bench-etc:/etc/noglobe:ro)
         [ $i = 1 ] && OPTS+=(-p 127.0.0.1:9500:9000)
-        member $i noglobe:dev
+        member $i "${NOGLOBE_IMAGE:-noglobe:dev}" --config "/etc/noglobe/node-$i.toml"
       done ;;
     rustfs)
       OPTS=(-e "RUSTFS_ACCESS_KEY=$ACCESS_KEY" -e "RUSTFS_SECRET_KEY=$SECRET_KEY" -e "RUSTFS_VOLUMES=http://n{1...4}:9000/data")
@@ -87,7 +87,8 @@ T
   esac
   for i in 1 2 3 4; do
     for _ in $(seq 60); do
-      docker run --rm --network bench alpine sh -c "wget -T 2 -O /dev/null http://n$i:9000/ 2>&1" | grep -E 'HTTP/1.1 [234]' > /dev/null && break
+      [ "$(docker inspect -f '{{.State.Running}}' "bench-n$i")" = true ] || { docker logs "bench-n$i" 2>&1 | tail -3; return 1; }
+      docker run --rm --network bench alpine sh -c "wget -T 2 -O /dev/null http://n$i:9000/ 2>&1; true" | grep -E 'HTTP/1.1 [234]' > /dev/null && break
       sleep 0.5
     done
   done

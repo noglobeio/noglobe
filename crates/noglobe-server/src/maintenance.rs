@@ -373,6 +373,7 @@ pub async fn run(state: Arc<AppState>, mut stop: tokio::sync::watch::Receiver<bo
             r = run_once(&state) => r,
             _ = stop.wait_for(|s| *s) => return,
         };
+        noglobe_disk::pool::trim();
         let pause = match pass {
             Ok(r) if r.repaired == REPAIRS => Duration::ZERO,
             Ok(_) if state.cluster.is_some() => CLUSTER_INTERVAL,

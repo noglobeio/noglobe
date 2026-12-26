@@ -17,6 +17,9 @@ the hard way.
   on each node, and a single sign-on must finish on the node where it started
   (use sticky sessions for the console)
 
+- Reusing the space of deleted small objects on macOS. On Linux it is free at
+  once; elsewhere when everything in the same pack file (256 MiB) is deleted
+
 **Fixed limits**
 
 | | |
@@ -26,10 +29,12 @@ the hard way.
 | Multipart upload | 10,000 parts |
 | Key length | 1024 bytes |
 | Policy document | 64 KiB request size |
-| Simultaneous uploads per node | 256; more wait for their turn, and get `503 SlowDown` after 20 seconds |
+| Simultaneous uploads over 1 MiB per node | one for each 16 MiB of memory the process may use (in a cluster 32 MiB), at least 8, at most 256; more wait for their turn, and get `503 SlowDown` after 20 seconds |
+| Smaller uploads per node | as many as fit into a quarter of that memory (64 MiB to 4 GiB); more wait in the same way |
 | Connections per listener | 16,384 |
 
 **How well tested**
 
 noglobe has no long production history. It is tested automatically, including
-killed nodes under load, but nobody has run it for years. Keep a backup.
+killed nodes under load and a disk that loses its power while it is being
+written to, but nobody has run it for years. Keep a backup.

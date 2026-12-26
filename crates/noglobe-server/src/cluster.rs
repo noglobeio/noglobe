@@ -27,6 +27,7 @@ use futures_util::{StreamExt, TryStreamExt};
 use noglobe_chunk::{ChunkError, ChunkStore, ChunkWriter, PACK_MAX};
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::{ChunkId, ClusterId, DiskId, IntentId, ObjectId};
+use noglobe_disk::pool::Pooled;
 use noglobe_meta::group::{Barrier, BoxFuture, Forward, GroupConfig, Reply};
 use noglobe_meta::state_machine::Snapshot;
 use noglobe_meta::types::{LogId, SnapshotMeta, Vote};
@@ -48,6 +49,8 @@ use crate::net;
 const CLUSTER_HEADER: &str = "x-noglobe-cluster";
 /// A node that has not answered for this long takes no new data.
 const ALIVE: Duration = Duration::from_secs(4);
+/// For log entries, which the follower flushes before it answers.
+const APPEND_TIMEOUT: Duration = Duration::from_secs(1);
 const PROBE_EVERY: Duration = Duration::from_secs(1);
 /// Longest wait for a peer to accept or return one piece of payload.
 pub const IO_TIMEOUT: Duration = Duration::from_secs(15);
@@ -166,12 +169,20 @@ impl Peer {
         len: u64,
     ) -> Result<Bytes, CallError> {
         let url = format!("{}?offset={offset}&len={len}", self.chunk_url(disk, chunk));
-        let r = self.send(self.http.get(url).timeout(IO_TIMEOUT)).await?;
-        let b = r.bytes().await.map_err(|e| self.error(&e))?;
-        if b.len() as u64 != len {
-            return Err(CallError::Transport(self.id, "short read".into()));
+        let mut r = self.send(self.http.get(url).timeout(IO_TIMEOUT)).await?;
+        let wrong = || CallError::Transport(self.id, "wrong length of the answer".into());
+        let len = usize::try_from(len).map_err(|_| wrong())?;
+        let mut data = Pooled::with_capacity(len);
+        while let Some(b) = r.chunk().await.map_err(|e| self.error(&e))? {
+            if data.len() + b.len() > len {
+                return Err(wrong());
+            }
+            data.extend_from_slice(&b);
         }
-        Ok(b)
+        if data.len() != len {
+            return Err(wrong());
+        }
+        Ok(data.into_bytes())
     }
 
     /// Length and digest of a chunk after reading all of it, if it is intact.
@@ -230,7 +241,7 @@ impl Peer {
         disk: DiskId,
         chunk: NewChunk,
     ) -> RemoteWriter {
-        let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(4);
+        let (tx, rx) = tokio::sync::mpsc::channel::<Bytes>(1);
         let me = self.clone();
         let task = rt.spawn(async move {
             let body = futures_util::stream::unfold(rx, |mut rx| async {
@@ -307,7 +318,7 @@ pub struct NewChunk {
     pub max: u64,
 }
 
-/// A replica being streamed to another node. Used from blocking threads.
+/// A replica being streamed to another node.
 #[derive(Debug)]
 pub struct RemoteWriter {
     tx: Option<tokio::sync::mpsc::Sender<Bytes>>,
@@ -315,28 +326,36 @@ pub struct RemoteWriter {
 }
 
 impl RemoteWriter {
-    fn push(&self, rt: &tokio::runtime::Handle, b: Bytes) -> Result<(), String> {
+    async fn push(&self, b: Bytes) -> Result<(), String> {
         let tx = self.tx.as_ref().ok_or("already finished")?;
-        rt.block_on(async { tokio::time::timeout(IO_TIMEOUT, tx.send(b)).await })
+        tokio::time::timeout(IO_TIMEOUT, tx.send(b))
+            .await
             .map_err(|_| "the node accepts no data".to_string())?
             .map_err(|_| "the node closed the transfer".to_string())
     }
 
-    pub fn write(&mut self, rt: &tokio::runtime::Handle, b: &Bytes) -> Result<(), String> {
+    /// Hand over data; returns as soon as one batch or less is waiting.
+    pub async fn write(&self, b: Bytes) -> Result<(), String> {
         if b.is_empty() {
             return Ok(());
         }
-        self.push(rt, b.clone())
+        self.push(b).await
+    }
+
+    /// There is no more data: the peer makes the replica durable.
+    pub async fn end(&mut self) {
+        // If the peer failed early, its answer says more than the send error.
+        let _ = self.push(Bytes::new()).await;
+        self.tx = None;
     }
 
     /// Wait until the peer reports the replica durable.
-    pub fn finish(mut self, rt: &tokio::runtime::Handle) -> Result<Checksum, String> {
-        // If the peer failed early, its answer says more than the send error.
-        let _ = self.push(rt, Bytes::new());
-        self.tx = None;
+    pub async fn finish(mut self) -> Result<Checksum, String> {
+        if self.tx.is_some() {
+            self.end().await;
+        }
         let mut task = self.task.take().ok_or("already finished")?;
-        let done = rt.block_on(async { tokio::time::timeout(IO_TIMEOUT * 2, &mut task).await });
-        match done {
+        match tokio::time::timeout(IO_TIMEOUT * 2, &mut task).await {
             Ok(Ok(r)) => r.map_err(|e| e.to_string()),
             Ok(Err(e)) => Err(e.to_string()),
             Err(_) => {
@@ -543,7 +562,15 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         rpc: AppendEntriesRequest<TypeConfig>,
         option: RPCOption,
     ) -> Result<AppendResult<TypeConfig>, RPCError<TypeConfig>> {
-        Ok(match self.rpc("/raft/append", &rpc, &option).await? {
+        // The option is made for heartbeats. A follower with a busy disk needs
+        // longer to flush entries, and sending them again would only add work.
+        let limit = if rpc.entries.is_empty() {
+            option.hard_ttl()
+        } else {
+            option.hard_ttl().max(APPEND_TIMEOUT)
+        };
+        let answer = self.peer()?.call("/raft/append", &rpc, limit).await;
+        Ok(match answer.map_err(|e| rpc_error(&e))? {
             WireAppend::Ok(l) => Ok(l),
             WireAppend::Conflict(log_id, hint) => Err(AppendError::Conflict {
                 log_id,

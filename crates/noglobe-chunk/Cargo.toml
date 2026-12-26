@@ -11,6 +11,7 @@ publish.workspace = true
 failpoints = []
 
 [dependencies]
+bytes.workspace = true
 noglobe-core.workspace = true
 noglobe-disk.workspace = true
 crc32c.workspace = true
