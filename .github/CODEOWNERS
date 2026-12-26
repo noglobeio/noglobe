@@ -1,2 +1,15 @@
-# Whose approval a pull request needs. The last match counts.
-*                               @noglobeio/maintainers
+# Whose approval a pull request needs; the ruleset demands it. The last match counts.
+# This decides who approves, not who can merge: docs/BRANCH_PROTECTION.md.
+*                               @vusal-rahimov
+
+# Named here so that a later change of the first line does not give these away.
+/.github/                       @vusal-rahimov
+/packaging/                     @vusal-rahimov
+/LICENSE                        @vusal-rahimov
+/LICENSING.md                   @vusal-rahimov
+/CLA.md                         @vusal-rahimov
+/SECURITY.md                    @vusal-rahimov
+/crates/noglobe-disk/           @vusal-rahimov
+/crates/noglobe-chunk/          @vusal-rahimov
+/crates/noglobe-meta/           @vusal-rahimov
+/crates/noglobe-iam/            @vusal-rahimov

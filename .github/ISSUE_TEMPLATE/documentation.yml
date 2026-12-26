@@ -1,0 +1,15 @@
+name: Something in the documentation is wrong or missing
+description: A page that is wrong, out of date, hard to understand, or not there
+labels: [documentation]
+body:
+  - type: input
+    attributes: { label: Page, placeholder: "https://noglobe.io/docs/cluster.html, or a file in docs/" }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: "What is wrong or missing?", description: "What did you want to find out, and what did you read instead?" }
+    validations: { required: true }
+  - type: checkboxes
+    attributes:
+      label: Would you like to write it yourself?
+      options:
+        - label: "Yes. The pages are in docs/wiki, CONTRIBUTING.md says how."

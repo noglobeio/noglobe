@@ -3,6 +3,9 @@ contact_links:
   - name: Security problem
     url: https://github.com/noglobeio/noglobe/security/advisories/new
     about: Report it privately, not as an issue.
+  - name: Discussions
+    url: https://github.com/noglobeio/noglobe/discussions
+    about: How do I ...? Ideas, and what you built.
   - name: Documentation
     url: https://noglobe.io/docs/
     about: Installation, S3 API, clusters, troubleshooting.

@@ -1,6 +1,8 @@
 /target
 **/*.rs.bk
 /data/
+# The server that docs/DEVELOPMENT.md starts.
+/dev/
 *.swp
 .idea/
 .DS_Store

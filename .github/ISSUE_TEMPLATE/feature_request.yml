@@ -3,7 +3,7 @@ description: A feature, an S3 operation, support for a tool
 labels: [enhancement]
 body:
   - type: textarea
-    attributes: { label: What do you want to do?, description: "The purpose rather than the solution." }
+    attributes: { label: "What do you want to do?", description: "The purpose rather than the solution." }
     validations: { required: true }
   - type: textarea
-    attributes: { label: How do you do it today? }
+    attributes: { label: "How do you do it today?" }
