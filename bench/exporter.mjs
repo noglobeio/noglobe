@@ -19,6 +19,7 @@ http
           return `bench_cpu_seconds_total${l} ${s.cpu_stats.cpu_usage.total_usage / 1e9}\nbench_memory_bytes${l} ${s.memory_stats.stats?.anon ?? s.memory_stats.usage}\nbench_disk_written_bytes_total${l} ${wrote}\n`;
         }),
       );
+      res.setHeader("content-type", "text/plain; version=0.0.4"); // Prometheus refuses answers without it
       res.end(out.join(""));
     } catch (e) {
       res.statusCode = 500;

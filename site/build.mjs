@@ -2,7 +2,7 @@
 // docs/wiki and the API reference from docs/api/openapi.json. Plain files,
 // no scripts or fonts from other sites.
 import { cpSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { marked } from "marked";
+import { Marked } from "marked";
 
 const root = new URL("..", import.meta.url).pathname;
 const here = new URL(".", import.meta.url).pathname;
@@ -69,7 +69,7 @@ ${body}
 const index = [];
 function render(name, markdown) {
   const headings = [];
-  const md = new marked.Marked({
+  const md = new Marked({
     renderer: {
       heading({ tokens, depth }) {
         const html = this.parser.parseInline(tokens);
@@ -101,7 +101,7 @@ function render(name, markdown) {
   return { html, headings, title, text };
 }
 
-const label = (n) => ({ Home: "Introduction", "S3-API": "S3 API", "Console-API": "Console API", "API-reference": "Console API: all calls" })[n] ?? n.replaceAll("-", " ");
+const label = (n) => ({ Home: "Introduction", "S3-API": "S3 API", "Console-API": "Console API", "API-reference": "Console API: all calls", "Single-sign-on": "Single sign-on" })[n] ?? n.replaceAll("-", " ");
 const order = NAV.flatMap(([, p]) => p);
 
 function docPage(name, { html, headings, title, text }) {
@@ -110,7 +110,7 @@ function docPage(name, { html, headings, title, text }) {
   const nav = NAV.map(([s, pages]) => `<b>${s}</b>${pages.map((p) => `<a href="${slug(p)}.html"${p === name ? ' aria-current="page"' : ""}>${label(p)}</a>`).join("")}`).join("");
   const toc = headings.length > 2 ? `<aside class="toc" aria-label="On this page"><b>On this page</b>${headings.filter((h) => h.depth === 2).map((h) => `<a href="#${h.id}">${h.html.replace(/<\/?a[^>]*>/g, "")}</a>`).join("")}</aside>` : "";
   const body = `<div class="wrap docs">
-<details class="side" open><summary>Contents</summary><div class="search"><input type="search" placeholder="Search the documentation" aria-label="Search the documentation"><div class="hits" hidden></div></div><nav aria-label="Documentation">${nav}</nav></details>
+<details class="side" open><summary>Contents</summary><div class="search"><input type="search" placeholder="Search" aria-label="Search the documentation"><div class="hits" hidden></div></div><nav aria-label="Documentation">${nav}</nav></details>
 <main id="main" class="prose">${html}<div class="near">${near(order[i - 1], "Previous")}${near(order[i + 1], "Next")}</div></main>${toc}</div>`;
   writeFileSync(`${out}docs/${slug(name)}.html`, page({ title: name === "Home" ? "noglobe documentation" : `${title} – noglobe`, description: text.replace(title, "").trim().slice(0, 155), body, depth: 1, active: name === "Performance" ? "Performance" : name === "Comparison" ? "Compare" : "Docs" }));
 }

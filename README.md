@@ -40,7 +40,8 @@ docker compose up -d              # http://localhost:9101
 
 - **Using and operating it:** [docs/wiki](docs/wiki/Home.md)
 - **APIs:** [S3 API](docs/wiki/S3-API.md), [console API](docs/wiki/Console-API.md)
-  ([OpenAPI](docs/api/openapi.json))
+  ([OpenAPI](docs/api/openapi.json)); libraries for
+  [JavaScript](clients/js/README.md) and [Python](clients/python/README.md)
 - **How it works:** [overview](docs/architecture/overview.md),
   [data model](docs/architecture/data-model.md),
   [consistency and durability](docs/architecture/consistency-and-durability.md),

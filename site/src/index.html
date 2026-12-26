@@ -20,8 +20,8 @@ aws s3 presign s3://photos/2026/holiday.jpg --expires-in 3600</code></pre></div>
 
 <section class="band"><div class="wrap">
 <h2>A server can die without taking data with it</h2>
-<p>In a cluster, every object is stored as three full copies on three different nodes. An upload is confirmed once two of them have it safely on disk. Any node answers any request, and when one fails the others elect a new leader and restore the missing copies on their own.</p>
-<svg class="diagram" viewBox="0 0 1060 300" role="img" aria-label="A client writes to one of three nodes. The data is copied to the other two nodes and confirmed when two nodes have it on disk.">
+<p>In a cluster, every object is stored as three full copies on three different nodes. An upload is normally confirmed when all three have it on disk, and never with fewer than two. Any node answers any request, and when one fails the others elect a new leader and restore the missing copies on their own.</p>
+<div class="scroll" tabindex="0" role="group" aria-label="How an upload is stored"><svg class="diagram" viewBox="0 0 1060 300" role="img" aria-label="A client writes to one of three nodes. The data is copied to the other two nodes and confirmed when two nodes have it on disk.">
 <rect class="box" x="1" y="110" width="150" height="80" rx="8"/><text x="76" y="146" text-anchor="middle">Application</text><text class="dim" x="76" y="167" text-anchor="middle">any S3 client</text>
 <path class="flow" d="M151 150H360" stroke-width="2"/><path class="flow" d="M352 144l9 6-9 6" stroke-width="2"/><text class="dim" x="255" y="138" text-anchor="middle">1. upload</text>
 <rect class="box" x="362" y="90" width="230" height="120" rx="8"/><text x="382" y="120">Node 1</text>
@@ -29,14 +29,14 @@ aws s3 presign s3://photos/2026/holiday.jpg --expires-in 3600</code></pre></div>
 <path class="flow" d="M592 130C700 130 700 60 800 60" stroke-width="2"/><path class="flow" d="M792 54l9 6-9 6" stroke-width="2"/><path class="flow" d="M592 170C700 170 700 240 800 240" stroke-width="2"/><path class="flow" d="M792 234l9 6-9 6" stroke-width="2"/><text class="dim" x="700" y="154" text-anchor="middle">2. copies over mutual TLS</text>
 <rect class="box" x="802" y="1" width="257" height="120" rx="8"/><text x="822" y="31">Node 2</text><rect class="hot" x="822" y="51" width="80" height="46" rx="5"/><text x="862" y="79" text-anchor="middle">object</text><text class="dim" x="918" y="79">3. confirmed</text>
 <rect class="box" x="802" y="179" width="257" height="120" rx="8"/><text x="822" y="209">Node 3</text><rect class="hot" x="822" y="229" width="80" height="46" rx="5"/><text x="862" y="257" text-anchor="middle">object</text><text class="dim" x="918" y="257">third copy</text>
-</svg>
+</svg></div>
 <p style="margin:40px 0 0"><a href="docs/cluster.html">How a cluster is set up, and what happens when a node fails</a></p>
 </div></section>
 
 <section class="band"><div class="wrap">
 <h2>Tested by killing it</h2>
-<p>We ended the server processes of a three-node cluster with <code>kill -9</code>, four times, while clients kept writing. Then every confirmed object was read back.</p>
-<div class="proof"><div><b>16,152</b><span>confirmed uploads during the test</span></div><div><b>0</b><span>of them lost or damaged</span></div><div><b>3.0 s</b><span>longest pause until writes went on</span></div></div>
+<p>We ended the server processes of a three-node cluster with <code>kill -9</code>, four times, while clients kept writing. Then every confirmed object was read back from every node. In a second test we cut a server off from its disk five times in the middle of writing, as a power failure does. All 3,301 confirmed objects were there afterwards.</p>
+<div class="proof"><div><b>11,809</b><span>confirmed uploads while nodes were killed</span></div><div><b>0</b><span>of them lost or damaged</span></div><div><b>3.1 s</b><span>longest pause until writes went on</span></div></div>
 </div></section>
 
 <section class="band"><div class="wrap">

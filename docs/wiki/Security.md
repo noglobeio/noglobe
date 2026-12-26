@@ -13,6 +13,7 @@
 | S3 connections | TLS 1.2 or 1.3 with post-quantum hybrid key exchange, if you configure a certificate |
 | Between nodes | mutual TLS 1.3 with the cluster's own authority; a node without its certificate is refused |
 | Stored data | CRC32C for each block and BLAKE3 for each chunk, checked on reading |
+| Files of the server | readable only for the account it runs as |
 | Uploaded files in the browser | served in a sandbox, so scripts in them do not run |
 
 **Objects are not encrypted on disk.** Use disk encryption (LUKS) if a stolen

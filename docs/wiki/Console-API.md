@@ -11,6 +11,11 @@ server's routes.
 > The API may still change between versions until 1.0. For storing and reading
 > objects, applications should use the [S3 API](S3-API.md).
 
+Libraries for [JavaScript](../../clients/js/README.md) and
+[Python](../../clients/python/README.md) wrap every call and take care of signing
+in, the second factor and the tokens. The rest of this page is for other
+languages.
+
 ## Signing in
 
 The API uses the same session as the browser: a cookie, plus a token for

@@ -244,6 +244,15 @@ write quorum, repair queue, read-repair, scrubbing, disk/node failure
 handling, drain, superblock repair command. Console: jobs with progress
 (heal, drain, decommission).
 
+## M7.5 — Performance and hardening pass ✅ (2026-12-26)
+
+- [x] Packs, prepared log space, direct writes, shared hashing (ADR-018)
+- [x] Memory budgets for uploads; no node is killed with 1 GiB under pressure
+- [x] Power failure test (`tests/chaos/power-loss.sh`), node kill test, pressure test
+- [x] Attack scripts for the S3 API and the console (`tests/security`)
+- [x] Benchmarks against RustFS, MinIO, Garage and SeaweedFS (`bench/`)
+- [x] Client libraries for the console API (`clients/`)
+
 ## M8 — Erasure coding
 
 Library spike, EC write/read/degraded read/repair, range reads on EC.

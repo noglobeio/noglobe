@@ -16,7 +16,6 @@ the hard way.
 - A central view of sign-in throttling: failed attempts per address are counted
   on each node, and a single sign-on must finish on the node where it started
   (use sticky sessions for the console)
-
 - Reusing the space of deleted small objects on macOS. On Linux it is free at
   once; elsewhere when everything in the same pack file (256 MiB) is deleted
 
