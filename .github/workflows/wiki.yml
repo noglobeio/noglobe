@@ -1,0 +1,26 @@
+# The wiki on GitHub is a copy of docs/wiki: every merge brings it up to date.
+name: Wiki
+on:
+  push: { branches: [main], paths: [docs/wiki/**, .github/wiki.py, .github/workflows/wiki.yml] }
+  workflow_dispatch:
+permissions: { contents: write }
+concurrency: { group: wiki }
+jobs:
+  wiki:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git config --global credential.helper '!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f'
+          git clone -q "https://github.com/$GITHUB_REPOSITORY.wiki.git" wiki
+          python3 .github/wiki.py wiki
+          cd wiki
+          git add -A
+          git diff --cached --quiet && { echo "the wiki is up to date"; exit 0; }
+          git -c user.name=noglobe -c user.email=noreply@noglobe.io commit -qm "From noglobe@${GITHUB_SHA:0:7}"
+          git push -q
