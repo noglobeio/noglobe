@@ -6,17 +6,9 @@ import { buckets, type BucketDetail, type PublicPath, type ShareLink } from "../
 import { count, dateTime, relative } from "../format";
 import { useAction, useData } from "../hooks";
 import { Icon } from "../icons";
-import { Alert, Badge, Button, Card, Checkbox, ConfirmDialog, CopyButton, Empty, Field, Loader, Modal, Select, SettingRow, Table } from "../ui";
+import { Alert, Badge, Button, Card, Checkbox, ConfirmDialog, CopyButton, Empty, Field, LifetimeSelect, Loader, Modal, SettingRow, Table } from "../ui";
 
-const HOUR = 3600;
-const DAY = 24 * HOUR;
-const LIFETIMES = [
-  { value: String(HOUR), label: "1 hour" },
-  { value: String(DAY), label: "1 day" },
-  { value: String(7 * DAY), label: "7 days" },
-  { value: String(30 * DAY), label: "30 days" },
-  { value: "days", label: "Another number of days" },
-];
+const DAY = 86_400;
 
 const full = (base: string | null, address: string) => (base ?? window.location.origin).replace(/\/+$/, "") + address;
 const fileName = (key: string) => key.slice(key.lastIndexOf("/") + 1) || key;
@@ -49,16 +41,14 @@ export function ShareDialog({ bucket, objectKey, onClose, onChanged }: { bucket:
   const name = bucket.name;
   const info = useData(() => buckets.object(name, objectKey), [name, objectKey]);
   const shared = useData(() => buckets.sharing(name, objectKey), [name, objectKey]);
-  const [lifetime, setLifetime] = useState(String(7 * DAY));
-  const [days, setDays] = useState("90");
+  const [seconds, setSeconds] = useState<number | null>(7 * DAY);
   const [download, setDownload] = useState(false);
   const [made, setMade] = useState<ShareLink | null>(null);
   const [publishing, setPublishing] = useState(false);
   const act = useAction();
-  const seconds = lifetime === "days" ? Math.round(Number(days) * DAY) : Number(lifetime);
-  const valid = seconds >= DAY / 24 && seconds <= 366 * DAY;
 
   const create = () =>
+    seconds &&
     void act.run(async () => setMade(await buckets.createLink(name, { key: objectKey, seconds, download }))).then((ok) => ok && void shared.reload());
   const publish = (on: boolean) =>
     void act.run(() => buckets.setPublic(name, objectKey, on)).then((ok) => {
@@ -86,13 +76,13 @@ export function ShareDialog({ bucket, objectKey, onClose, onChanged }: { bucket:
                     <p className="muted small">Whoever has the link can read this file, without an account. You can end it at any time.</p>
                   </div>
                   <div className="form-row">
-                    <Select label="Works for" value={lifetime} onChange={setLifetime} options={LIFETIMES} />
-                    {lifetime === "days" ? <Field label="Days" type="number" min={1} max={366} value={days} onChange={(e) => setDays(e.target.value)} /> : null}
-                    <Button icon={<Icon.Add />} busy={act.busy} disabled={!valid} onClick={create}>
+                    <LifetimeSelect label="Works for" initial={seconds} onChange={setSeconds} maxDays={366} />
+                    <Button icon={<Icon.Add />} busy={act.busy} disabled={!seconds} onClick={create}>
                       Create link
                     </Button>
                   </div>
                   <Checkbox label="Save the file instead of showing it in the browser" checked={download} onChange={setDownload} />
+                  {o.expires_at !== null ? <p className="muted small">{`The file itself is deleted on ${dateTime(o.expires_at)}. Links to it end then at the latest.`}</p> : null}
                   {made?.address ? (
                     <div className="stack stack--sm">
                       <Address label="New link" value={full(s.base, made.address)} />

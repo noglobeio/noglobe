@@ -47,7 +47,8 @@ cargo test --workspace
 
 ## Your pull request
 
-1. Fork, make a branch, keep to one subject. Small ones are read sooner.
+1. Fork, make a branch from `develop`, open the pull request against `develop`, keep to one
+   subject. `main` holds what is released. Small ones are read sooner.
 2. The title says what the change does; it becomes the commit message.
 3. Fill in the description and tick the box of the [CLA](CLA.md). Without it the check
    `agreement` stays red.

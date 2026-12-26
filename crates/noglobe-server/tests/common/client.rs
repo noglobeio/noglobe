@@ -122,6 +122,30 @@ impl Client {
         raw(&self.state, m, target, &headers, Body::from(body)).await
     }
 
+    /// An address that does one thing for whoever has it.
+    pub fn presign(&self, m: &str, path: &str, seconds: i64, extra: &str) -> String {
+        let secs = self.state.clock.now().0 / 1_000_000_000;
+        let (y, mo, d, h, mi, s) = noglobe_s3::sigv4::civil(secs);
+        let day = format!("{y:04}{mo:02}{d:02}");
+        let date = format!("{day}T{h:02}{mi:02}{s:02}Z");
+        let scope = format!("{day}/us-east-1/s3/aws4_request");
+        let query = format!(
+            "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={}&X-Amz-Date={date}&X-Amz-Expires={seconds}&X-Amz-SignedHeaders=host{extra}",
+            encode(format!("{}/{scope}", self.id).as_bytes(), false)
+        );
+        let canonical =
+            format!("{m}\n{path}\n{query}\nhost:127.0.0.1:9000\n\nhost\nUNSIGNED-PAYLOAD");
+        let to_sign = format!(
+            "AWS4-HMAC-SHA256\n{date}\n{scope}\n{}",
+            hex(&Sha256::digest(canonical.as_bytes()))
+        );
+        let mut k = mac(format!("AWS4{}", self.secret).as_bytes(), &day);
+        for part in ["us-east-1", "s3", "aws4_request"] {
+            k = mac(&k, part);
+        }
+        format!("{path}?{query}&X-Amz-Signature={}", hex(&mac(&k, &to_sign)))
+    }
+
     pub async fn put(&self, path: &str, body: &[u8]) -> R {
         let r = self.send("PUT", path, &[], body).await;
         assert_eq!(r.status, StatusCode::OK, "{}", r.text());

@@ -10,11 +10,30 @@
 - **Groups** give the same policies to many users.
 - **Service accounts** are access keys with a policy of their own. They may do
   what the owner may do **and** the key's policy allows. Give each application
-  its own.
+  its own: **Connect an application** on the page of a bucket makes one for this bucket only.
 
 Two-factor authentication (TOTP, as in common authenticator apps) is required
 for root and for everyone with administrative rights, and optional for others.
 Each enrollment gives ten recovery codes that work once each.
+
+## Keys for administration
+
+Programs can manage users, keys, policies and the cluster too, with the
+[libraries](Clients.md#administration) or the [management API](Console-API.md). A key can do this
+only if it is a service account whose policy names the actions, for example:
+
+```json
+{ "Version": "2012-10-17",
+  "Statement": [{ "Effect": "Allow", "Action": ["iam:CreateUser", "iam:CreateServiceAccount"], "Resource": "*" }] }
+```
+
+- Personal keys, and keys whose policy has only `s3:` actions, never get these rights, also
+  not those of root.
+- Only somebody who has the rights themselves can put them into a key, signed in with a second
+  factor.
+- Such a key cannot change the user it belongs to, and cannot give others more than it may do.
+- It works without a second factor, so store it like a password of an administrator, and let it
+  expire.
 
 ## Built-in policies
 

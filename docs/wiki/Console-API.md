@@ -1,32 +1,42 @@
-# Console API
+# Management API
 
-Everything the console does goes through this HTTP API, so all of it can be
-scripted. Base address: `https://HOST/_noglobe/v1`. Requests and responses are
-JSON; times are Unix seconds.
+Buckets, users, access keys, policies, the cluster: everything the console does goes through
+this HTTP API, so all of it can be scripted. Base address: `https://HOST/_noglobe/v1`. Requests
+and answers are JSON; times are Unix seconds.
 
-A machine-readable description is in
-[`docs/api/openapi.json`](../api/openapi.json). A test compares it with the
-server's routes.
+A machine-readable description is in [`docs/api/openapi.json`](../api/openapi.json). A test
+compares it with the server's routes.
 
 > The API may still change between versions until 1.0. For storing and reading
-> objects, applications should use the [S3 API](S3-API.md).
+> objects, applications use the [S3 API](S3-API.md).
 
-Libraries for [JavaScript](https://github.com/noglobeio/noglobe-js),
-[Python](https://github.com/noglobeio/noglobe-python),
-[Go](https://github.com/noglobeio/noglobe-go),
-[Rust](https://github.com/noglobeio/noglobe-rust),
-[Java](https://github.com/noglobeio/noglobe-java) (also for Kotlin),
-[C#](https://github.com/noglobeio/noglobe-csharp),
-[PHP](https://github.com/noglobeio/noglobe-php),
-[Ruby](https://github.com/noglobeio/noglobe-ruby) and
-[Swift](https://github.com/noglobeio/noglobe-swift) wrap every call and take care of
-signing in, the second factor and the tokens. The rest of this page is for other
-languages.
+**The easiest way is a [library](Clients.md#administration)**: there is one for JavaScript,
+Python, Go, Rust, Java, C#, PHP, Ruby and Swift. The rest of this page is for other languages.
 
-## Signing in
+## With an access key
 
-The API uses the same session as the browser: a cookie, plus a token for
-changes.
+Sign each request with AWS Signature Version 4, exactly as for S3: the service is `s3`, the path is
+the whole one (`/_noglobe/v1/buckets`), and `x-amz-content-sha256` is the SHA-256 of the body.
+Many tools can do this:
+
+```sh
+api() { # METHOD PATH [JSON]
+  curl -sf --aws-sigv4 "aws:amz:us-east-1:s3" --user "$ACCESS_KEY:$SECRET_KEY" -X "$1" \
+    -H "x-amz-content-sha256: $(printf %s "$3" | sha256sum | cut -d' ' -f1)" \
+    ${3:+-H 'Content-Type: application/json' -d "$3"} "https://storage.example.com/_noglobe/v1$2"
+}
+api POST /buckets '{"name":"photos"}'
+api GET /iam/users
+```
+
+For buckets, a key may do here what it may do over S3. For everything that needs an `iam:` or
+`admin:` permission, it must be a [key for administration](Users-and-policies.md#keys-for-administration).
+The calls under [Sign-in and account](#sign-in-and-account) belong to a session and refuse keys.
+
+## With a session
+
+The console uses a cookie, plus a token for changes. Programs can do the same, but a key is
+simpler and has nothing to renew.
 
 1. `POST /auth/login` with `{"user", "password"}`. The answer has `status`
    (`ok`, `mfa_required` or `mfa_enrollment_required`) and `csrf_token`, and
@@ -35,22 +45,6 @@ changes.
    `{"recovery_code"}`. It returns a **new** cookie and token.
 3. Send the cookie with each request. Every `POST`, `PUT` and `DELETE` also
    needs the headers `X-CSRF-Token` and `Origin` (the server's own address).
-
-```sh
-HOST=https://storage.example.com; API=$HOST/_noglobe/v1
-login=$(curl -sf -c jar -H "Origin: $HOST" -H 'Content-Type: application/json' \
-  -d '{"user":"anna","password":"..."}' $API/auth/login)
-csrf=$(jq -r .csrf_token <<< "$login")
-
-# only if status is mfa_required
-login=$(curl -sf -b jar -c jar -H "Origin: $HOST" -H "X-CSRF-Token: $csrf" \
-  -H 'Content-Type: application/json' -d '{"code":"123456"}' $API/auth/mfa)
-csrf=$(jq -r .csrf_token <<< "$login")
-
-curl -sf -b jar $API/buckets
-curl -sf -b jar -H "Origin: $HOST" -H "X-CSRF-Token: $csrf" \
-  -H 'Content-Type: application/json' -d '{"name":"photos"}' $API/buckets
-```
 
 Administrative calls need a session with two-factor authentication.
 
@@ -80,10 +74,10 @@ The permissions are those of the matching S3 operations.
 | `GET`, `PUT`, `DELETE /buckets/{bucket}/policy` | `document` (a string) | bucket policy |
 | `GET /buckets/{bucket}/objects` | `?prefix=&after=` | one folder level, 200 entries a page |
 | `GET /buckets/{bucket}/object` | `?key=` | details of one object |
-| `PUT /buckets/{bucket}/object` | `?key=&overwrite=true`, body = content | `etag`; 409 `ObjectExists` without `overwrite` |
+| `PUT /buckets/{bucket}/object` | `?key=&overwrite=true&expires_in=`, body = content | `etag`; 409 `ObjectExists` without `overwrite` |
 | `GET /buckets/{bucket}/download` | `?key=` | the content as a file |
 | `GET /buckets/{bucket}/preview` | `?key=` | the content for safe display |
-| `POST /buckets/{bucket}/delete` | `keys` or `prefix` | up to 500 per call; repeat while told that more is left |
+| `POST /buckets/{bucket}/delete` | `keys` (up to 1000), or `prefix` ending in `/` | `deleted`, `more`: repeat while it is true |
 | `GET /buckets/{bucket}/versions` | `?key=` | versions of one object, newest first |
 | `POST /buckets/{bucket}/versions` | `key`, `id`, `action`: `restore` or `delete` | restoring writes the version again as the current one |
 | `GET /buckets/{bucket}/deleted` | `?prefix=&after=` | objects hidden by a delete marker |
@@ -172,7 +166,7 @@ The last two refuse disks and nodes that are online.
 | Status | Meaning |
 |---|---|
 | 400 | the request is wrong; `message` says why |
-| 401 | not signed in, or the session has ended |
+| 401 | not signed in, the session has ended, or a session is needed and not a key |
 | 403 | not permitted, missing CSRF token, or `MfaEnrollmentRequired` |
 | 404, 409 | does not exist; conflicts with the current state |
 | 429 | too many failed sign-ins; see `Retry-After` |

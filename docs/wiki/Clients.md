@@ -1,5 +1,127 @@
 # Clients and SDKs
 
+There are two ways to use noglobe from a program:
+
+- **The noglobe libraries**, for nine languages. They store files, end them by themselves, make
+  links for people, and administer the storage.
+- **Any S3 tool or SDK**, such as the AWS CLI. See [Any S3 client](#any-s3-client).
+
+Both use an access key. A program never signs in with a password.
+
+## Libraries
+
+| Language | Install | Source and examples | Needs |
+|---|---|---|---|
+| Java, Kotlin | [`io.noglobe:noglobe-client`](https://central.sonatype.com/artifact/io.noglobe/noglobe-client) | [noglobe-java](https://github.com/noglobeio/noglobe-java) | Java 17 |
+| JavaScript, TypeScript | `npm install @noglobe/client` | [noglobe-js](https://github.com/noglobeio/noglobe-js) | Node 20 |
+| Python | `pip install noglobe` | [noglobe-python](https://github.com/noglobeio/noglobe-python) | Python 3.9 |
+| C# | `dotnet add package Noglobe.Client` | [noglobe-csharp](https://github.com/noglobeio/noglobe-csharp) | .NET 8 |
+| Go | `go get github.com/noglobeio/noglobe-go` | [noglobe-go](https://github.com/noglobeio/noglobe-go) | Go 1.23 |
+| PHP | `composer require noglobe/client` | [noglobe-php](https://github.com/noglobeio/noglobe-php) | PHP 8.1 |
+| Ruby | `gem install noglobe` | [noglobe-ruby](https://github.com/noglobeio/noglobe-ruby) | Ruby 2.6 |
+| Rust | `cargo add noglobe-client` | [noglobe-rust](https://github.com/noglobeio/noglobe-rust) | Rust 1.85 |
+| Swift | the address of the repository, in Xcode or `Package.swift` | [noglobe-swift](https://github.com/noglobeio/noglobe-swift) | macOS 12, iOS 15 |
+
+Each has two classes, with the same names in every language apart from its customs:
+
+| Class | For |
+|---|---|
+| `NoglobeClient` | files: upload, download, list, delete, links |
+| `NoglobeAdmin` | buckets, users, policies, keys and settings |
+
+In Go, Rust, PHP and Ruby they are called `Client` and `Admin`. The libraries of version 0.4 signed
+in with a user name and a password; from 0.5 on they use access keys, and need a server of
+version 0.5 or newer.
+
+## Send a file to a customer
+
+An application makes a PDF, stores it and mails the customer a link. The customer opens it
+without an account. The file is deleted after 90 days, the link ends after 30.
+
+1. In the console open **Buckets**, make a private bucket `statements` and choose **Connect an
+   application**. This makes an access key that can only use this bucket, and shows the program below
+   with your address filled in.
+2. Give the application the two parts of the key as `NOGLOBE_ACCESS_KEY` and `NOGLOBE_SECRET_KEY`.
+3. Upload the file and make the link:
+
+**Java**
+
+```java
+NoglobeClient storage = NoglobeClient.builder()
+    .endpoint("https://files.example.com")
+    .accessKey(System.getenv("NOGLOBE_ACCESS_KEY"))
+    .secretKey(System.getenv("NOGLOBE_SECRET_KEY"))
+    .build();
+
+storage.upload("statements", "2026/12/customer-1842.pdf", pdf,
+    new UploadOptions().expiresIn(Duration.ofDays(90)));
+
+String link = storage.createLink("statements", "2026/12/customer-1842.pdf",
+    Duration.ofDays(30), "Statement December 2026.pdf");
+```
+
+**JavaScript**
+
+```js
+const storage = new NoglobeClient({
+  endpoint: "https://files.example.com",
+  accessKey: process.env.NOGLOBE_ACCESS_KEY,
+  secretKey: process.env.NOGLOBE_SECRET_KEY,
+});
+
+await storage.upload("statements", "2026/12/customer-1842.pdf", pdf, { expiresIn: 90 * 86_400 });
+
+const link = await storage.createLink("statements", "2026/12/customer-1842.pdf", 30 * 86_400, {
+  downloadAs: "Statement December 2026.pdf",
+});
+```
+
+**Python**
+
+```python
+storage = NoglobeClient(
+    endpoint="https://files.example.com",
+    access_key=os.environ["NOGLOBE_ACCESS_KEY"],
+    secret_key=os.environ["NOGLOBE_SECRET_KEY"],
+)
+
+storage.upload("statements", "2026/12/customer-1842.pdf", pdf, expires_in=timedelta(days=90))
+
+link = storage.create_link("statements", "2026/12/customer-1842.pdf", timedelta(days=30),
+                           download_as="Statement December 2026.pdf")
+```
+
+The other languages look the same; their repositories have the whole example.
+
+What to know about it:
+
+- **Nothing is public.** The bucket stays private, and the link opens this one file.
+- **The link is the key to the file.** Whoever has it can open it, also when the mail is forwarded.
+  Send it only to the customer, and keep the time short. For very sensitive files, let the customer
+  sign in to your application, and make a link for a few minutes there.
+- **To end a link early**, delete the file, or disable the access key: that ends all links made with it.
+- **Making a link asks nobody.** The library calculates it, so it also "works" for a file that does not
+  exist; the customer would then see a page that says so.
+- **The address in the link** is the `endpoint`. If the application reaches the storage under another
+  address than the customers, set `publicEndpoint` too.
+
+More: [files that end](Buckets-and-objects.md#files-that-end-by-themselves),
+[links made by applications](Buckets-and-objects.md#links-made-by-applications), [the API behind it](S3-API.md).
+
+## Administration
+
+`NoglobeAdmin` calls the [management API](Console-API.md): buckets, users, groups, policies,
+access keys and settings. Its key needs a policy of its own that names the `iam:` or `admin:` actions, see
+[Users and policies](Users-and-policies.md). Give it only to the program that administers, never
+to the one that stores files.
+
+```js
+const admin = new NoglobeAdmin({ endpoint, accessKey, secretKey });
+await admin.createBucket({ name: "statements" });
+```
+
+## Any S3 client
+
 noglobe speaks the S3 API, so existing S3 tools work. They need four things:
 
 | Setting | Value |
@@ -11,27 +133,7 @@ noglobe speaks the S3 API, so existing S3 tools work. They need four things:
 
 Path style must be switched on in most SDKs. Signature version 4 is required.
 
-## Libraries for administration
-
-Users, policies, keys and bucket settings are not part of S3. For these there are
-libraries for the [console API](Console-API.md), each in a repository of its own:
-
-| Language | Install | Source and examples | Needs |
-|---|---|---|---|
-| JavaScript, TypeScript | `npm install @noglobe/client` | [noglobe-js](https://github.com/noglobeio/noglobe-js) | Node 20 |
-| Python | `pip install noglobe` | [noglobe-python](https://github.com/noglobeio/noglobe-python) | Python 3.9 |
-| Go | `go get github.com/noglobeio/noglobe-go` | [noglobe-go](https://github.com/noglobeio/noglobe-go) | Go 1.22 |
-| Rust | `cargo add noglobe-client` | [noglobe-rust](https://github.com/noglobeio/noglobe-rust) | Rust 1.85 |
-| Java, Kotlin | [`io.noglobe:noglobe-client`](https://central.sonatype.com/artifact/io.noglobe/noglobe-client) | [noglobe-java](https://github.com/noglobeio/noglobe-java) | Java 17 |
-| C# | `dotnet add package Noglobe.Client` | [noglobe-csharp](https://github.com/noglobeio/noglobe-csharp) | .NET 8 |
-| PHP | `composer require noglobe/client` | [noglobe-php](https://github.com/noglobeio/noglobe-php) | PHP 8.1 |
-| Ruby | `gem install noglobe` | [noglobe-ruby](https://github.com/noglobeio/noglobe-ruby) | Ruby 2.6 |
-| Swift | the address of the repository, in Xcode or `Package.swift` | [noglobe-swift](https://github.com/noglobeio/noglobe-swift) | macOS 12, iOS 15 |
-
-They sign in, with a second factor too, manage everything the console can, and
-make links to files, and return the settings for an S3 SDK. All are tested against a real server.
-
-## AWS CLI
+### AWS CLI
 
 ```ini
 # ~/.aws/config
@@ -50,7 +152,7 @@ aws --profile noglobe s3 sync ./site s3://site --delete
 aws --profile noglobe s3 presign s3://backups/backup.tar --expires-in 3600
 ```
 
-## Python (boto3)
+### Python (boto3)
 
 ```python
 import boto3
@@ -73,7 +175,7 @@ url = s3.generate_presigned_url(
 `signature_version="s3v4"` matters for presigned addresses: boto3 otherwise
 makes the outdated version 2 for custom endpoints, which noglobe refuses.
 
-## JavaScript / TypeScript
+### JavaScript / TypeScript
 
 ```ts
 import { S3Client, PutObjectCommand } from "@aws-sdk/client-s3";
@@ -87,7 +189,7 @@ const s3 = new S3Client({
 await s3.send(new PutObjectCommand({ Bucket: "documents", Key: "hello.txt", Body: "hello" }));
 ```
 
-## Go
+### Go
 
 ```go
 cfg, _ := config.LoadDefaultConfig(ctx,
@@ -99,7 +201,7 @@ client := s3.NewFromConfig(cfg, func(o *s3.Options) {
 })
 ```
 
-## Rust
+### Rust
 
 ```rust
 let conf = aws_sdk_s3::Config::builder()
@@ -112,7 +214,7 @@ let conf = aws_sdk_s3::Config::builder()
 let s3 = aws_sdk_s3::Client::from_conf(conf);
 ```
 
-## rclone
+### rclone
 
 ```ini
 [noglobe]

@@ -2,15 +2,18 @@ version: 2
 updates:
   - package-ecosystem: cargo
     directory: /
+    target-branch: develop
     schedule: { interval: weekly }
     groups: { rust: { update-types: [minor, patch] } }
     open-pull-requests-limit: 5
   - package-ecosystem: npm
     directory: /crates/noglobe-console/web
+    target-branch: develop
     schedule: { interval: weekly }
     groups: { console: { update-types: [minor, patch] } }
     open-pull-requests-limit: 5
   - package-ecosystem: github-actions
     directory: /
+    target-branch: develop
     schedule: { interval: weekly }
     groups: { actions: { patterns: ["*"] } }

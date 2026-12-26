@@ -7,7 +7,7 @@ const V = String.raw`\d+\.\d+\.\d+`;
 const read = (f) => readFileSync(f, "utf8");
 const inDir = (d, end) => readdirSync(d).filter((f) => f.endsWith(end)).map((f) => `${d}/${f}`);
 const crate = new RegExp(`^(version = ")(${V})(?=")`, "m");
-const api = new RegExp(`(noglobe console API", version: ")(${V})(?=")`);
+const api = new RegExp(`(noglobe management API", version: ")(${V})(?=")`);
 const named = new RegExp(`(noglobe/noglobe:|noglobe\\.io/download/|noglobe-(?=${V}-linux)|\\| \`(?=${V}\` \\| This version))(${V})`, "g");
 const places = [
   ["Cargo.toml", crate],

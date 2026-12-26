@@ -2,6 +2,7 @@
 //! the permission checks of the S3 API; only the authentication (console
 //! session instead of a request signature) and the format (JSON) differ.
 
+use std::collections::BTreeMap;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::UploadId;
-use noglobe_core::manifest::{CUSTOMER_KEY, SEALED_KEY, VersionBody};
+use noglobe_core::manifest::{CUSTOMER_KEY, EXPIRES_AT, SEALED_KEY, VersionBody};
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::policy::{DurabilityPolicy, Redundancy};
 use noglobe_iam::policy::Context;
@@ -24,8 +25,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::auth::{
-    ApiError, ApiResult, Authed, allowed_s3, authenticate, client_ip, parse, request_context,
-    session_has_mfa,
+    ApiError, ApiResult, Authed, KeyCaller, allowed_s3, client_ip, identify, parse,
+    request_context, session_has_mfa,
 };
 use crate::iam_api::ts;
 use crate::objects::{self, Attributes, MAX_PUT, ObjectReader, Payload, Source, Verifier};
@@ -80,10 +81,11 @@ impl Call {
         let ip: Option<IpAddr> = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
         let csrf = req.method() != Method::GET && req.method() != Method::HEAD;
         let headers = req.headers().clone();
+        let key = req.extensions().get::<KeyCaller>().cloned();
         let query = req.uri().query().unwrap_or("").to_string();
         let state = state.clone();
         async move {
-            let who = authenticate(&state, &headers, true, csrf).await?;
+            let who = identify(&state, &headers, key, csrf).await?;
             let mfa = session_has_mfa(&who.session, &who.user);
             Ok(Self {
                 context: request_context(&state, &who.user.name, ip, mfa),
@@ -104,7 +106,7 @@ impl Call {
         allowed_s3(
             &self.state,
             &self.who.user,
-            None,
+            self.who.key_policy(),
             b,
             &action,
             arn,
@@ -415,6 +417,7 @@ async fn list_objects(
         .last()
         .filter(|_| page.truncated)
         .map(|e| e.name().to_string());
+    let now = state.clock.now();
     let entries: Vec<_> = page
         .entries
         .iter()
@@ -423,10 +426,12 @@ async fn list_objects(
                 Some(json!({"prefix": p, "public": public.contains(p.as_str())}))
             }
             ListEntry::Object(o) => match &o.version.body {
+                VersionBody::Data(d) if d.has_expired(now) => None,
                 VersionBody::Data(d) => Some(json!({
                     "key": o.key.as_str(),
                     "size": d.size(),
                     "modified": ts(o.version.created_at),
+                    "expires_at": d.expires_at().map(ts),
                     "preview": preview::of(o.key.as_str(), d).map(|p| p.kind),
                     "public": public.contains(o.key.as_str()),
                 })),
@@ -452,7 +457,12 @@ async fn head(
         .iter()
         .map(|s| json!({"algorithm": s.algorithm, "value": noglobe_s3::checksum::to_base64(s)}))
         .collect();
-    let hidden = [SEALED_KEY, CUSTOMER_KEY, noglobe_core::bucket::TAGGING];
+    let hidden = [
+        SEALED_KEY,
+        CUSTOMER_KEY,
+        EXPIRES_AT,
+        noglobe_core::bucket::TAGGING,
+    ];
     let shown = |k: &str| !hidden.contains(&k);
     // Without the key there is nothing to show or to download.
     let locked = d.needs_customer_key();
@@ -475,6 +485,7 @@ async fn head(
         "key": k.as_str(),
         "size": d.size(),
         "modified": ts(at),
+        "expires_at": d.expires_at().map(ts),
         "etag": d.etag.trim_matches('"'),
         "content_type": d.content_type,
         "preview": preview::of(k.as_str(), &d).filter(|_| !locked).map(|p| p.kind),
@@ -527,9 +538,14 @@ async fn upload(
     if condition.is_some() && s3::current(&state, &b, &k).await?.is_some() {
         return Err(exists());
     }
+    let headers = match c.query.get("expires_in") {
+        Some(v) => kept_for(&state, v.parse().ok())?,
+        None => BTreeMap::new(),
+    };
     let verifier = Verifier::new(None, None, None, None);
     let source = Source::Client(Box::new(Payload::new(req.into_body(), None, len, verifier)));
     let attributes = Attributes {
+        headers,
         encrypt: s3::versions::encryption(&state, &b).await?,
         ..attributes
     };
@@ -540,6 +556,12 @@ async fn upload(
             _ => e.into(),
         })?;
     ok(json!({"etag": w.etag.trim_matches('"')}))
+}
+
+/// The headers of an object that ends after so many seconds.
+fn kept_for(state: &AppState, seconds: Option<i64>) -> ApiResult<BTreeMap<String, String>> {
+    let at = s3::expiry(state, seconds)?;
+    Ok(BTreeMap::from([(EXPIRES_AT.to_string(), at)]))
 }
 
 fn exists() -> ApiError {
@@ -738,6 +760,8 @@ struct NewUpload {
     /// Without it, an existing object is an error.
     #[serde(default)]
     overwrite: bool,
+    /// Seconds to keep the object; without it, until somebody deletes it.
+    expires_in: Option<i64>,
 }
 
 /// Begin to send a large object in parts.
@@ -753,7 +777,12 @@ async fn begin_upload(
     if !n.overwrite && s3::current(&state, &b, &k).await?.is_some() {
         return Err(exists());
     }
+    let headers = match n.expires_in {
+        Some(s) => kept_for(&state, Some(s))?,
+        None => BTreeMap::new(),
+    };
     let a = Attributes {
+        headers,
         content_type: n.content_type,
         ..Attributes::default()
     };

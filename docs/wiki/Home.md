@@ -25,7 +25,7 @@ nodes.
 **Reference**
 
 - [S3 API](S3-API.md): supported operations, headers and errors
-- [Console API](Console-API.md): everything the console does, for scripts
+- [Management API](Console-API.md): everything the console does, for scripts and programs
 - [Command line](Command-line.md): the programs `noglobed` and `noglobe`
 
 **Operate it**

@@ -72,8 +72,10 @@ async fn overview(State(state): State<Arc<AppState>>, req: Request) -> ApiResult
         .filter(|k| k.status == KeyStatus::Active && now.0 - k.created_at.0 > KEY_ROTATION_NANOS)
         .map(|k| k.access_key_id.as_str())
         .collect();
+    // Those with a policy of their own are limited by it.
     let root_keys = keys
         .iter()
+        .filter(|k| k.session_policy.is_none())
         .filter(|k| users.iter().any(|u| u.is_root && u.name == k.owner))
         .count();
     Ok(axum::Json(json!({

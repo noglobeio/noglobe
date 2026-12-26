@@ -1,10 +1,12 @@
 import { useMemo, useState } from "react";
 import { buckets, type BucketDetail, type BucketSummary } from "../api";
+import { useCan } from "../can";
 import { bytes, count, dateTime, relative } from "../format";
 import { useAction, useData } from "../hooks";
 import { Icon } from "../icons";
 import { navigate } from "../router";
 import { Alert, Art, Badge, Breadcrumbs, Button, Card, Checkbox, ConfirmDialog, EntityHeader, Field, Link, Loader, Modal, SearchField, Stat, Table, Tabs, TextArea, Toolbar } from "../ui";
+import { ConnectDialog } from "./Connect";
 import { Deleted, Lifecycle, Settings } from "./BucketSettings";
 import { Forwarding } from "./Forwarding";
 import { Browser, Uploads } from "./Objects";
@@ -133,9 +135,11 @@ function CreateBucket({ open, onClose }: { open: boolean; onClose: () => void })
   );
 }
 
-export function BucketPage({ name }: { name: string }) {
+export function BucketPage({ name, user }: { name: string; user: string }) {
   const { data, error, reload } = useData(() => buckets.get(name), [name]);
   const [tab, setTab] = useState("objects");
+  const [connecting, setConnecting] = useState(false);
+  const can = useCan();
   return (
     <div className="stack stack--lg">
       <Breadcrumbs items={[{ label: "Buckets", to: "/buckets" }, { label: name }]} />
@@ -154,6 +158,13 @@ export function BucketPage({ name }: { name: string }) {
                   {b.has_policy ? <Badge tone="info">Bucket policy</Badge> : null}
                 </>
               }
+              actions={
+                can("iam:CreateServiceAccount") ? (
+                  <Button variant="secondary" icon={<Icon.AccessKeys />} onClick={() => setConnecting(true)}>
+                    Connect an application
+                  </Button>
+                ) : null
+              }
               meta={`${count(b.objects)} ${b.versioning !== "off" ? (b.objects === 1 ? "version" : "versions") : b.objects === 1 ? "object" : "objects"} · ${bytes(b.bytes)} · created ${relative(b.created_at)}`}
             />
             <Tabs
@@ -171,6 +182,7 @@ export function BucketPage({ name }: { name: string }) {
                 { value: "settings", label: "Settings" },
               ]}
             />
+            {connecting ? <ConnectDialog bucket={b} user={user} onClose={() => setConnecting(false)} /> : null}
             {tab === "objects" ? <Browser bucket={b} onChanged={() => void reload()} /> : null}
             {tab === "uploads" ? <Uploads bucket={b.name} onChanged={() => void reload()} /> : null}
             {tab === "sharing" ? <SharingTab bucket={b} onChanged={() => void reload()} /> : null}

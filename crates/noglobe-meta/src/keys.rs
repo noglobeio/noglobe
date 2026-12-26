@@ -288,6 +288,28 @@ pub fn intent_expiry(expires_at: Timestamp, id: IntentId) -> Vec<u8> {
     .concat()
 }
 
+/// `object-exp/{expires_at BE}{bucket}\0{key}\0{inv_seq}` →
+/// [`ObjectExpiry`](crate::versions::ObjectExpiry): versions that end by
+/// themselves, soonest first.
+#[must_use]
+pub fn object_expiry_prefix() -> Vec<u8> {
+    range_local(b"object-exp")
+}
+
+#[must_use]
+pub fn object_expiry(at: Timestamp, b: &BucketName, k: &ObjectKey, inv_seq: u64) -> Vec<u8> {
+    [
+        object_expiry_prefix().as_slice(),
+        &ts_be(at),
+        b.as_str().as_bytes(),
+        b"\0",
+        k.as_str().as_bytes(),
+        b"\0",
+        &inv_seq.to_be_bytes(),
+    ]
+    .concat()
+}
+
 /// Chunks with fewer replicas than their policy asks for.
 #[must_use]
 pub fn repair_prefix() -> Vec<u8> {

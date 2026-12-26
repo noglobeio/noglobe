@@ -16,6 +16,9 @@ const ALGORITHM: &str = "AWS4-HMAC-SHA256";
 pub const MAX_SKEW_SECS: i64 = 15 * 60;
 /// Longest lifetime of a presigned URL (7 days).
 pub const MAX_EXPIRES_SECS: i64 = 7 * 24 * 3600;
+/// Longest life of a presigned address that only reads. S3 allows a week for
+/// everything; the client libraries make longer ones for links in mails.
+pub const MAX_READ_EXPIRES_SECS: i64 = 366 * 24 * 3600;
 pub const UNSIGNED_PAYLOAD: &str = "UNSIGNED-PAYLOAD";
 
 /// The parts of an HTTP request that are signed.
@@ -288,11 +291,19 @@ impl Auth {
         }
         let timestamp = q("X-Amz-Date")?.to_string();
         let t = parse_timestamp(&timestamp).ok_or_else(|| bad("malformed X-Amz-Date"))?;
+        let longest = match req.method {
+            "GET" | "HEAD" => MAX_READ_EXPIRES_SECS,
+            _ => MAX_EXPIRES_SECS,
+        };
         let expires = q("X-Amz-Expires")?
             .parse::<i64>()
             .ok()
-            .filter(|e| (1..=MAX_EXPIRES_SECS).contains(e))
-            .ok_or_else(|| bad("X-Amz-Expires must be between 1 and 604800 seconds"))?;
+            .filter(|e| (1..=longest).contains(e))
+            .ok_or_else(|| {
+                bad(&format!(
+                    "X-Amz-Expires must be between 1 and {longest} seconds"
+                ))
+            })?;
         if t - now > MAX_SKEW_SECS {
             return Err(S3Error::new(Code::AccessDenied, "Request is not valid yet"));
         }
@@ -721,7 +732,7 @@ mod tests {
         assert_eq!(code(url("86400"), now() - 901), Code::AccessDenied);
         // A client cannot extend the lifetime.
         assert_eq!(code(url("604800"), now()), Code::SignatureDoesNotMatch);
-        for e in ["0", "-1", "604801", "x"] {
+        for e in ["0", "-1", "31622401", "x"] {
             assert_eq!(code(url(e), now()), Code::AuthorizationQueryParametersError);
         }
         assert_eq!(

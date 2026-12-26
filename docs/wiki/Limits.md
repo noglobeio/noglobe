@@ -9,6 +9,7 @@ the hard way.
 - Encryption with a different key of a KMS for each bucket (SSE-KMS). A KMS can
   protect the master key. Old master keys stay necessary after a change
 - MFA delete: use object lock
+- A link made by an application cannot be ended alone: delete the file or disable the key
 - Replication and preview of objects with a key of the client (SSE-C)
 - Metadata sharding. All metadata is on every node, so the number of objects is
   limited by one node's disk and write speed

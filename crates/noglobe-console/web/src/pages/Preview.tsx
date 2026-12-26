@@ -107,6 +107,7 @@ function Properties({ o }: { o: ObjectInfo }) {
           ["Key", <><code>{o.key}</code><CopyButton value={o.key} label="Copy key" /></>],
           ["Size", `${bytes(o.size)} (${count(o.size)} bytes)`],
           ["Modified", dateTime(o.modified)],
+          ["Kept", o.expires_at === null ? "Until it is deleted" : `Until ${dateTime(o.expires_at)}, then it is deleted`],
           ["Type", o.content_type ?? "Not set"],
           ["Access", o.public_by === null ? "Private" : o.public_by === o.key ? "Public" : o.public_by === "" ? "Public, like the whole bucket" : `Public, like the folder ${o.public_by}`],
           ["Encryption", o.customer_key ? "AES-256-GCM on disk, with a key of the client" : o.encrypted ? "AES-256-GCM on disk" : "Not encrypted on disk"],

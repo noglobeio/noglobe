@@ -32,8 +32,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::auth::{
-    self, ApiError, ApiResult, Authed, authenticate, authorize_admin, client_ip, iam, master,
-    parse, session_has_mfa,
+    self, ApiError, ApiResult, Authed, KeyCaller, authorize_admin, client_ip, iam, identify,
+    master, parse, session_has_mfa,
 };
 use crate::state::AppState;
 
@@ -84,12 +84,14 @@ pub(crate) struct Call {
     pub(crate) ip: Option<IpAddr>,
     pub(crate) body: Bytes,
     mutating: bool,
+    key: Option<KeyCaller>,
 }
 
 pub(crate) async fn split(req: Request) -> ApiResult<Call> {
     let ip = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
     let mutating = req.method() != Method::GET && req.method() != Method::HEAD;
     let headers = req.headers().clone();
+    let key = req.extensions().get::<KeyCaller>().cloned();
     let body = axum::body::to_bytes(req.into_body(), 64 * 1024)
         .await
         .map_err(|_| ApiError::bad_request("request body too large (64 KiB max)"))?;
@@ -98,6 +100,7 @@ pub(crate) async fn split(req: Request) -> ApiResult<Call> {
         ip,
         body,
         mutating,
+        key,
     })
 }
 
@@ -121,7 +124,7 @@ async fn authorize(state: &AppState, c: &Call, action: &str, resource: &str) -> 
 /// target resource call this first, so nothing is parsed for anonymous
 /// callers, then [`require`].
 pub(crate) async fn authn(state: &AppState, c: &Call) -> ApiResult<Authed> {
-    authenticate(state, &c.headers, true, c.mutating).await
+    identify(state, &c.headers, c.key.clone(), c.mutating).await
 }
 
 async fn require(
@@ -142,8 +145,8 @@ async fn authorize_self_or(
     target: &str,
     action: &str,
 ) -> ApiResult<Authed> {
-    let a = authenticate(state, &c.headers, true, c.mutating).await?;
-    if a.user.name == target {
+    let a = authn(state, c).await?;
+    if a.user.name == target && a.key.is_none() {
         return Ok(a);
     }
     require(state, c, a, action, &user_arn(target)).await
@@ -174,6 +177,12 @@ async fn guard_user(
     actor: &Authed,
     target: &UserRecord,
 ) -> ApiResult<()> {
+    // Otherwise it could make itself a key without its own limits.
+    if actor.key.is_some() && target.name == actor.user.name {
+        return Err(ApiError::forbidden(
+            "an access key cannot manage the user it belongs to",
+        ));
+    }
     if target.is_root && !actor.user.is_root {
         return Err(ApiError::forbidden(
             "only the root user can manage the root user",
@@ -199,7 +208,7 @@ async fn outranks(
     let rights = auth::administrative_rights(state, target).await?;
     let mfa = session_has_mfa(&actor.session, &actor.user);
     let ctx = auth::request_context(state, &actor.user.name, ip, mfa);
-    Ok(auth::missing_right(state, &actor.user, &rights, &ctx)
+    Ok(auth::missing_right(state, actor, &rights, &ctx)
         .await?
         .is_some())
 }
@@ -218,7 +227,7 @@ async fn guard_rights(
         ip,
         session_has_mfa(&actor.session, &actor.user),
     );
-    let Some(action) = auth::missing_right(state, &actor.user, rights, &ctx).await? else {
+    let Some(action) = auth::missing_right(state, actor, rights, &ctx).await? else {
         return Ok(());
     };
     tracing::info!(target: "audit", event = "iam.denied", reason = "escalation", user = %actor.user.name, action);
@@ -729,9 +738,13 @@ async fn create_key(
         ));
     }
     if let Some(doc) = &b.policy {
-        Policy::parse(doc, PolicyKind::Identity).map_err(|e| {
+        let p = Policy::parse(doc, PolicyKind::Identity).map_err(|e| {
             ApiError::new(StatusCode::BAD_REQUEST, "MalformedPolicy", e.to_string())
         })?;
+        // A key works without a second factor, also if its user gets the
+        // rights only later. So whoever makes it needs them now.
+        let rights = policy::rights(&auth::administrative_part(&p), auth::ADMINISTRATIVE, false);
+        guard_rights(&state, c.ip, &a, &rights, "the key would get").await?;
     }
     let now = state.clock.now();
     let expires_at = match b.expires_in_days {
@@ -902,12 +915,12 @@ async fn revoke_session(
                 "session does not exist",
             )
         })?;
-    let a = if s.user == me.user.name {
+    let a = if s.user == me.user.name && me.key.is_none() {
         me
     } else {
         require(&state, &c, me, "UpdateUser", &user_arn(&s.user)).await?
     };
-    if s.user != a.user.name {
+    if s.user != a.user.name || a.key.is_some() {
         guard_user(&state, &c, &a, &load_user(&state, &s.user).await?).await?;
     }
     run(&state, &a, IamCommand::RevokeSession { digest: raw }).await?;
@@ -1235,7 +1248,7 @@ async fn policy_catalogue(State(state): State<Arc<AppState>>, req: Request) -> A
 /// Pure syntax/semantics check for the policy editor (no data access).
 async fn validate_policy(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
     let c = split(req).await?;
-    authenticate(&state, &c.headers, true, true).await?;
+    authn(&state, &c).await?;
     let b: ValidateBody = parse(&c.body)?;
     Ok(match Policy::parse(&b.document, PolicyKind::Identity) {
         Ok(_) => axum::Json(json!({"valid": true})).into_response(),
