@@ -22,10 +22,14 @@ libraries for the [console API](Console-API.md), each in a repository of its own
 | Python | [noglobe-python](https://github.com/noglobeio/noglobe-python) | Python 3.9 |
 | Go | [noglobe-go](https://github.com/noglobeio/noglobe-go) | Go 1.22 |
 | Rust | [noglobe-rust](https://github.com/noglobeio/noglobe-rust) | Rust 1.85 |
-| Java | [noglobe-java](https://github.com/noglobeio/noglobe-java) | Java 17 |
+| Java, Kotlin | [noglobe-java](https://github.com/noglobeio/noglobe-java) | Java 17 |
+| C# | [noglobe-csharp](https://github.com/noglobeio/noglobe-csharp) | .NET 8 |
+| PHP | [noglobe-php](https://github.com/noglobeio/noglobe-php) | PHP 8.1 |
+| Ruby | [noglobe-ruby](https://github.com/noglobeio/noglobe-ruby) | Ruby 2.6 |
+| Swift | [noglobe-swift](https://github.com/noglobeio/noglobe-swift) | macOS 12, iOS 15 |
 
 They sign in, with a second factor too, manage everything the console can, and
-return the settings for an S3 SDK. All are tested against a real server.
+make links to files, and return the settings for an S3 SDK. All are tested against a real server.
 
 ## AWS CLI
 

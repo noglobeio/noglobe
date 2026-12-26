@@ -1,10 +1,12 @@
 // Calls and types for the languages with static types: Go, Rust, Java.
 // Used by generate.mjs.
-const words = (s) => s.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.toLowerCase());
+import { more } from "./more.mjs";
+
+export const words = (s) => s.replace(/([a-z0-9])([A-Z])/g, "$1 $2").split(/[^A-Za-z0-9]+/).filter(Boolean).map((w) => w.toLowerCase());
 const cap = (w) => w[0].toUpperCase() + w.slice(1);
-const pascal = (s) => words(s).map(cap).join("");
-const camel = (s) => words(s).map((w, i) => (i ? cap(w) : w)).join("");
-const snake = (s) => words(s).join("_");
+export const pascal = (s) => words(s).map(cap).join("");
+export const camel = (s) => words(s).map((w, i) => (i ? cap(w) : w)).join("");
+export const snake = (s) => words(s).join("_");
 
 /** Named types and calls, independent of a language. */
 function model(api, calls) {
@@ -233,5 +235,5 @@ ${calls.map(fn).join("\n\n")}
 
 export function typed(api, calls, head) {
   const m = model(api, calls);
-  return [["go/calls.go", go(m, head)], ["rust/src/calls.rs", rust(m, head)], ...java(m, head)];
+  return [["go/calls.go", go(m, head)], ["rust/src/calls.rs", rust(m, head)], ...java(m, head), ...more(m, head)];
 }

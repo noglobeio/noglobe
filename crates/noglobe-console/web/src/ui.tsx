@@ -3,7 +3,7 @@
 // scripts/check-ui.mjs fails the build otherwise, so every button, field
 // and badge in the console looks and behaves the same.
 
-import { Fragment, useEffect, useRef, useState, type ButtonHTMLAttributes, type FormEvent, type InputHTMLAttributes, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useRef, useState, type ButtonHTMLAttributes, type FormEvent, type InputHTMLAttributes, type KeyboardEvent as KeyEvent, type ReactNode } from "react";
 import { href, navigate } from "./router";
 import { Icon, Illustration, LogoMark, LogoMarkSmall } from "./icons";
 import { useTheme } from "./theme";
@@ -377,6 +377,94 @@ export function Select({ label, value, onChange, options, hint, placeholder }: {
       </span>
       {hint ? <span className="field__hint">{hint}</span> : null}
     </label>
+  );
+}
+
+/** A text field with suggestions: any text is possible, the list helps to find it. */
+export function Combobox({ label, value, onChange, options, hint, placeholder, required, className }: { label: string; value: string; onChange: (v: string) => void; options: string[]; hint?: ReactNode; placeholder?: string; required?: boolean; className?: string }) {
+  const id = useId();
+  const [open, setOpen] = useState(false);
+  const [typed, setTyped] = useState(false);
+  const [active, setActive] = useState(-1);
+  const list = useRef<HTMLUListElement>(null);
+  // Everything until something is typed, so that another choice is one click away.
+  const words = typed ? value.toLowerCase().split(/\s+/).filter(Boolean) : [];
+  const shown = options.filter((o) => words.every((w) => o.toLowerCase().includes(w)));
+  const visible = open && shown.length > 0;
+
+  useEffect(() => {
+    if (visible) list.current?.children[active]?.scrollIntoView({ block: "nearest" });
+  }, [visible, active]);
+
+  function show() {
+    if (open) return;
+    setOpen(true);
+    setTyped(false);
+    setActive(options.indexOf(value));
+  }
+  function choose(o: string) {
+    onChange(o);
+    setOpen(false);
+  }
+  function onKeyDown(e: KeyEvent<HTMLInputElement>) {
+    if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+      e.preventDefault();
+      if (!open) return show();
+      const step = e.key === "ArrowDown" ? 1 : -1;
+      setActive((a) => (shown.length ? (a < 0 && step < 0 ? shown.length - 1 : (a + step + shown.length) % shown.length) : -1));
+    } else if (e.key === "Enter" && visible && shown[active] !== undefined) {
+      e.preventDefault();
+      choose(shown[active]);
+    } else if (e.key === "Escape" && visible) {
+      e.preventDefault();
+      e.stopPropagation();
+      setOpen(false);
+    }
+  }
+  return (
+    <div className="field">
+      <label className="field__label" htmlFor={id}>
+        {label}
+      </label>
+      <div className="select">
+        <input
+          id={id}
+          className={cx("input select__control select__control--text", className)}
+          role="combobox"
+          aria-expanded={visible}
+          aria-controls={`${id}-list`}
+          aria-autocomplete="list"
+          aria-activedescendant={visible && active >= 0 ? `${id}-${active}` : undefined}
+          autoComplete="off"
+          spellCheck={false}
+          required={required}
+          placeholder={placeholder}
+          value={value}
+          onChange={(e) => {
+            onChange(e.target.value);
+            setOpen(true);
+            setTyped(true);
+            setActive(e.target.value ? 0 : -1);
+          }}
+          onClick={show}
+          onKeyDown={onKeyDown}
+          onBlur={() => setOpen(false)}
+        />
+        <Icon.ChevronDown className="select__chevron" />
+        {visible ? (
+          // Pressing the mouse here must not take the focus from the field.
+          <ul ref={list} id={`${id}-list`} role="listbox" aria-label={label} className="options" onMouseDown={(e) => e.preventDefault()}>
+            {shown.map((o, i) => (
+              <li key={o} id={`${id}-${i}`} role="option" aria-selected={o === value} className={cx("options__item", i === active && "options__item--active", className)} onClick={() => choose(o)}>
+                <span className="wrap">{o}</span>
+                {o === value ? <Icon.Success className="options__check" /> : null}
+              </li>
+            ))}
+          </ul>
+        ) : null}
+      </div>
+      {hint ? <span className="field__hint">{hint}</span> : null}
+    </div>
   );
 }
 

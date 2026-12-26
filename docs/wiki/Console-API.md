@@ -14,8 +14,12 @@ server's routes.
 Libraries for [JavaScript](https://github.com/noglobeio/noglobe-js),
 [Python](https://github.com/noglobeio/noglobe-python),
 [Go](https://github.com/noglobeio/noglobe-go),
-[Rust](https://github.com/noglobeio/noglobe-rust) and
-[Java](https://github.com/noglobeio/noglobe-java) wrap every call and take care of
+[Rust](https://github.com/noglobeio/noglobe-rust),
+[Java](https://github.com/noglobeio/noglobe-java) (also for Kotlin),
+[C#](https://github.com/noglobeio/noglobe-csharp),
+[PHP](https://github.com/noglobeio/noglobe-php),
+[Ruby](https://github.com/noglobeio/noglobe-ruby) and
+[Swift](https://github.com/noglobeio/noglobe-swift) wrap every call and take care of
 signing in, the second factor and the tokens. The rest of this page is for other
 languages.
 

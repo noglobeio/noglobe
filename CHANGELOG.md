@@ -23,6 +23,8 @@ The first public release.
 - The free space of each disk in the console and the metrics
 - Packages for Debian, Ubuntu, RHEL, Fedora and SUSE, a Docker image, an install script,
   and `noglobe setup`, which sets up a server in one step
+- Libraries for the management API in nine languages: JavaScript, Python, Go, Rust, Java,
+  C#, PHP, Ruby and Swift
 - Roles in the console: pages and buttons appear only for those whose policies allow them,
   with the new built-in policies `StorageAdmin` and `SecurityAudit`
 

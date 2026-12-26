@@ -134,8 +134,12 @@ Use an S3 SDK for objects. For users, policies, keys and buckets there is an
 [JavaScript](https://github.com/noglobeio/noglobe-js),
 [Python](https://github.com/noglobeio/noglobe-python),
 [Go](https://github.com/noglobeio/noglobe-go),
-[Rust](https://github.com/noglobeio/noglobe-rust) and
-[Java](https://github.com/noglobeio/noglobe-java).
+[Rust](https://github.com/noglobeio/noglobe-rust),
+[Java](https://github.com/noglobeio/noglobe-java) (also for Kotlin),
+[C#](https://github.com/noglobeio/noglobe-csharp),
+[PHP](https://github.com/noglobeio/noglobe-php),
+[Ruby](https://github.com/noglobeio/noglobe-ruby) and
+[Swift](https://github.com/noglobeio/noglobe-swift).
 
 ## Take part
 

@@ -1,9 +1,9 @@
 import { useState, type FormEvent } from "react";
-import { api, errorText, type Simulation } from "../api";
+import { api, errorText, iam, type Simulation } from "../api";
+import { useCan } from "../can";
+import { useData } from "../hooks";
 import { Icon } from "../icons";
-import { Alert, Badge, Button, Card, Empty, Field, Result, Table } from "../ui";
-
-const ACTIONS = ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:ListBucket", "iam:CreateUser", "admin:ServerInfo"];
+import { Alert, Badge, Button, Card, Combobox, Empty, Result, Table } from "../ui";
 
 const REASONS: Record<string, string> = {
   Allowed: "An Allow statement matched and no Deny did.",
@@ -13,6 +13,14 @@ const REASONS: Record<string, string> = {
   Root: "The root user is allowed everything.",
 };
 
+/** Forms of a resource that fit to an action. */
+const resourcesFor = (action: string) =>
+  action.startsWith("s3:")
+    ? ["arn:noglobe:s3:::my-bucket/path/file.txt", "arn:noglobe:s3:::my-bucket", "*"]
+    : action.startsWith("iam:")
+      ? ["arn:noglobe:iam:::user/alice", "arn:noglobe:iam:::group/team", "arn:noglobe:iam:::policy/MyPolicy", "*"]
+      : ["arn:noglobe:admin:::cluster", "arn:noglobe:admin:::console", "*"];
+
 export function Simulator() {
   const [user, setUser] = useState("");
   const [action, setAction] = useState("s3:GetObject");
@@ -20,6 +28,10 @@ export function Simulator() {
   const [result, setResult] = useState<Simulation | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const can = useCan();
+  const catalogue = useData(() => iam.policyCatalogue(), []);
+  const users = useData(async () => (can("iam:ListUsers") ? (await iam.users()).map((u) => u.name) : []), []);
+  const actions = (catalogue.data?.services ?? []).flatMap((s) => s.actions.map((a) => `${s.name}:${a}`));
 
   async function submit(e: FormEvent) {
     e.preventDefault();
@@ -40,14 +52,9 @@ export function Simulator() {
       <Card title="Request" icon={<Icon.Search />}>
         <p className="muted small">Check whether a user may perform an action on a resource, and which policy statement decides it.</p>
         <form onSubmit={submit} className="stack">
-          <Field label="User" required value={user} onChange={(e) => setUser(e.target.value)} placeholder="alice" />
-          <Field label="Action" required value={action} onChange={(e) => setAction(e.target.value)} list="sim-actions" className="mono" />
-          <datalist id="sim-actions">
-            {ACTIONS.map((a) => (
-              <option key={a} value={a} />
-            ))}
-          </datalist>
-          <Field label="Resource (ARN)" required value={resource} onChange={(e) => setResource(e.target.value)} className="mono" />
+          <Combobox label="User" required value={user} onChange={setUser} options={users.data ?? []} placeholder="alice" />
+          <Combobox label="Action" required value={action} onChange={setAction} options={actions} className="mono" placeholder="s3:GetObject" />
+          <Combobox label="Resource (ARN)" required value={resource} onChange={setResource} options={resourcesFor(action)} className="mono" />
           <Button type="submit" busy={busy} icon={<Icon.ShieldCheck />}>
             Simulate
           </Button>

@@ -215,6 +215,34 @@
 /* ---- Select / textarea / search ------------------------------------------ */
 .select { position: relative; display: block; }
 .select__control { width: 100%; appearance: none; padding-right: 36px; cursor: pointer; }
+.select__control--text { cursor: text; }
+.select:focus-within .select__chevron { color: var(--accent); }
+/* The list of a field with suggestions, and that of a native select where the
+   browser lets pages style it. Others show their own list. */
+.options, ::picker(select) {
+  max-height: 296px;
+  margin: 6px 0;
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius-lg);
+  background: var(--surface-solid);
+  color: var(--text);
+  box-shadow: var(--shadow-lg);
+}
+.options { position: absolute; inset: 100% 0 auto; z-index: 20; list-style: none; animation: rise var(--duration-fast) var(--ease) both; }
+.options__item, .select__control option { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); min-height: 36px; padding: 6px var(--space-3); border-radius: var(--radius-md); font-size: var(--text-sm); line-height: 1.4; cursor: pointer; }
+.options__item:hover, .options__item--active, .select__control option:hover, .select__control option:focus-visible { outline: none; background: var(--surface-hover); }
+.options__item[aria-selected="true"], .select__control option:checked { background: var(--accent-soft); font-weight: 600; }
+.options__check { flex: none; width: 16px; height: 16px; color: var(--accent); }
+@supports (appearance: base-select) {
+  .select__control:is(select), .select__control:is(select)::picker(select) { appearance: base-select; }
+  .select__control:is(select) { display: flex; align-items: center; }
+  .select__control:is(select)::picker-icon { display: none; }
+  .select__control option::checkmark { order: 1; margin-left: auto; color: var(--accent); }
+  .select__control option:disabled { display: none; }
+}
 .select__chevron { position: absolute; right: 12px; top: 50%; width: 16px; height: 16px; translate: 0 -50%; color: var(--text-muted); pointer-events: none; }
 .textarea { height: auto; padding: var(--space-3); line-height: 1.55; resize: vertical; min-height: 96px; }
 .textarea--code { font-family: var(--font-mono); font-size: var(--text-sm); tab-size: 2; white-space: pre; overflow-wrap: normal; overflow-x: auto; }
