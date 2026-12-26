@@ -81,5 +81,26 @@ jobs:
           out="dist/$VERSION"
           find macos -name '*.tar.gz' -exec cp {} "$out/" \;
           (cd "$out" && sha256sum noglobe-* > SHA256SUMS)
+          # https://noglobe.io/download/latest leads here; install.sh reads it.
+          echo "$VERSION" > "$out/latest"
           gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
-            --title "noglobe $VERSION" --generate-notes "$out"/noglobe-* "$out/SHA256SUMS"
+            --title "noglobe $VERSION" --generate-notes --latest \
+            "$out"/noglobe-* "$out/SHA256SUMS" "$out/latest"
+  # What people get who ask for the latest version is this one; on every merge.
+  latest:
+    needs: [version, release]
+    if: ${{ !cancelled() && !failure() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ needs.version.outputs.version }}
+          TRIES: ${{ needs.version.outputs.publish == 'true' && 60 || 2 }}
+        run: |
+          bash .github/latest.sh "$VERSION" "$TRIES" \
+            'gh release view --repo "$GITHUB_REPOSITORY" --json tagName --jq .tagName' \
+            'get https://noglobe.io/download/latest' \
+            'get "https://hub.docker.com/v2/repositories/noglobe/noglobe/tags?page_size=100" | jq -r "(.results[] | select(.name == \"latest\").digest) as \$d | [.results[] | select(.digest == \$d and .name != \"latest\").name][0]"'
