@@ -1,0 +1,32 @@
+# One server on the internet with HTTPS. Caddy gets and renews the certificate.
+# The name must point to this machine; ports 80 and 443 must be open.
+#
+#   export DOMAIN=s3.example.com
+#   docker compose -f https.yaml run --rm setup      # once; prints the password of root
+#   docker compose -f https.yaml up -d               # https://s3.example.com
+name: noglobe-https
+services:
+  noglobe:
+    image: noglobe/noglobe:0.4.0
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 40s
+    # No port is published: only the proxy reaches the server.
+    volumes: ["config:/etc/noglobe:ro", "data:/data"]
+  proxy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    command: ["caddy", "reverse-proxy", "--from", "${DOMAIN:?set DOMAIN to the name of this server}", "--to", "noglobe:9000"]
+    ports: ["80:80", "443:443", "443:443/udp"]
+    volumes: ["certificates:/data"]
+    depends_on:
+      noglobe: { condition: service_healthy }
+  setup:
+    image: noglobe/noglobe:0.4.0
+    profiles: ["setup"]
+    entrypoint: ["noglobe", "setup", "--disk", "/data/disk1", "--listen", "0.0.0.0:9000", "--without-tls"]
+    volumes: ["config:/etc/noglobe", "data:/data"]
+volumes:
+  config:
+  data:
+  certificates:

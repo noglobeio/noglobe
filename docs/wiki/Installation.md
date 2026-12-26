@@ -172,7 +172,15 @@ docker compose run --rm --entrypoint noglobe noglobe \
 docker compose up -d
 ```
 
-Three nodes on one computer, to try a cluster: [Cluster](Cluster.md#try-it-with-docker-compose).
+More files, ready to use, are in [deploy/compose](https://github.com/noglobeio/noglobe/tree/main/deploy/compose):
+
+| File | For |
+|---|---|
+| `single.yaml` | One server, one disk, as above |
+| `disks.yaml` | One server with several disks: survives a failed disk |
+| `https.yaml` | One server on the internet; Caddy gets the certificate |
+| `compose.yaml` | Three nodes on one computer, to [try a cluster](Cluster.md#try-it-with-docker-compose) |
+| `node.yaml` | One node of a [cluster in production](Cluster.md#docker-on-several-machines) |
 
 ## By hand
 

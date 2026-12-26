@@ -1,0 +1,17 @@
+# One node of a cluster in production: the same file on each machine.
+# First make the certificates, disks and /etc/noglobe/noglobe.toml of the node:
+# https://noglobe.io/docs/cluster.html
+#
+#   docker compose -f node.yaml up -d
+name: noglobe
+services:
+  noglobe:
+    image: noglobe/noglobe:0.4.0
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 40s
+    # The network of the machine: 9000 for clients, 9100 for the other nodes.
+    network_mode: host
+    volumes: ["/etc/noglobe:/etc/noglobe:ro", "/srv:/srv"]
+    ulimits:
+      nofile: 1048576

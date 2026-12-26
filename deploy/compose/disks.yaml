@@ -1,0 +1,29 @@
+# One server with several disks: every object is stored on two of them.
+# Each path below is a disk of its own, mounted on the host, for example with XFS.
+#
+#   sudo mkdir -p /mnt/disk{1,2,3,4}/noglobe
+#   sudo chown 10001:10001 /mnt/disk{1,2,3,4}/noglobe
+#   docker compose -f disks.yaml run --rm setup      # once; prints the password of root
+#   docker compose -f disks.yaml up -d               # http://localhost:9000
+name: noglobe-disks
+x-disks: &disks
+  - config:/etc/noglobe
+  - ${DISKS:-/mnt}/disk1/noglobe:/disks/1
+  - ${DISKS:-/mnt}/disk2/noglobe:/disks/2
+  - ${DISKS:-/mnt}/disk3/noglobe:/disks/3
+  - ${DISKS:-/mnt}/disk4/noglobe:/disks/4
+services:
+  noglobe:
+    image: noglobe/noglobe:0.4.0
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 40s
+    ports: ["127.0.0.1:9000:9000"]
+    volumes: *disks
+  setup:
+    image: noglobe/noglobe:0.4.0
+    profiles: ["setup"]
+    entrypoint: ["noglobe", "setup", "--disk", "/disks/1", "--disk", "/disks/2", "--disk", "/disks/3", "--disk", "/disks/4", "--listen", "0.0.0.0:9000", "--without-tls"]
+    volumes: *disks
+volumes:
+  config:
