@@ -10,7 +10,8 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: The box of the contributor agreement is ticked
-        if: github.event.pull_request.user.login != 'dependabot[bot]'
+        # Not for the one who holds the rights already.
+        if: ${{ !contains(fromJSON('["dependabot[bot]", "vusal-rahimov"]'), github.event.pull_request.user.login) }}
         env:
           # As a variable, never inside the script: strangers write this text.
           TEXT: ${{ github.event.pull_request.body }}
