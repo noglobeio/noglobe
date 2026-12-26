@@ -76,7 +76,7 @@ ${x.fields.map((f) => `        case ${name(f.key)} = "${f.key}"`).join("\n")}
   const fn = (c) => {
     const must = c.args.filter((a) => !a.optional), may = c.args.filter((a) => a.optional);
     // Names in the path come without a label, like in the other libraries.
-    const p = [...c.inPath.map((x) => `_ ${name(x)}: String`), ...must.map((a) => `${name(a.key)}: ${T(a.type)}`), ...may.map((a) => `${name(a.key)}: ${T(a.type)}? = nil`)];
+    const p = [...c.inPath.map((x) => `_ ${name(x)}: String`), ...must.map((a) => `${name(a.key)}: ${T(a.type)}${a.type.optional ? "?" : ""}`), ...may.map((a) => `${name(a.key)}: ${T(a.type)}? = nil`)];
     const out = c.response ? T(c.response) : null;
     const at = c.inPath.length ? `Self.path("${c.path}", ${c.inPath.map(name).join(", ")})` : `"${c.path}"`;
     const q = query(c).length ? `[${query(c).map((a) => `("${a.key}", ${a.optional ? `${name(a.key)}.map { "\\($0)" }` : `"\\(${name(a.key)})"`})`).join(", ")}]` : "[]";
@@ -101,9 +101,9 @@ ${calls.map(fn).join("\n\n")}
 // ------------------------------------------------------------------------ PHP
 function php({ calls }, head) {
   const T = (x) => ({ list: "array", map: "array", named: "array", int: "int", float: "float", bool: "bool", string: "string", any: "mixed" })[x.kind];
-  const O = (a) => (a.optional && T(a.type) !== "mixed" ? `?${T(a.type)}` : T(a.type));
+  const O = (a) => ((a.optional || a.type.optional) && T(a.type) !== "mixed" ? `?${T(a.type)}` : T(a.type));
   // An empty array has to become {} where names are expected.
-  const value = (a) => (["map", "named"].includes(a.type.kind) ? `${a.optional ? `$${camel(a.key)} === null ? null : ` : ""}(object) $${camel(a.key)}` : `$${camel(a.key)}`);
+  const value = (a) => (["map", "named"].includes(a.type.kind) ? `${a.optional || a.type.optional ? `$${camel(a.key)} === null ? null : ` : ""}(object) $${camel(a.key)}` : `$${camel(a.key)}`);
   const dict = (as, f) => (as.length ? `[${as.map((a) => `'${a.key}' => ${f(a)}`).join(", ")}]` : "[]");
   const fn = (c) => {
     const must = c.args.filter((a) => !a.optional), may = c.args.filter((a) => a.optional);
