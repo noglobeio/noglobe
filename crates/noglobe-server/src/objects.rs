@@ -23,12 +23,13 @@ use std::time::Duration;
 use axum::body::{Body, BodyDataStream};
 use bytes::Bytes;
 use futures_util::StreamExt;
-use noglobe_chunk::{ChunkReader, ChunkStore, ChunkWriter, PACK_MAX};
+use noglobe_chunk::erasure::{self, Code as Erasure, STRIPE};
+use noglobe_chunk::{ChunkStore, ChunkWriter, PACK_MAX};
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::{ChunkId, DiskId, IntentId, NodeId, ObjectId, UploadId};
 use noglobe_core::manifest::{
     BucketRecord, ChunkLayout, ChunkRef, MANIFEST_FORMAT_VERSION, MultipartUpload, ObjectData,
-    ObjectManifest, PartManifest, UploadedPart,
+    ObjectManifest, PartManifest, Shard, UploadedPart, shard_len,
 };
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::policy::{DurabilityPolicy, Redundancy};
@@ -44,7 +45,7 @@ use tokio::runtime::Handle;
 use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
-use crate::cluster::{NewChunk, Peer, RemoteWriter};
+use crate::cluster::{Confirmed, NewChunk, Peer, RemoteWriter};
 use crate::state::{AppState, UPLOAD_UNIT};
 
 /// Bytes handed to the disk thread at a time.
@@ -140,6 +141,44 @@ pub fn default_policy(state: &AppState) -> DurabilityPolicy {
             write_quorum: 2,
         },
         spread,
+    }
+}
+
+/// Durability of one object. What is too large for a pack is erasure-coded in
+/// a cluster of four and more nodes: two of four nodes may be lost as with
+/// three copies, for two thirds of the space and of the disk writes. Decided
+/// by the nodes that can be reached now, so that writes go on without some.
+pub fn policy_for(state: &AppState, bucket: DurabilityPolicy, len: u64) -> DurabilityPolicy {
+    let Redundancy::Replicated { copies: 3.., .. } = bucket.redundancy else {
+        return bucket;
+    };
+    let Some(cluster) = &state.cluster else {
+        return bucket;
+    };
+    // An older version could not read the result.
+    let known = cluster
+        .peers
+        .values()
+        .all(|p| p.info().is_some_and(|i| i.version == noglobe_core::VERSION));
+    if !state.config.storage.erasure_coding
+        || !known
+        || len <= PACK_MAX
+        || bucket.spread != FailureDomainLevel::Host
+    {
+        return bucket;
+    }
+    let (data, parity) = match cluster.peers.values().filter(|p| p.is_alive()).count() + 1 {
+        0..=3 => return bucket,
+        4 | 5 => (2, 2),
+        _ => (4, 2),
+    };
+    DurabilityPolicy {
+        redundancy: Redundancy::ErasureCoded {
+            data,
+            parity,
+            write_quorum: data + 1,
+        },
+        spread: bucket.spread,
     }
 }
 
@@ -503,10 +542,16 @@ impl Writer {
         }
     }
 
-    /// Make the replica durable; returns the digest of what was stored.
-    fn finish(self, rt: &Handle) -> Result<Checksum, String> {
+    /// Make the replica durable; returns what was stored.
+    fn finish(self, rt: &Handle) -> Result<Confirmed, String> {
         match self {
-            Self::Here(w) => w.finish().map(|i| i.digest).map_err(|e| e.to_string()),
+            Self::Here(w) => {
+                let i = w.finish().map_err(|e| e.to_string())?;
+                Ok(Confirmed {
+                    digest: i.digest,
+                    crc32c: Some(i.crc32c),
+                })
+            }
             Self::There(w) => rt.block_on(w.finish()),
         }
     }
@@ -528,9 +573,20 @@ fn side_by_side<T: Send, R: Send>(items: Vec<T>, f: impl Fn(T) -> R + Sync) -> V
     })
 }
 
+/// Where one replica or shard of an open chunk goes.
+struct Slot {
+    disk: DiskId,
+    /// Shard number; for whole copies without meaning.
+    index: usize,
+    writer: Writer,
+    /// CRC32C of what was handed to the writer. Kept for shards only: whole
+    /// copies are compared with each other.
+    sent: u32,
+}
+
 struct OpenChunk {
     id: ChunkId,
-    writers: Vec<(DiskId, Writer)>,
+    slots: Vec<Slot>,
     len: u64,
 }
 
@@ -545,8 +601,10 @@ struct Sink {
     /// is finished.
     intent: Option<oneshot::Receiver<Result<(), S3Error>>>,
     policy: DurabilityPolicy,
+    /// Replicas or shards of each chunk.
     copies: usize,
     quorum: usize,
+    code: Option<erasure::Encoder>,
     chunk_size: u64,
     open: Option<OpenChunk>,
     chunks: Vec<ChunkRef>,
@@ -557,26 +615,32 @@ struct Sink {
 
 impl Sink {
     fn open_chunk(&self) -> Result<OpenChunk, S3Error> {
+        let code = self.code.as_ref().map(|e| e.code);
         let chunk = NewChunk {
             id: ChunkId::generate(),
             object: self.object_id,
             intent: self.intent_id,
-            max: self.chunk_size,
+            max: code.map_or(self.chunk_size, |c| shard_len(self.chunk_size, c.data)),
         };
-        let mut writers = Vec::with_capacity(self.copies);
+        let mut slots = Vec::with_capacity(self.copies);
         for c in candidates(&self.state, chunk.id, self.policy.spread) {
-            if writers.len() == self.copies {
+            if slots.len() == self.copies {
                 break;
             }
             match Writer::open(&self.state, &self.rt, &c, chunk) {
-                Ok(w) => writers.push((c.disk, w)),
+                Ok(writer) => slots.push(Slot {
+                    disk: c.disk,
+                    index: slots.len(),
+                    writer,
+                    sent: 0,
+                }),
                 Err(e) => tracing::warn!(error = %e, disk_id = %c.disk, "cannot create chunk"),
             }
         }
-        require(self.quorum, writers.len())?;
+        require(self.quorum, slots.len())?;
         Ok(OpenChunk {
             id: chunk.id,
-            writers,
+            slots,
             len: 0,
         })
     }
@@ -588,26 +652,44 @@ impl Sink {
                 Some(c) => c,
                 None => self.open_chunk()?,
             };
-            let room = usize::try_from(self.chunk_size - c.len).unwrap_or(usize::MAX);
+            let mut room = self.chunk_size - c.len;
+            if self.code.is_some() {
+                // Only the last stripe may be short, and batches are as long
+                // as stripes, so none has to be put together here.
+                if !c.len.is_multiple_of(STRIPE) {
+                    return Err(internal("data after an incomplete stripe"));
+                }
+                room = room.min(STRIPE);
+            }
+            let room = usize::try_from(room).unwrap_or(usize::MAX);
             let now = data.split_to(room.min(data.len()));
+            let units = match &mut self.code {
+                Some(e) => e.encode(&now).map_err(internal)?,
+                None => Vec::new(),
+            };
+            // What goes to a slot: its unit, or everything.
+            let piece = |index: usize| units.get(index).unwrap_or(&now).clone();
             let (mut here, mut there) = (Vec::new(), Vec::new());
-            for (disk, w) in &mut c.writers {
-                match w {
-                    Writer::Here(w) => here.push((*disk, w)),
-                    Writer::There(w) => there.push((*disk, &*w)),
+            for s in &mut c.slots {
+                let b = piece(s.index);
+                if !units.is_empty() {
+                    s.sent = crc32c::crc32c_append(s.sent, &b);
+                }
+                match &mut s.writer {
+                    Writer::Here(w) => here.push((s.disk, w, b)),
+                    Writer::There(w) => there.push((s.disk, &*w, b)),
                 }
             }
             // Other nodes receive the data while it is written here.
             let mut results = Vec::with_capacity(self.copies);
             if !there.is_empty() {
-                let sent = there.into_iter().map(|(disk, w)| {
-                    let now = now.clone();
-                    async move { (disk, w.write(now).await) }
-                });
+                let sent = there
+                    .into_iter()
+                    .map(|(disk, w, b)| async move { (disk, w.write(b).await) });
                 results.extend(self.rt.block_on(futures_util::future::join_all(sent)));
             }
-            let write = |(disk, w): (DiskId, &mut Box<ChunkWriter>)| {
-                (disk, w.write(&now).map_err(|e| e.to_string()))
+            let write = |(disk, w, b): (DiskId, &mut Box<ChunkWriter>, Bytes)| {
+                (disk, w.write(&b).map_err(|e| e.to_string()))
             };
             if now.len() >= PARALLEL / 4 {
                 results.extend(side_by_side(here, write).into_iter().flatten());
@@ -615,16 +697,16 @@ impl Sink {
                 results.extend(here.into_iter().map(write));
             }
             // A writer without a result has panicked.
-            c.writers
-                .retain(|(disk, _)| match results.iter().find(|(d, _)| d == disk) {
+            c.slots
+                .retain(|s| match results.iter().find(|(d, _)| *d == s.disk) {
                     Some((_, Ok(()))) => true,
                     Some((_, Err(e))) => {
-                        tracing::warn!(error = %e, disk_id = %disk, "chunk write failed");
+                        tracing::warn!(error = %e, disk_id = %s.disk, "chunk write failed");
                         false
                     }
                     None => false,
                 });
-            require(self.quorum, c.writers.len())?;
+            require(self.quorum, c.slots.len())?;
             c.len += now.len() as u64;
             if c.len == self.chunk_size {
                 self.close(c)?;
@@ -641,53 +723,89 @@ impl Sink {
             let committed = self.rt.block_on(intent);
             committed.map_err(|_| internal("intent task ended"))??;
         }
-        self.touched
-            .extend(c.writers.iter().map(|(d, _)| (*d, c.id)));
+        self.touched.extend(c.slots.iter().map(|s| (s.disk, c.id)));
         let (mut here, mut there) = (Vec::new(), Vec::new());
-        for (disk, w) in c.writers {
-            match w {
-                Writer::Here(w) => here.push((disk, w)),
-                Writer::There(w) => there.push((disk, w)),
+        for s in c.slots {
+            match s.writer {
+                Writer::Here(w) => here.push((s.index, s.disk, s.sent, w)),
+                Writer::There(w) => there.push((s.index, s.disk, s.sent, w)),
             }
         }
         if !there.is_empty() {
-            let ends = there.iter_mut().map(|(_, w)| w.end());
+            let ends = there.iter_mut().map(|(.., w)| w.end());
             self.rt.block_on(futures_util::future::join_all(ends));
         }
-        let done = side_by_side(here, |(disk, w)| {
-            let r = w.finish().map(|i| i.digest).map_err(|e| e.to_string());
-            (disk, r)
+        let coded = self.code.is_some();
+        let check = |sent: u32, digest: Checksum, crc32c: Option<u32>| {
+            if coded && crc32c != Some(sent) {
+                return Err("the shard is not what was sent".to_string());
+            }
+            Ok(digest)
+        };
+        let done = side_by_side(here, |(index, disk, sent, w)| {
+            let r = w.finish().map_err(|e| e.to_string());
+            (
+                index,
+                disk,
+                r.and_then(|i| check(sent, i.digest, Some(i.crc32c))),
+            )
         });
         let mut results: Vec<_> = done.into_iter().flatten().collect();
         if !there.is_empty() {
-            let answers = there
-                .into_iter()
-                .map(|(disk, w)| async move { (disk, w.finish().await) });
+            let answers = there.into_iter().map(|(index, disk, sent, w)| async move {
+                let r = w.finish().await;
+                (index, disk, r.and_then(|s| check(sent, s.digest, s.crc32c)))
+            });
             let answers = futures_util::future::join_all(answers);
             results.extend(self.rt.block_on(answers));
         }
-        let mut digest: Option<Checksum> = None;
-        let mut replicas = Vec::new();
-        for (disk_id, r) in results {
+        let mut durable = Vec::with_capacity(results.len());
+        for (index, disk, r) in results {
             match r {
-                Ok(d) if digest.as_ref().is_none_or(|have| *have == d) => {
-                    digest = Some(d);
-                    replicas.push(self.state.target(disk_id));
-                }
-                Ok(_) => tracing::error!(%disk_id, "a replica stored different bytes"),
-                Err(e) => tracing::warn!(error = %e, %disk_id, "chunk not durable"),
+                Ok(digest) => durable.push((index, disk, digest)),
+                Err(e) => tracing::warn!(error = %e, disk_id = %disk, "chunk not durable"),
             }
         }
-        require(self.quorum, replicas.len())?;
-        if let Some(digest) = digest {
-            self.chunks.push(ChunkRef {
-                chunk_id: c.id,
-                offset: self.chunks.last().map_or(0, |p| p.offset + p.len),
-                len: c.len,
-                digest,
-                layout: ChunkLayout::Replicated { replicas },
-            });
-        }
+        let (digest, layout) = match &self.code {
+            Some(e) => {
+                require(self.quorum, durable.len())?;
+                let mut shards = vec![None; e.code.width()];
+                for (index, disk, digest) in durable {
+                    let target = self.state.target(disk);
+                    shards[index] = Some(Shard { target, digest });
+                }
+                let digest = erasure::shards_digest(&shards);
+                let layout = ChunkLayout::ErasureCoded {
+                    shard_len: shard_len(c.len, e.code.data),
+                    shards,
+                };
+                (digest, layout)
+            }
+            None => {
+                let Some((.., digest)) = durable.first().cloned() else {
+                    return require(self.quorum, 0);
+                };
+                durable.retain(|(_, disk, d)| {
+                    if *d != digest {
+                        tracing::error!(disk_id = %disk, "a replica stored different bytes");
+                    }
+                    *d == digest
+                });
+                require(self.quorum, durable.len())?;
+                let replicas = durable
+                    .iter()
+                    .map(|(_, disk, _)| self.state.target(*disk))
+                    .collect();
+                (digest, ChunkLayout::Replicated { replicas })
+            }
+        };
+        self.chunks.push(ChunkRef {
+            chunk_id: c.id,
+            offset: self.chunks.last().map_or(0, |p| p.offset + p.len),
+            len: c.len,
+            digest,
+            layout,
+        });
         Ok(())
     }
 
@@ -840,19 +958,12 @@ async fn store(
     intent: oneshot::Receiver<Result<(), S3Error>>,
     policy: DurabilityPolicy,
 ) -> Result<Stored, (S3Error, bool)> {
-    let Redundancy::Replicated {
-        copies,
-        write_quorum,
-    } = policy.redundancy
-    else {
-        let e = S3Error::new(
-            Code::NotImplemented,
-            "erasure-coded buckets are not implemented",
-        );
-        return Err((e, true));
-    };
-    let (copies, quorum) = (usize::from(copies), usize::from(write_quorum));
-    if (1..=PACK_MAX).contains(&source.len()) {
+    let code = Erasure::of(policy).map_err(|e| (internal(e), true))?;
+    let (copies, quorum) = (
+        usize::from(policy.width()),
+        usize::from(policy.write_quorum()),
+    );
+    if code.is_none() && (1..=PACK_MAX).contains(&source.len()) {
         let wanted = (copies, quorum);
         return store_small(state, source, object_id, intent_id, intent, policy, wanted).await;
     }
@@ -869,6 +980,7 @@ async fn store(
             policy,
             copies,
             quorum,
+            code: code.map(erasure::Encoder::new),
             chunk_size: chunk_size(source.len()),
             open: None,
             chunks: Vec::new(),
@@ -1252,7 +1364,7 @@ pub async fn put(
     tokio::spawn(async move {
         let new = NewObject {
             object_id: ObjectId::generate(),
-            policy: bucket.default_policy,
+            policy: policy_for(&state, bucket.default_policy, source.len()),
             at: state.clock.now(),
             attributes,
         };
@@ -1346,37 +1458,67 @@ pub async fn upload(
 
 // ------------------------------------------------------------- bytes out
 
+/// Consecutive bytes that lie in one file.
 #[derive(Debug, Clone)]
 struct Piece {
     chunk: Arc<ChunkRef>,
+    code: Option<Erasure>,
     offset: u64,
     len: u64,
 }
 
-/// Where the current chunk is being read from, and which replicas failed.
-#[derive(Debug, Default)]
-struct Cursor {
-    open: Option<(ChunkId, DiskId, Replica)>,
-    failed: Vec<(ChunkId, DiskId)>,
+/// A file that holds a piece.
+struct File {
+    disk: DiskId,
+    /// Offset of the piece in it.
+    at: u64,
+    /// Length and digest of the whole file.
+    whole: (u64, Checksum),
 }
 
-#[derive(Debug)]
-enum Replica {
-    Here(Box<ChunkReader>),
-    There(Arc<Peer>),
+impl Piece {
+    fn files(&self) -> Vec<File> {
+        match (&self.chunk.layout, self.code) {
+            (ChunkLayout::Replicated { replicas }, _) => replicas
+                .iter()
+                .map(|t| File {
+                    disk: t.disk_id,
+                    at: self.offset,
+                    whole: (self.chunk.len, self.chunk.digest.clone()),
+                })
+                .collect(),
+            (ChunkLayout::ErasureCoded { shard_len, shards }, Some(code)) => {
+                let p = code.find(self.chunk.len, self.offset);
+                let shard = shards.get(p.shard).and_then(Option::as_ref);
+                let file = shard.map(|s| File {
+                    disk: s.target.disk_id,
+                    at: p.at,
+                    whole: (*shard_len, s.digest.clone()),
+                });
+                file.into_iter().collect()
+            }
+            _ => Vec::new(),
+        }
+    }
 }
 
-type ReadJob = JoinHandle<(Cursor, Result<Bytes, S3Error>)>;
+/// Files that turned out to be missing or damaged during one transfer.
+type Failed = Arc<std::sync::Mutex<Vec<(ChunkId, DiskId)>>>;
+
+fn has_failed(failed: &Failed, chunk: ChunkId, disk: DiskId) -> bool {
+    failed.lock().is_ok_and(|f| f.contains(&(chunk, disk)))
+}
 
 /// Streams a byte range of an object, verifying every block. A replica that
-/// is missing or damaged is skipped in favour of the next one. While one
-/// piece is being sent, the next one is already being read.
+/// is missing or damaged is skipped in favour of the next one, a shard is
+/// computed from the others. While one piece is being sent, the next is
+/// already being read.
 #[derive(Debug)]
 pub struct ObjectReader {
     state: Arc<AppState>,
     pieces: std::collections::VecDeque<Piece>,
-    cursor: Option<Cursor>,
-    job: Option<ReadJob>,
+    failed: Failed,
+    jobs: std::collections::VecDeque<JoinHandle<Result<Bytes, S3Error>>>,
     pub remaining: u64,
 }
 
@@ -1384,15 +1526,20 @@ impl ObjectReader {
     pub fn new(state: Arc<AppState>, data: &ObjectData, start: u64, len: u64) -> Self {
         let (mut pieces, mut base) = (std::collections::VecDeque::new(), 0u64);
         let end = start + len;
+        // An unknown code leads to pieces without files, which fail.
+        let code = Erasure::of(data.manifest.policy).ok().flatten();
         for c in data.manifest.parts.iter().flat_map(|p| &p.chunks) {
             let (mut from, to) = (start.max(base), end.min(base + c.len));
             if from < to {
                 let chunk = Arc::new(c.clone());
                 while from < to {
-                    let len = (to - from).min(BATCH as u64);
+                    let offset = from - base;
+                    let most = code.map_or(BATCH as u64, |e| e.find(c.len, offset).len);
+                    let len = (to - from).min(most);
                     pieces.push_back(Piece {
                         chunk: chunk.clone(),
-                        offset: from - base,
+                        code,
+                        offset,
                         len,
                     });
                     from += len;
@@ -1403,54 +1550,47 @@ impl ObjectReader {
         Self {
             state,
             pieces,
-            cursor: Some(Cursor::default()),
-            job: None,
+            failed: Failed::default(),
+            jobs: std::collections::VecDeque::new(),
             remaining: len,
         }
     }
 
-    /// Begin reading the next piece from disk or from another node.
+    /// Begin reading the next pieces, about one batch ahead.
     fn start(&mut self) {
-        if self.job.is_some() || self.pieces.is_empty() {
-            return;
+        while let Some(p) = self.pieces.front() {
+            let most = p.code.map_or(1, |c| usize::from(c.data));
+            if self.jobs.len() >= most {
+                return;
+            }
+            let (state, failed) = (self.state.clone(), self.failed.clone());
+            if let Some(p) = self.pieces.pop_front() {
+                let job = async move { read_piece(&state, &p, &failed).await };
+                self.jobs.push_back(tokio::spawn(job));
+            }
         }
-        let (Some(mut cursor), Some(p)) = (self.cursor.take(), self.pieces.pop_front()) else {
-            return;
-        };
-        let (state, rt) = (self.state.clone(), Handle::current());
-        self.job = Some(tokio::task::spawn_blocking(move || {
-            let r = read_piece(&state, &rt, &p, &mut cursor);
-            (cursor, r)
-        }));
     }
 
     /// The next piece, at most [`BATCH`] bytes.
     pub async fn next(&mut self) -> Option<Result<Bytes, S3Error>> {
-        if self.job.is_none()
-            && let Some(Piece { chunk, offset, len }) = self.pieces.front()
-            && let ChunkLayout::Inline { payload } = &chunk.layout
+        if self.jobs.is_empty()
+            && let Some(p) = self.pieces.front()
         {
-            let r = inline_piece(chunk, payload, *offset, *len);
-            self.remaining -= *len;
-            self.pieces.pop_front();
-            return Some(r);
-        }
-        if self.job.is_none()
-            && let Some(b) = self
-                .pieces
-                .front()
-                .and_then(|p| from_memory(&self.state, p))
-        {
-            self.pieces.pop_front();
-            self.remaining -= b.len() as u64;
-            return Some(Ok(b));
+            let at_once = match &p.chunk.layout {
+                ChunkLayout::Inline { payload } => {
+                    Some(inline_piece(&p.chunk, payload, p.offset, p.len))
+                }
+                _ => from_memory(&self.state, p).map(Ok),
+            };
+            if let Some(r) = at_once {
+                self.remaining -= p.len;
+                self.pieces.pop_front();
+                return Some(r);
+            }
         }
         self.start();
-        let r = match self.job.take()?.await {
-            Ok((cursor, r)) => {
-                self.cursor = Some(cursor);
-                r
-            }
+        let r = match self.jobs.pop_front()?.await {
+            Ok(r) => r,
             Err(e) => Err(internal(e)),
         };
         match &r {
@@ -1458,7 +1598,10 @@ impl ObjectReader {
                 self.remaining -= b.len() as u64;
                 self.start();
             }
-            Err(_) => self.pieces.clear(),
+            Err(_) => {
+                self.pieces.clear();
+                self.jobs.clear();
+            }
         }
         Some(r)
     }
@@ -1496,101 +1639,147 @@ fn inline_piece(c: &ChunkRef, payload: &Bytes, offset: u64, len: u64) -> Result<
 /// Largest piece that is checked and copied without a thread of its own.
 const AT_ONCE: u64 = 256 * 1024;
 
-/// A piece of a chunk that was read recently and is still in memory. Handing
+/// A piece of a file that was read recently and is still in memory. Handing
 /// such a read to another thread costs more than the read itself.
 fn from_memory(state: &AppState, p: &Piece) -> Option<Bytes> {
-    let ChunkLayout::Replicated { replicas } = &p.chunk.layout else {
-        return None;
-    };
     if p.len > AT_ONCE {
         return None;
     }
-    replicas.iter().find_map(|t| {
-        let Place::Here(i) = locate(state, t.disk_id)? else {
+    p.files().into_iter().find_map(|f| {
+        let Place::Here(i) = locate(state, f.disk)? else {
             return None;
         };
         let r = state.stores[i].already_open(p.chunk.chunk_id)?;
-        if r.len() != p.chunk.len || r.digest() != p.chunk.digest {
+        if (r.len(), r.digest()) != f.whole {
             return None;
         }
-        r.read_from_memory(p.offset, p.len)
+        r.read_from_memory(f.at, p.len)
     })
 }
 
-/// Open some replica that has not failed yet, preferring this node's own.
-fn open_replica(
-    state: &AppState,
-    chunk: &ChunkRef,
-    failed: &mut Vec<(ChunkId, DiskId)>,
-) -> Result<(DiskId, Replica), S3Error> {
-    let ChunkLayout::Replicated { replicas } = &chunk.layout else {
-        return Err(internal("unsupported chunk layout"));
-    };
-    let id = chunk.chunk_id;
-    let mut places: Vec<_> = replicas
-        .iter()
-        .filter(|t| !failed.contains(&(id, t.disk_id)))
-        .filter_map(|t| Some((t.disk_id, locate(state, t.disk_id)?)))
-        .collect();
-    places.sort_by_key(|(_, p)| match p {
-        Place::Here(_) => 0,
-        Place::There(p) if p.is_alive() => 1,
-        Place::There(_) => 2,
-    });
-    for (disk, place) in places {
-        let i = match place {
-            Place::There(p) => return Ok((disk, Replica::There(p))),
-            Place::Here(i) => i,
-        };
-        match state.stores[i].open_shared(id) {
-            Ok(r) if r.len() == chunk.len && r.digest() == chunk.digest => {
-                return Ok((disk, Replica::Here(Box::new(r))));
-            }
-            Ok(_) => {
-                tracing::error!(chunk_id = %id, disk_id = %disk, "chunk does not match its manifest");
-            }
-            Err(e) => tracing::error!(error = %e, disk_id = %disk, "replica unreadable"),
+/// Read `len` bytes of a file, on this node or on another.
+async fn read_file(
+    state: &Arc<AppState>,
+    chunk: ChunkId,
+    f: File,
+    len: u64,
+) -> Result<Bytes, String> {
+    match locate(state, f.disk).ok_or("the disk cannot be reached")? {
+        Place::There(peer) => {
+            let r = peer.read_chunk(f.disk, chunk, f.at, len).await;
+            r.map_err(|e| e.to_string())
         }
-        failed.push((id, disk));
-    }
-    Err(internal(format!("no readable replica of chunk {id}")))
-}
-
-fn read_piece(
-    state: &AppState,
-    rt: &Handle,
-    p: &Piece,
-    cursor: &mut Cursor,
-) -> Result<Bytes, S3Error> {
-    let id = p.chunk.chunk_id;
-    loop {
-        let (disk, replica) = match cursor.open.take() {
-            Some((c, d, r)) if c == id => (d, r),
-            _ => open_replica(state, &p.chunk, &mut cursor.failed)?,
-        };
-        let r = match &replica {
-            Replica::Here(r) => r.read(p.offset, p.len).map_err(|e| e.to_string()),
-            Replica::There(peer) => rt
-                .block_on(peer.read_chunk(disk, id, p.offset, p.len))
-                .map_err(|e| e.to_string()),
-        };
-        match r {
-            Ok(b) => {
-                cursor.open = Some((id, disk, replica));
-                return Ok(b);
-            }
-            Err(e) => {
-                tracing::error!(error = %e, disk_id = %disk, "replica failed");
-                if let Some(Place::Here(i)) = locate(state, disk) {
-                    state.stores[i].forget(id);
+        Place::Here(i) => {
+            let s = state.clone();
+            let read = move || {
+                let r = s.stores[i].open_shared(chunk).map_err(|e| e.to_string())?;
+                if (r.len(), r.digest()) != f.whole {
+                    return Err("the file does not match its manifest".into());
                 }
-                cursor.failed.push((id, disk));
-            }
+                r.read(f.at, len).map_err(|e| {
+                    s.stores[i].forget(chunk);
+                    e.to_string()
+                })
+            };
+            let r = tokio::task::spawn_blocking(read).await;
+            r.map_err(|e| e.to_string())?
         }
     }
 }
 
-/// Copy a chunk to `to` (which must not hold it) and return its digest.
+/// This node's own disks first, then nodes that answer.
+fn nearness(state: &AppState, disk: DiskId) -> u8 {
+    match locate(state, disk) {
+        Some(Place::Here(_)) => 0,
+        Some(Place::There(p)) if p.is_alive() => 1,
+        Some(Place::There(_)) => 2,
+        None => 3,
+    }
+}
+
+async fn read_piece(state: &Arc<AppState>, p: &Piece, failed: &Failed) -> Result<Bytes, S3Error> {
+    let id = p.chunk.chunk_id;
+    let mut files = p.files();
+    files.sort_by_cached_key(|f| nearness(state, f.disk));
+    for f in files {
+        let disk = f.disk;
+        if has_failed(failed, id, disk) {
+            continue;
+        }
+        match read_file(state, id, f, p.len).await {
+            Ok(b) => return Ok(b),
+            Err(e) => {
+                tracing::error!(error = %e, disk_id = %disk, chunk_id = %id, "cannot read a chunk file");
+                if let Ok(mut f) = failed.lock() {
+                    f.push((id, disk));
+                }
+            }
+        }
+    }
+    let Some(code) = p.code else {
+        return Err(internal(format!("no readable replica of chunk {id}")));
+    };
+    let pos = code.find(p.chunk.len, p.offset);
+    let unit = restore_unit(state, &p.chunk, code, p.offset, pos.shard, failed).await?;
+    let at = pos.at - code.stripe(p.chunk.len, p.offset).at;
+    let at = usize::try_from(at).map_err(internal)?;
+    let len = usize::try_from(p.len).map_err(internal)?;
+    Ok(unit.slice(at..at + len))
+}
+
+/// Compute one unit of the stripe at `offset` from those of other shards.
+async fn restore_unit(
+    state: &Arc<AppState>,
+    chunk: &ChunkRef,
+    code: Erasure,
+    offset: u64,
+    wanted: usize,
+    failed: &Failed,
+) -> Result<Bytes, S3Error> {
+    let id = chunk.chunk_id;
+    let ChunkLayout::ErasureCoded { shard_len, shards } = &chunk.layout else {
+        return Err(internal("the chunk is not erasure-coded"));
+    };
+    let stripe = code.stripe(chunk.len, offset);
+    let mut others: Vec<_> = shards
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| Some((i, s.as_ref()?)))
+        .filter(|(i, s)| *i != wanted && !has_failed(failed, id, s.target.disk_id))
+        .collect();
+    others.sort_by_cached_key(|(_, s)| nearness(state, s.target.disk_id));
+    let (mut others, need) = (others.into_iter(), usize::from(code.data));
+    let mut have = Vec::with_capacity(need);
+    while have.len() < need {
+        let round: Vec<_> = others.by_ref().take(need - have.len()).collect();
+        if round.is_empty() {
+            return Err(internal(format!("too few readable shards of chunk {id}")));
+        }
+        let reads = round.into_iter().map(|(i, s)| async move {
+            let f = File {
+                disk: s.target.disk_id,
+                at: stripe.at,
+                whole: (*shard_len, s.digest.clone()),
+            };
+            (i, f.disk, read_file(state, id, f, stripe.unit).await)
+        });
+        for (i, disk, r) in futures_util::future::join_all(reads).await {
+            match r {
+                Ok(b) => have.push((i, b)),
+                Err(e) => {
+                    tracing::error!(error = %e, disk_id = %disk, chunk_id = %id, "cannot read a shard");
+                    if let Ok(mut f) = failed.lock() {
+                        f.push((id, disk));
+                    }
+                }
+            }
+        }
+    }
+    let unit = tokio::task::spawn_blocking(move || erasure::restore(code, &have, wanted));
+    unit.await.map_err(internal)?.map_err(internal)
+}
+
+/// Copy a chunk to `to` (which must not hold it) and check the digest.
 /// Used by repair; the source replicas are verified while being read.
 pub fn copy_chunk(
     state: &Arc<AppState>,
@@ -1606,23 +1795,56 @@ pub fn copy_chunk(
         max: chunk.len,
     };
     let mut w = Writer::open(state, rt, to, new)?;
-    let mut cursor = Cursor::default();
+    let failed = Failed::default();
     let chunk = Arc::new(chunk.clone());
     let mut offset = 0;
     while offset < chunk.len {
         let p = Piece {
             chunk: chunk.clone(),
+            code: None,
             offset,
             len: (chunk.len - offset).min(BATCH as u64),
         };
-        let b = read_piece(state, rt, &p, &mut cursor).map_err(|e| e.message)?;
-        w.write(rt, &b)?;
+        let b = rt.block_on(read_piece(state, &p, &failed));
+        w.write(rt, &b.map_err(|e| e.message)?)?;
         offset += p.len;
     }
-    if w.finish(rt)? != chunk.digest {
+    if w.finish(rt)?.digest != chunk.digest {
         return Err("the copy differs from the original".into());
     }
     Ok(())
+}
+
+/// Compute shard `index` from the others and store it on `to`.
+pub fn restore_shard(
+    state: &Arc<AppState>,
+    rt: &Handle,
+    (chunk, code): (&ChunkRef, Erasure),
+    index: usize,
+    object: ObjectId,
+    to: &Candidate,
+) -> Result<Checksum, String> {
+    let new = NewChunk {
+        id: chunk.chunk_id,
+        object,
+        intent: IntentId::generate(),
+        max: shard_len(chunk.len, code.data),
+    };
+    let mut w = Writer::open(state, rt, to, new)?;
+    let failed = Failed::default();
+    let (mut offset, mut sent) = (0, 0);
+    while offset < chunk.len {
+        let unit = rt.block_on(restore_unit(state, chunk, code, offset, index, &failed));
+        let unit = unit.map_err(|e| e.message)?;
+        sent = crc32c::crc32c_append(sent, &unit);
+        w.write(rt, &unit)?;
+        offset += STRIPE;
+    }
+    let stored = w.finish(rt)?;
+    if stored.crc32c != Some(sent) {
+        return Err("the shard is not what was sent".into());
+    }
+    Ok(stored.digest)
 }
 
 #[cfg(test)]

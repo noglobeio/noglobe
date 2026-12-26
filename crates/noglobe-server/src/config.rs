@@ -37,12 +37,16 @@ pub struct StorageConfig {
     /// from the disks, 1 to 24. Downloads that were already running when the
     /// object was deleted can finish in this time. The same on every node.
     pub keep_deleted_hours: u8,
+    /// Store objects over 1 MiB as shards instead of three copies when four or
+    /// more nodes can be reached.
+    pub erasure_coding: bool,
 }
 
 impl Default for StorageConfig {
     fn default() -> Self {
         Self {
             keep_deleted_hours: 24,
+            erasure_coding: true,
         }
     }
 }

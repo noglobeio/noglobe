@@ -258,8 +258,7 @@ impl Peer {
                 .send(me.http.put(url).body(reqwest::Body::wrap_stream(body)))
                 .await?;
             let bytes = r.bytes().await.map_err(|e| me.error(&e))?;
-            postcard::from_bytes::<Checksum>(&bytes)
-                .map_err(|e| CallError::Transport(me.id, e.to_string()))
+            Confirmed::decode(&bytes).map_err(|e| CallError::Transport(me.id, e.to_string()))
         });
         RemoteWriter {
             tx: Some(tx),
@@ -318,11 +317,31 @@ pub struct NewChunk {
     pub max: u64,
 }
 
+/// What a node made durable, as it saw it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Confirmed {
+    pub digest: Checksum,
+    /// Not reported by nodes of version 0.1.
+    pub crc32c: Option<u32>,
+}
+
+impl Confirmed {
+    fn decode(b: &[u8]) -> Result<Self, postcard::Error> {
+        let (digest, rest) = postcard::take_from_bytes(b)?;
+        let crc32c = if rest.is_empty() {
+            None
+        } else {
+            Some(postcard::from_bytes(rest)?)
+        };
+        Ok(Self { digest, crc32c })
+    }
+}
+
 /// A replica being streamed to another node.
 #[derive(Debug)]
 pub struct RemoteWriter {
     tx: Option<tokio::sync::mpsc::Sender<Bytes>>,
-    task: Option<tokio::task::JoinHandle<Result<Checksum, CallError>>>,
+    task: Option<tokio::task::JoinHandle<Result<Confirmed, CallError>>>,
 }
 
 impl RemoteWriter {
@@ -350,7 +369,7 @@ impl RemoteWriter {
     }
 
     /// Wait until the peer reports the replica durable.
-    pub async fn finish(mut self) -> Result<Checksum, String> {
+    pub async fn finish(mut self) -> Result<Confirmed, String> {
         if self.tx.is_some() {
             self.end().await;
         }
@@ -980,7 +999,8 @@ async fn put_chunk(
         w = on_disk(move || write_all(w, &batch)).await?;
     }
     let info = on_disk(move || w.finish()).await?;
-    encode(&info.digest)
+    // Older nodes read the digest and ignore what follows.
+    encode(&(info.digest, info.crc32c))
 }
 
 fn write_all(mut w: ChunkWriter, batch: &[Bytes]) -> Result<ChunkWriter, ChunkError> {

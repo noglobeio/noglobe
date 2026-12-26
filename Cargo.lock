@@ -900,6 +900,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4bdf85a5bc8b49a7a104626cda0d7687a65acf630529b5486b88f92a0d1160c1"
 
 [[package]]
+name = "fixedbitset"
+version = "0.5.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5905ec755cc8386d7928353e4d356d2be3e89e81e5ca01fe630a1ca4d08dc175"
+
+[[package]]
 name = "fnv"
 version = "1.0.7"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1539,7 +1545,7 @@ dependencies = [
 
 [[package]]
 name = "noglobe-chunk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "bytes",
@@ -1550,6 +1556,7 @@ dependencies = [
  "noglobe-disk",
  "proptest",
  "redb",
+ "reed-solomon-simd",
  "rustix",
  "tempfile",
  "thiserror",
@@ -1558,7 +1565,7 @@ dependencies = [
 
 [[package]]
 name = "noglobe-cli"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -1576,11 +1583,11 @@ dependencies = [
 
 [[package]]
 name = "noglobe-console"
-version = "0.1.0"
+version = "0.2.0"
 
 [[package]]
 name = "noglobe-core"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "proptest",
@@ -1592,7 +1599,7 @@ dependencies = [
 
 [[package]]
 name = "noglobe-disk"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "crc32c",
@@ -1608,7 +1615,7 @@ dependencies = [
 
 [[package]]
 name = "noglobe-iam"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1631,7 +1638,7 @@ dependencies = [
 
 [[package]]
 name = "noglobe-meta"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "blake3",
  "bytes",
@@ -1654,7 +1661,7 @@ dependencies = [
 
 [[package]]
 name = "noglobe-s3"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "bytes",
  "crc32c",
@@ -1675,7 +1682,7 @@ dependencies = [
 
 [[package]]
 name = "noglobe-server"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -1683,6 +1690,7 @@ dependencies = [
  "blake3",
  "bytes",
  "clap",
+ "crc32c",
  "data-encoding",
  "futures-util",
  "hmac",
@@ -2203,6 +2211,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "readme-rustdocifier"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "08ad765b21a08b1a8e5cdce052719188a23772bcbefb3c439f0baaf62c56ceac"
+
+[[package]]
 name = "redb"
 version = "5.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2218,6 +2232,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed2bf2547551a7053d6fdfafda3f938979645c44812fbfcda098faae3f1a362d"
 dependencies = [
  "bitflags",
+]
+
+[[package]]
+name = "reed-solomon-simd"
+version = "3.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cffef0520d30fbd4151fb20e262947ae47fb0ab276a744a19b6398438105a072"
+dependencies = [
+ "cpufeatures 0.2.17",
+ "fixedbitset",
+ "once_cell",
+ "readme-rustdocifier",
 ]
 
 [[package]]
@@ -2439,7 +2465,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "s3-load"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "anyhow",
  "bytes",

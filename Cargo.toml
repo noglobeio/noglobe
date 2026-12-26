@@ -14,12 +14,13 @@ members = [
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2024"
 rust-version = "1.89"
 publish = false
 
 [workspace.dependencies]
+reed-solomon-simd = "3.1"
 unicode-normalization = "0.1"
 unicode-security = "0.1"
 # internal

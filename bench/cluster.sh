@@ -11,6 +11,7 @@
 #   minio    erasure coding, 2 data + 2 parity
 #   rustfs   erasure coding, 2 data + 2 parity
 # Results: results/cluster.jsonl
+# SIZES=none measures only 16 MiB objects, SIZES="4096" those and 4 KiB.
 cd "$(dirname "$0")"
 export LIB=1
 . ./run.sh
@@ -104,12 +105,13 @@ measure() { # system, op, size, connections, seconds
 
 for system in "$@"; do
   start_cluster "$system" || { echo "$system did not start"; continue; }
-  for size in 4096 65536 1048576; do
+  [ "$SIZES" = none ] || for size in ${SIZES-4096 65536 1048576}; do
     measure "$system" put $size 32,256 5
     measure "$system" get $size 32,256 5
   done
   measure "$system" put 16777216 16 5
   measure "$system" get 16777216 16 5
+  [ -n "$SIZES" ] && continue # a quick look without the lost node
   for i in 1 2 3 4; do
     docker inspect -f "$system n$i: running={{.State.Running}} out_of_memory={{.State.OOMKilled}}" "bench-n$i"
     docker stats --no-stream --format "$system n$i: memory {{.MemUsage}}" "bench-n$i"

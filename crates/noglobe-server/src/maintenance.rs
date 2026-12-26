@@ -8,8 +8,10 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use noglobe_chunk::erasure::Code;
+use noglobe_core::id::ObjectId;
 use noglobe_core::id::{ChunkId, DiskId, IntentId};
-use noglobe_core::manifest::{ChunkLayout, ChunkRef, VersionBody};
+use noglobe_core::manifest::{ChunkLayout, ChunkRef, Shard, VersionBody};
 use noglobe_core::time::Timestamp;
 use noglobe_core::topology::FailureDomainLevel;
 use noglobe_meta::apply::{DiskRef, GC_DELAY_NANOS, GcEntry, missing_replicas};
@@ -19,6 +21,7 @@ use tokio::runtime::Handle;
 use crate::cluster::{chunks_by_intent, verified};
 use crate::objects::{
     Candidate, Place, candidates, copy_chunk, locate, remove_replica, remove_replicas,
+    restore_shard,
 };
 use crate::state::AppState;
 
@@ -279,6 +282,10 @@ async fn repair_chunk(
     };
     let missing = missing_replicas(&chunk, policy);
     let targets = vacant(state, &chunk, policy.spread);
+    if let Some(code) = Code::of(policy)? {
+        let targets = targets.into_iter().take(missing).collect();
+        return repair_shards(state, (&chunk, code), object, owner, targets).await;
+    }
     let mut add = Vec::new();
     for to in targets.into_iter().take(missing) {
         let (s, rt, c, t) = (state.clone(), Handle::current(), chunk.clone(), to.clone());
@@ -317,10 +324,65 @@ async fn repair_chunk(
     Ok(true)
 }
 
+/// Compute missing shards again and store them on `targets`.
+async fn repair_shards(
+    state: &Arc<AppState>,
+    (chunk, code): (&ChunkRef, Code),
+    object: ObjectId,
+    owner: &DiskRef,
+    targets: Vec<Candidate>,
+) -> anyhow::Result<bool> {
+    let ChunkLayout::ErasureCoded { shards, .. } = &chunk.layout else {
+        return Ok(false);
+    };
+    let lost = (0..code.width()).filter(|i| shards.get(*i).is_some_and(Option::is_none));
+    let (id, mut repaired) = (chunk.chunk_id, false);
+    for (index, to) in lost.zip(targets) {
+        let (s, rt, c, t) = (state.clone(), Handle::current(), chunk.clone(), to.clone());
+        let job = move || {
+            // A shard whose confirmation got lost may be there. Nothing refers
+            // to it, and it may be another one than this.
+            if !remove_replica(&s, &rt, t.disk, id) {
+                return Err("an unfinished shard is in the way".into());
+            }
+            restore_shard(&s, &rt, (&c, code), index, object, &t)
+        };
+        let digest = match tokio::task::spawn_blocking(job).await? {
+            Ok(d) => d,
+            Err(e) => {
+                tracing::warn!(chunk_id = %id, disk_id = %to.disk, error = %e, "cannot restore a shard");
+                continue;
+            }
+        };
+        let place = Command::PlaceShard {
+            bucket: owner.bucket.clone(),
+            key: owner.key.clone(),
+            chunk_id: id,
+            index: u8::try_from(index)?,
+            shard: Shard {
+                target: state.target(to.disk),
+                digest,
+            },
+        };
+        if state.meta.write(place).await?.is_err() {
+            // Deleted or replaced in the meantime: nobody needs the shard.
+            let (s, rt) = (state.clone(), Handle::current());
+            tokio::task::spawn_blocking(move || remove_replica(&s, &rt, to.disk, id)).await?;
+            return Ok(false);
+        }
+        repaired = true;
+    }
+    Ok(repaired)
+}
+
 /// Candidates that hold no replica yet and keep the policy's spread.
 fn vacant(state: &AppState, chunk: &ChunkRef, spread: FailureDomainLevel) -> Vec<Candidate> {
-    let ChunkLayout::Replicated { replicas } = &chunk.layout else {
-        return Vec::new();
+    let replicas: Vec<_> = match &chunk.layout {
+        ChunkLayout::Replicated { replicas } => replicas.clone(),
+        ChunkLayout::ErasureCoded { shards, .. } => {
+            shards.iter().flatten().map(|s| s.target).collect()
+        }
+        ChunkLayout::Inline { .. } => return Vec::new(),
     };
     let mut free = candidates(state, chunk.chunk_id, FailureDomainLevel::Disk);
     let taken: Vec<_> = free
@@ -349,7 +411,7 @@ fn place(
     state: &Arc<AppState>,
     rt: &Handle,
     chunk: &ChunkRef,
-    object: noglobe_core::id::ObjectId,
+    object: ObjectId,
     to: &Candidate,
 ) -> Result<(), String> {
     let existing = match locate(state, to.disk).ok_or("the disk is gone")? {

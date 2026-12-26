@@ -1212,7 +1212,8 @@ async fn create_upload(c: &Call, b: BucketName, k: ObjectKey) -> Outcome {
         bucket: b,
         key: k,
         initiated_at: c.state.clock.now(),
-        policy: rec.default_policy,
+        // Parts are large, all but the last at least 5 MiB.
+        policy: objects::policy_for(&c.state, rec.default_policy, u64::MAX),
         content_type: a.content_type,
         user_metadata: a.user_metadata,
         headers: a.headers,

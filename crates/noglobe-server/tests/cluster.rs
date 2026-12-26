@@ -61,10 +61,14 @@ struct Lab {
 
 impl Lab {
     async fn new() -> Self {
+        Self::with(3).await
+    }
+
+    async fn with(nodes: u64) -> Self {
         let dir = tempfile::tempdir().unwrap();
-        certs(dir.path(), 3);
+        certs(dir.path(), nodes);
         let cluster_id = ClusterId::generate();
-        let ports: Vec<_> = (0..3).map(|_| free_port()).collect();
+        let ports: Vec<_> = (0..nodes).map(|_| free_port()).collect();
         let peers: String = ports
             .iter()
             .enumerate()
@@ -259,6 +263,191 @@ async fn a_cluster_replicates_survives_a_node_and_heals() {
     assert_eq!(g.status, StatusCode::SERVICE_UNAVAILABLE, "{}", g.text());
     n1.stop().await;
     drop(lab.dir);
+}
+
+/// Shards each chunk of the object has; panics if it is stored as copies.
+async fn shards(s: &AppState, key: &str) -> Vec<usize> {
+    let d = manifest(s, key).await;
+    let chunks = d.manifest.parts.iter().flat_map(|p| &p.chunks);
+    chunks
+        .map(|c| match &c.layout {
+            ChunkLayout::ErasureCoded { shards, .. } => shards.iter().flatten().count(),
+            _ => panic!("not erasure-coded"),
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn large_objects_are_erasure_coded_and_survive_two_nodes() {
+    let lab = Lab::with(4).await;
+    let (n1, n2, n3, n4) = tokio::join!(lab.start(1), lab.start(2), lab.start(3), lab.start(4));
+    let c1 = key(&n1.state, "root", None).await;
+    let (c2, c3, c4) = (on(&c1, &n2), on(&c1, &n3), on(&c1, &n4));
+    c1.put("/bkt", b"").await;
+    eventually("all nodes see each other", async || {
+        [&n1, &n2, &n3, &n4].iter().all(|n| {
+            let peers = &n.state.cluster.as_ref().unwrap().peers;
+            peers.values().all(|p| p.is_alive())
+        })
+    })
+    .await;
+
+    // Two chunks and an odd end; small objects are still copied.
+    let big = data(9 * 1024 * 1024 + 7);
+    c2.put("/bkt/big", &big).await;
+    c2.put("/bkt/medium", &data(200_000)).await;
+    assert_eq!(shards(&n1.state, "big").await, [4, 4]);
+    assert_eq!(replicas(&n1.state, "medium").await, 3);
+    let stored: u64 = [&n1, &n2, &n3, &n4]
+        .iter()
+        .flat_map(|n| {
+            let s = &n.state.stores[0];
+            let ids = s.list().unwrap().into_iter();
+            ids.map(|id| s.open(id).unwrap().len())
+        })
+        .sum();
+    assert_eq!(stored, 2 * (big.len() as u64 + 1) + 3 * 200_000);
+    for c in [&c1, &c2, &c3, &c4] {
+        assert!(c.get("/bkt/big").await.body == big);
+    }
+    // Ranges across units, stripes and chunks.
+    let mib = 1024 * 1024;
+    for (a, b) in [
+        (0, 0),
+        (mib / 2 - 3, mib / 2 + 3),
+        (mib - 1, mib),
+        (8 * mib - 5, 9 * mib + 2),
+        (big.len() - 2, big.len() - 1),
+    ] {
+        let range = format!("bytes={a}-{b}");
+        let r = c3.send("GET", "/bkt/big", &[("range", &range)], b"").await;
+        assert_eq!(r.status, StatusCode::PARTIAL_CONTENT);
+        assert!(r.body == big[a..=b], "{range}");
+    }
+
+    // Parts are coded as well, a small last one included.
+    let start = c1.send("POST", "/bkt/parts?uploads", &[], b"").await;
+    let text = start.text();
+    let id = text.split("<UploadId>").nth(1).unwrap();
+    let id = id.split('<').next().unwrap();
+    let (first, last) = (data(5 * mib), data(1001));
+    let mut list = String::new();
+    for (n, body) in [(1, &first), (2, &last)] {
+        let r = c4
+            .send(
+                "PUT",
+                &format!("/bkt/parts?partNumber={n}&uploadId={id}"),
+                &[],
+                body,
+            )
+            .await;
+        let etag = r.headers["etag"].to_str().unwrap();
+        list += &format!("<Part><PartNumber>{n}</PartNumber><ETag>{etag}</ETag></Part>");
+    }
+    let doc = format!("<CompleteMultipartUpload>{list}</CompleteMultipartUpload>");
+    let done = format!("/bkt/parts?uploadId={id}");
+    let r = c1.send("POST", &done, &[], doc.as_bytes()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let whole = [&first[..], &last].concat();
+    assert_eq!(shards(&n1.state, "parts").await, [4, 4]);
+    assert!(c2.get("/bkt/parts").await.body == whole);
+
+    // A damaged and a missing shard: computed from the other two.
+    let id = manifest(&n1.state, "big").await.manifest.parts[0].chunks[0].chunk_id;
+    std::fs::remove_file(n2.state.stores[0].chunk_path(id)).unwrap();
+    let path = n3.state.stores[0].chunk_path(id);
+    let mut file = std::fs::read(&path).unwrap();
+    let middle = file.len() / 2;
+    file[middle] ^= 1;
+    std::fs::write(&path, file).unwrap();
+    for c in [&c1, &c2, &c3, &c4] {
+        assert!(c.get("/bkt/big").await.body == big);
+    }
+
+    // With one node gone, new objects are stored as copies until it returns.
+    // Shards on a disk that never comes back are computed again.
+    drop(c4); // holds the node's state, and with it the disk lock
+    n4.stop().await;
+    eventually("the others notice", async || {
+        let peers = &n1.state.cluster.as_ref().unwrap().peers;
+        !peers[&4].is_alive()
+    })
+    .await;
+    c1.put("/bkt/meanwhile", &big).await;
+    assert_eq!(replicas(&n1.state, "meanwhile").await, 3);
+    assert!(c3.get("/bkt/parts").await.body == whole);
+    let n4 = lab.start(4).await;
+    let c4 = on(&c1, &n4);
+    assert!(c4.get("/bkt/meanwhile").await.body == big);
+    for n in [n1, n2, n3, n4] {
+        n.stop().await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn lost_shards_are_computed_again() {
+    let lab = Lab::with(5).await;
+    let (n1, n2, n3, n4, n5) = tokio::join!(
+        lab.start(1),
+        lab.start(2),
+        lab.start(3),
+        lab.start(4),
+        lab.start(5)
+    );
+    let c = key(&n1.state, "root", None).await;
+    c.put("/bkt", b"").await;
+    eventually("all nodes see each other", async || {
+        let peers = &n1.state.cluster.as_ref().unwrap().peers;
+        peers.values().all(|p| p.is_alive())
+    })
+    .await;
+    let big = data(3 * 1024 * 1024 + 11);
+    c.put("/bkt/big", &big).await;
+    let before = manifest(&n1.state, "big").await.manifest.parts[0].chunks[0].clone();
+    let ChunkLayout::ErasureCoded { shards: old, .. } = &before.layout else {
+        panic!("not erasure-coded");
+    };
+    // One that holds a shard, but not the node we are talking to.
+    let mut nodes = vec![n2, n3, n4, n5];
+    let holds = |n: &Node| {
+        let id = n.state.stores[0].disk().superblock().disk_id;
+        old.iter().flatten().any(|s| s.target.disk_id == id)
+    };
+    let gone = nodes.remove(nodes.iter().position(holds).unwrap());
+    let disk_id = gone.state.stores[0].disk().superblock().disk_id;
+    gone.stop().await;
+    let lost = Command::MarkDiskLost {
+        disk_id,
+        at: n1.state.clock.now(),
+    };
+    eventually("the group has a leader", async || {
+        matches!(n1.state.meta.write(lost.clone()).await, Ok(Ok(_)))
+    })
+    .await;
+    eventually("the shard is on another node", async || {
+        let c = manifest(&n1.state, "big").await.manifest.parts[0].chunks[0].clone();
+        let ChunkLayout::ErasureCoded { shards, .. } = &c.layout else {
+            return false;
+        };
+        let all = shards.iter().flatten().count() == 4;
+        all && shards.iter().flatten().all(|s| s.target.disk_id != disk_id)
+    })
+    .await;
+    let after = manifest(&n1.state, "big").await.manifest.parts[0].chunks[0].clone();
+    let ChunkLayout::ErasureCoded { shards: new, .. } = &after.layout else {
+        panic!("not erasure-coded");
+    };
+    for (a, b) in old.iter().flatten().zip(new.iter().flatten()) {
+        assert_eq!(a.digest, b.digest, "the same bytes as before");
+    }
+    let queue = n1.state.meta.read(|v| v.repair_queue(10)).await.unwrap();
+    assert!(queue.is_empty());
+    assert!(c.get("/bkt/big").await.body == big);
+    for n in nodes {
+        n.stop().await;
+    }
+    drop(c);
+    n1.stop().await;
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 6)]

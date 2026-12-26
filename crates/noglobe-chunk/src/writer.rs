@@ -50,6 +50,8 @@ pub struct ChunkInfo {
     pub len: u64,
     /// BLAKE3 of the logical bytes.
     pub digest: Checksum,
+    /// CRC32C of the logical bytes, for comparison with what was sent.
+    pub crc32c: u32,
     pub path: PathBuf,
 }
 
@@ -78,6 +80,7 @@ pub struct ChunkWriter {
     len: u64,
     blocks: u64,
     hasher: blake3::Hasher,
+    whole_crc: u32,
     finished: bool,
     crashed: bool,
     #[cfg(feature = "failpoints")]
@@ -110,6 +113,7 @@ impl ChunkWriter {
             len: 0,
             blocks: 0,
             hasher: blake3::Hasher::new(),
+            whole_crc: 0,
             finished: false,
             crashed: false,
             #[cfg(feature = "failpoints")]
@@ -228,6 +232,7 @@ impl ChunkWriter {
             self.failpoint(CrashPoint::AfterHeader)?;
         }
         self.hasher.update(data);
+        self.whole_crc = crc32c::crc32c_append(self.whole_crc, data);
         self.len = new_len;
         if self.file.is_none() {
             if new_len <= PACK_MAX {
@@ -315,6 +320,7 @@ impl ChunkWriter {
             len: self.len,
             digest: Checksum::new(ChecksumAlgorithm::Blake3, digest.to_vec())
                 .map_err(|e| ChunkError::InvalidArgument(e.to_string()))?,
+            crc32c: self.whole_crc,
             path: self.final_path.clone(),
         })
     }
@@ -341,6 +347,7 @@ impl ChunkWriter {
             len: self.len,
             digest: Checksum::new(ChecksumAlgorithm::Blake3, digest.to_vec())
                 .map_err(|e| ChunkError::InvalidArgument(e.to_string()))?,
+            crc32c: self.whole_crc,
             path: packs
                 .find(id)?
                 .map_or_else(PathBuf::new, |(p, _)| p.path.clone()),

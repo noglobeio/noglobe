@@ -6,7 +6,7 @@
 
 use noglobe_core::checksum::Checksum;
 use noglobe_core::id::{ChunkId, DiskId, IntentId, UploadId};
-use noglobe_core::manifest::{MultipartUpload, ObjectData, UploadedPart};
+use noglobe_core::manifest::{MultipartUpload, ObjectData, Shard, UploadedPart};
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::policy::DurabilityPolicy;
 use noglobe_core::time::Timestamp;
@@ -112,6 +112,14 @@ pub enum Command {
     },
     /// An operator declares that a disk will never come back.
     MarkDiskLost { disk_id: DiskId, at: Timestamp },
+    /// Shard `index` of an erasure-coded chunk was restored.
+    PlaceShard {
+        bucket: BucketName,
+        key: ObjectKey,
+        chunk_id: ChunkId,
+        index: u8,
+        shard: Shard,
+    },
 }
 
 impl Command {
@@ -131,6 +139,7 @@ impl Command {
                 | Self::FinishAborted { .. }
                 | Self::MoveReplicas { .. }
                 | Self::MarkDiskLost { .. }
+                | Self::PlaceShard { .. }
         )
     }
 }
@@ -244,6 +253,9 @@ impl std::fmt::Display for Command {
             Self::PutInline { bucket, .. } => write!(f, "PutInline(in {bucket})"),
             Self::MoveReplicas { chunk_id, .. } => write!(f, "MoveReplicas({chunk_id})"),
             Self::MarkDiskLost { disk_id, .. } => write!(f, "MarkDiskLost({disk_id})"),
+            Self::PlaceShard {
+                chunk_id, index, ..
+            } => write!(f, "PlaceShard({chunk_id} #{index})"),
             Self::FinishAborted { intents } => write!(f, "FinishAborted({})", intents.len()),
         }
     }

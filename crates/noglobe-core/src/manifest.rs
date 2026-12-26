@@ -104,7 +104,8 @@ pub struct ChunkRef {
     /// Byte offset of this chunk within its part.
     pub offset: u64,
     pub len: u64,
-    /// Strong digest of the chunk's plaintext logical bytes (BLAKE3).
+    /// BLAKE3 of the chunk's plaintext logical bytes; for an erasure-coded chunk
+    /// of the digests of its shards.
     pub digest: Checksum,
     pub layout: ChunkLayout,
 }
@@ -118,12 +119,27 @@ pub enum ChunkLayout {
     /// that was not durably written at publication time and must be repaired.
     ErasureCoded {
         shard_len: u64,
-        shards: Vec<Option<PlacementTarget>>,
+        shards: Vec<Option<Shard>>,
     },
     /// The bytes live in the metadata store, replicated with it, and not in
     /// a chunk file. The version record itself holds an empty value; reads
     /// of a single object fill in the payload, listings do not.
     Inline { payload: Bytes },
+}
+
+/// One stored shard of an erasure-coded chunk.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Shard {
+    pub target: PlacementTarget,
+    /// BLAKE3 of the shard's bytes, padding included.
+    pub digest: Checksum,
+}
+
+/// Length of each shard of `len` bytes cut into `data` pieces: rounded up, and
+/// even because the code works on 16-bit words.
+#[must_use]
+pub fn shard_len(len: u64, data: u8) -> u64 {
+    len.div_ceil(u64::from(data).max(1)).next_multiple_of(2)
 }
 
 /// Largest payload that may be stored inline.
@@ -222,16 +238,19 @@ impl ObjectManifest {
                 }
             }
             (
-                ChunkLayout::ErasureCoded { shard_len, shards },
+                ChunkLayout::ErasureCoded {
+                    shard_len: len,
+                    shards,
+                },
                 Redundancy::ErasureCoded { data, parity, .. },
             ) => {
                 if shards.len() != usize::from(data) + usize::from(parity) {
                     return bad(format!("chunk {:?} has wrong shard count", chunk.chunk_id));
                 }
-                let expected = chunk.len.div_ceil(u64::from(data));
-                if *shard_len != expected {
+                let expected = shard_len(chunk.len, data);
+                if *len != expected {
                     return bad(format!(
-                        "chunk {:?} shard_len {shard_len}, expected {expected}",
+                        "chunk {:?} shard_len {len}, expected {expected}",
                         chunk.chunk_id
                     ));
                 }
@@ -243,7 +262,7 @@ impl ObjectManifest {
                     ));
                 }
                 for s in present {
-                    if !disks.insert(s.disk_id) {
+                    if !disks.insert(s.target.disk_id) {
                         return bad(format!(
                             "chunk {:?} has two shards on one disk",
                             chunk.chunk_id
@@ -448,7 +467,11 @@ mod tests {
             },
             spread: FailureDomainLevel::Disk,
         };
-        let mut shards: Vec<_> = (0..6).map(|_| Some(target())).collect();
+        let shard = || Shard {
+            target: target(),
+            digest: digest(),
+        };
+        let mut shards: Vec<_> = (0..6).map(|_| Some(shard())).collect();
         shards[5] = None;
         let chunk = ChunkRef {
             chunk_id: ChunkId::generate(),
@@ -456,7 +479,7 @@ mod tests {
             len: 10,
             digest: digest(),
             layout: ChunkLayout::ErasureCoded {
-                shard_len: 3,
+                shard_len: 4,
                 shards,
             },
         };

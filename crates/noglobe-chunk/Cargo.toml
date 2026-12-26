@@ -16,6 +16,7 @@ noglobe-core.workspace = true
 noglobe-disk.workspace = true
 crc32c.workspace = true
 blake3.workspace = true
+reed-solomon-simd.workspace = true
 thiserror.workspace = true
 redb.workspace = true
 tracing.workspace = true

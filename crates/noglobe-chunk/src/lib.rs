@@ -17,6 +17,7 @@
 //!
 //! The API is synchronous; async callers run it on a blocking pool.
 
+pub mod erasure;
 pub mod error;
 pub mod format;
 pub mod pack;

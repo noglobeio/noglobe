@@ -6,7 +6,7 @@ use noglobe_core::checksum::Checksum;
 use noglobe_core::id::{ChunkId, DiskId, IntentId, UploadId};
 use noglobe_core::manifest::{
     BucketRecord, ChunkLayout, ChunkRef, MANIFEST_FORMAT_VERSION, MultipartUpload, ObjectData,
-    ObjectManifest, ObjectVersion, UploadedPart, VersionBody, VersioningState,
+    ObjectManifest, ObjectVersion, Shard, UploadedPart, VersionBody, VersioningState,
 };
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::policy::{DurabilityPolicy, Redundancy};
@@ -104,7 +104,9 @@ pub(crate) fn has_prefix(kv: &Kv<'_>, prefix: &[u8]) -> io::Result<bool> {
 fn targets(c: &ChunkRef) -> Vec<PlacementTarget> {
     match &c.layout {
         ChunkLayout::Replicated { replicas } => replicas.clone(),
-        ChunkLayout::ErasureCoded { shards, .. } => shards.iter().flatten().copied().collect(),
+        ChunkLayout::ErasureCoded { shards, .. } => {
+            shards.iter().flatten().map(|s| s.target).collect()
+        }
         ChunkLayout::Inline { .. } => Vec::new(),
     }
 }
@@ -143,12 +145,15 @@ fn index_chunks(
     Ok(())
 }
 
-/// Replicas a chunk lacks compared with its policy.
+/// Replicas or shards a chunk lacks compared with its policy.
 #[must_use]
 pub fn missing_replicas(c: &ChunkRef, policy: DurabilityPolicy) -> usize {
     match (&c.layout, policy.redundancy) {
         (ChunkLayout::Replicated { replicas }, Redundancy::Replicated { copies, .. }) => {
             usize::from(copies).saturating_sub(replicas.len())
+        }
+        (ChunkLayout::ErasureCoded { shards, .. }, _) => {
+            shards.iter().filter(|s| s.is_none()).count()
         }
         _ => 0,
     }
@@ -346,7 +351,18 @@ pub fn apply_command(
             chunk_id,
             add,
             drop,
-        } => move_replicas(&mut kv, bucket, key, *chunk_id, add, drop),
+        } => change_chunk(&mut kv, bucket, key, *chunk_id, |layout, policy| {
+            move_replicas(layout, usize::from(policy.read_minimum()), add, drop)
+        }),
+        Command::PlaceShard {
+            bucket,
+            key,
+            chunk_id,
+            index,
+            shard,
+        } => change_chunk(&mut kv, bucket, key, *chunk_id, |layout, _| {
+            place_shard(layout, *index, shard)
+        }),
         Command::MarkDiskLost { disk_id, at } => {
             put(&mut kv, &keys::lost_disk(*disk_id), at)?;
             Ok(Ok(Outcome::Done))
@@ -636,13 +652,14 @@ fn put_inline(
     }))
 }
 
-fn move_replicas(
+/// Change where one chunk of a current object is stored, and keep the reverse
+/// index and the repair queue in step.
+fn change_chunk(
     kv: &mut Kv<'_>,
     bucket: &BucketName,
     key: &ObjectKey,
     chunk_id: ChunkId,
-    add: &[PlacementTarget],
-    drop: &[DiskId],
+    change: impl FnOnce(&mut ChunkLayout, DurabilityPolicy) -> Result<(), CommandError>,
 ) -> io::Result<CommandResult> {
     let Some((inv, mut version)) = current(kv, bucket, key)? else {
         return Ok(Err(CommandError::ChunkNotCurrent));
@@ -660,26 +677,11 @@ fn move_replicas(
     let Some(chunk) = chunk else {
         return Ok(Err(CommandError::ChunkNotCurrent));
     };
-    let ChunkLayout::Replicated { replicas } = &mut chunk.layout else {
-        return Ok(Err(CommandError::ChunkNotCurrent));
-    };
-    let mut next: Vec<_> = replicas
-        .iter()
-        .filter(|r| !drop.contains(&r.disk_id))
-        .copied()
-        .collect();
-    for t in add {
-        if !next.iter().any(|r| r.disk_id == t.disk_id) {
-            next.push(*t);
-        }
+    let old = targets(chunk);
+    if let Err(e) = change(&mut chunk.layout, policy) {
+        return Ok(Err(e));
     }
-    // Forgetting the last replica would turn damage into certain loss.
-    if next.is_empty() {
-        return Ok(Err(CommandError::InvalidManifest(
-            "a chunk needs at least one replica".into(),
-        )));
-    }
-    let old = std::mem::replace(replicas, next.clone());
+    let next = targets(chunk);
     let missing = missing_replicas(chunk, policy);
     let owner = DiskRef {
         bucket: bucket.clone(),
@@ -698,6 +700,72 @@ fn move_replicas(
     }
     put(kv, &keys::version(bucket, key, inv), &version)?;
     Ok(Ok(Outcome::Done))
+}
+
+/// Fails if fewer than `least` would be left, which is what reading needs:
+/// forgetting them would turn damage into certain loss.
+fn move_replicas(
+    layout: &mut ChunkLayout,
+    least: usize,
+    add: &[PlacementTarget],
+    drop: &[DiskId],
+) -> Result<(), CommandError> {
+    let too_few = |m: &str| Err(CommandError::InvalidManifest(m.into()));
+    match layout {
+        ChunkLayout::Replicated { replicas } => {
+            let mut next = replicas.clone();
+            next.retain(|r| !drop.contains(&r.disk_id));
+            for t in add {
+                if !next.iter().any(|r| r.disk_id == t.disk_id) {
+                    next.push(*t);
+                }
+            }
+            if next.len() < least {
+                return too_few("a chunk needs at least one replica");
+            }
+            *replicas = next;
+            Ok(())
+        }
+        // A new shard needs its position: that is `PlaceShard`.
+        ChunkLayout::ErasureCoded { shards, .. } if add.is_empty() => {
+            let mut next = shards.clone();
+            for s in &mut next {
+                if s.as_ref().is_some_and(|s| drop.contains(&s.target.disk_id)) {
+                    *s = None;
+                }
+            }
+            if next.iter().flatten().count() < least {
+                return too_few("too few shards would be left to read the chunk");
+            }
+            *shards = next;
+            Ok(())
+        }
+        _ => Err(CommandError::ChunkNotCurrent),
+    }
+}
+
+fn place_shard(layout: &mut ChunkLayout, index: u8, shard: &Shard) -> Result<(), CommandError> {
+    let ChunkLayout::ErasureCoded { shards, .. } = layout else {
+        return Err(CommandError::ChunkNotCurrent);
+    };
+    let disk = shard.target.disk_id;
+    let elsewhere = |(i, s): (usize, &Option<Shard>)| {
+        i != usize::from(index) && s.as_ref().is_some_and(|s| s.target.disk_id == disk)
+    };
+    if shards.iter().enumerate().any(elsewhere) {
+        return Err(CommandError::InvalidManifest(
+            "two shards on one disk".into(),
+        ));
+    }
+    match shards.get_mut(usize::from(index)) {
+        Some(slot @ None) => {
+            *slot = Some(shard.clone());
+            Ok(())
+        }
+        // Repeated after a lost answer.
+        Some(Some(have)) if have == shard => Ok(()),
+        _ => Err(CommandError::ChunkNotCurrent),
+    }
 }
 
 fn condition_holds(cur: Option<&ObjectVersion>, condition: Option<&WriteCondition>) -> bool {
