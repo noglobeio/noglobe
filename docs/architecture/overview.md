@@ -158,11 +158,14 @@ Planned crates, added only when their implementation starts:
 | Console: buckets, preview, identities, security center, cluster | **Done** |
 | TLS on the S3 port, mutual TLS between nodes | **Done** (ADR-016) |
 | Cluster: automatic joining, failover, three copies, repair, lost disks, removing nodes | **Done** (ADR-016), one metadata group |
-| Moving data to new nodes, draining, background check of all data | Planned |
+| Moving data to new disks and nodes, background check of all data | **Done** (ADR-022) |
+| Draining a node | Planned |
 | Splitting the metadata (Multi-Raft) | Planned (ADR-014 P4) |
 | Erasure coding | **Done** (ADR-006) |
 | Versioning, object lock, lifecycle rules (ADR-020), encryption at rest (ADR-019) | **Done** |
-| Tagging, CORS, KMS and SSE-C | Planned |
+| Tags, CORS, notifications, replication between sites | **Done** (ADR-021) |
+| Client keys (SSE-C), several master keys, KMS for the master key | **Done** (ADR-023) |
+| A KMS key for each bucket (SSE-KMS), MFA delete | Not planned yet |
 
 ## 8. Document map
 

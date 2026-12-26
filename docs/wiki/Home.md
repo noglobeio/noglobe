@@ -15,8 +15,9 @@ nodes.
 **Use it**
 
 - [Console](Console.md): the web interface
-- [Clients and SDKs](Clients.md): AWS CLI, boto3, JavaScript, Go, Rust, rclone
-- [Buckets and objects](Buckets-and-objects.md): names, uploads, versions, object lock, lifecycle rules, encryption
+- [Clients and SDKs](Clients.md): AWS CLI, boto3, JavaScript, Go, Rust, Java, rclone
+- [Buckets and objects](Buckets-and-objects.md): names, uploads, versions, object lock, lifecycle rules, encryption, tags, web pages (CORS)
+- [Notifications and replication](Notifications-and-replication.md): web hooks, copies on another site
 - [Users and policies](Users-and-policies.md): who may do what
 - [Single sign-on](Single-sign-on.md): OpenID Connect
 

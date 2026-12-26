@@ -6,13 +6,15 @@ the web console. It runs on one server or on a cluster of three to seven.
 
 - **Works with S3 tools:** AWS CLI, boto3 and other SDKs, multipart uploads,
   presigned addresses, conditional writes, checksums, versioning, object lock,
-  lifecycle rules
+  lifecycle rules, tags, CORS
+- **Connects to the rest:** signed web hooks for changes, replication to another site
 - **Keeps working when a machine fails:** three copies or erasure coding, Raft for
-  the metadata, automatic failover and repair, every node serves every request
+  the metadata, automatic failover and repair, regular checks of all stored data, every
+  node serves every request
 - **Consistent:** a finished write is on stable storage and visible everywhere
 - **Safe by default:** no default password, two-factor authentication for
   administrators, AWS-style policies, OpenID Connect, no anonymous access,
-  mutual TLS between nodes, encryption on disk if you turn it on
+  mutual TLS between nodes, encryption on disk if you turn it on, also with your own keys
 - **A console that is part of the server:** buckets, uploads, previews, users,
   policies with a simulator, security findings, cluster state
 
@@ -42,7 +44,8 @@ docker compose up -d              # http://localhost:9101
 - **Using and operating it:** [docs/wiki](docs/wiki/Home.md)
 - **APIs:** [S3 API](docs/wiki/S3-API.md), [console API](docs/wiki/Console-API.md)
   ([OpenAPI](docs/api/openapi.json)); libraries for
-  [JavaScript](clients/js/README.md) and [Python](clients/python/README.md)
+  [JavaScript](clients/js/README.md), [Python](clients/python/README.md),
+  [Go](clients/go/README.md), [Rust](clients/rust/README.md) and [Java](clients/java/README.md)
 - **How it works:** [overview](docs/architecture/overview.md),
   [data model](docs/architecture/data-model.md),
   [consistency and durability](docs/architecture/consistency-and-durability.md),

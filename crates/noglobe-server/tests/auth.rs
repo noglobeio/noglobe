@@ -10,15 +10,31 @@ use common::*;
 use http_body_util::BodyExt;
 use noglobe_iam::totp::{self, TotpSecret};
 use noglobe_meta::iam::IamCommand;
-use noglobe_server::auth::PROTECTED_ROUTES;
 use noglobe_server::s3;
 use serde_json::json;
 use tower::ServiceExt;
 
+/// A path with something in the place of every parameter.
+fn fill(path: &str) -> String {
+    let part = |p: &str| match p {
+        "{id}" => "1".to_owned(),
+        p if p.starts_with('{') => "data".to_owned(),
+        p => p.to_owned(),
+    };
+    path.split('/').map(part).collect::<Vec<_>>().join("/")
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn nothing_is_reachable_without_a_session() {
     let e = env().await;
-    for (m, p) in PROTECTED_ROUTES {
+    // What needs no session: signing in, and this has tests of its own.
+    let open = ["/auth/login", "/auth/providers"];
+    for (m, p) in routes() {
+        if open.contains(&p.as_str()) || p.starts_with("/auth/sso/") {
+            continue;
+        }
+        let (m, p) = (m.to_uppercase(), format!("/v1{}?key=a&id=1", fill(&p)));
+        let (m, p) = (m.as_str(), p.as_str());
         let r = call(&e, m, p, json!({}), Opts::default()).await;
         assert_eq!(r.status, StatusCode::UNAUTHORIZED, "{m} {p}: {:?}", r.json);
         // Forged cookie: same answer.
@@ -632,22 +648,62 @@ async fn console_is_served_with_security_headers() {
     assert!(h["cache-control"].to_str().unwrap().contains("immutable"));
 }
 
-/// docs/api/openapi.json names every protected route.
+/// Every route of the console API, as the source code defines them.
+fn routes() -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for f in std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/src")).unwrap() {
+        let f = f.unwrap().path();
+        // The second port has routes of its own, for monitoring.
+        if f.extension().is_none_or(|e| e != "rs") || f.ends_with("admin.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(f).unwrap();
+        for part in text.split(".route(").skip(1) {
+            let Some(path) = part.trim_start().strip_prefix("\"/v1") else {
+                continue;
+            };
+            let (path, rest) = path.split_once('"').unwrap();
+            // Up to the bracket that closes the call.
+            let mut depth = 1;
+            let end = rest.find(|c| {
+                depth += i32::from(c == '(') - i32::from(c == ')');
+                depth == 0
+            });
+            let rest = &rest[..end.unwrap()];
+            let known = out.len();
+            for m in ["get", "post", "put", "delete"] {
+                let used = |sep: &str| rest.contains(&format!("{sep}{m}("));
+                if used(" ") || used(".") || used("::") {
+                    out.push((m.to_owned(), path.to_owned()));
+                }
+            }
+            assert!(out.len() > known, "no method of {path}: {rest}");
+        }
+    }
+    assert!(out.len() > 80, "{}", out.len());
+    out
+}
+
+fn description() -> serde_json::Value {
+    serde_json::from_str(include_str!("../../../docs/api/openapi.json")).unwrap()
+}
+
+/// docs/api/openapi.json names every route.
 #[test]
 fn the_api_description_is_complete() {
-    let spec: serde_json::Value =
-        serde_json::from_str(include_str!("../../../docs/api/openapi.json")).unwrap();
+    let spec = description();
     let paths = spec["paths"].as_object().unwrap();
-    let matches = |pattern: &str, path: &str| {
-        let (a, b): (Vec<_>, Vec<_>) = (pattern.split('/').collect(), path.split('/').collect());
-        a.len() == b.len() && a.iter().zip(&b).all(|(p, s)| p.starts_with('{') || p == s)
+    let same = |a: &str, b: &str| {
+        let (a, b): (Vec<_>, Vec<_>) = (a.split('/').collect(), b.split('/').collect());
+        a.len() == b.len()
+            && a.iter()
+                .zip(&b)
+                .all(|(a, b)| a == b || (a.starts_with('{') && b.starts_with('{')))
     };
-    for (method, path) in PROTECTED_ROUTES {
-        let path = path.strip_prefix("/v1").unwrap();
-        let path = path.split('?').next().unwrap();
+    for (method, path) in routes() {
         let known = paths
             .iter()
-            .any(|(p, ops)| matches(p, path) && ops.get(method.to_ascii_lowercase()).is_some());
+            .any(|(p, ops)| same(p, &path) && ops.get(&method).is_some());
         assert!(
             known,
             "{method} {path} is missing from docs/api/openapi.json"

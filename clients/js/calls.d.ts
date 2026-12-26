@@ -6,10 +6,16 @@ export type NewAccessKey = AccessKey & { secret_key: string };
 export type User = { name: string; is_root: boolean; status: "active" | "disabled"; created_at: number; mfa_enabled: boolean; groups: Array<string>; policies: Array<string>; locked: boolean; password_set: boolean };
 export type Group = { name: string; created_at: number; members: Array<string>; policies: Array<string> };
 export type Bucket = { name: string; created_at: number; objects: number; bytes: number; has_policy: boolean };
-export type LifecycleRule = { id: string; enabled: boolean; prefix: string; larger_than?: number | null; smaller_than?: number | null; expire_days?: number | null; expire_date?: number | null; expire_markers?: boolean; noncurrent_days?: number | null; noncurrent_keep?: number | null; abort_days?: number | null };
+export type LifecycleRule = { id: string; enabled: boolean; prefix: string; larger_than?: number | null; smaller_than?: number | null; expire_days?: number | null; expire_date?: number | null; expire_markers?: boolean; noncurrent_days?: number | null; noncurrent_keep?: number | null; abort_days?: number | null; tags?: Record<string, string> };
+export type CorsRule = { id?: string; origins: Array<string>; methods: Array<string>; headers?: Array<string>; expose?: Array<string>; max_age?: number | null };
+export type Queue = { waiting: number; lost: number; error?: string | null; since?: number | null; syncing?: boolean };
+export type NotificationRule = { id: string; target: string; events: Array<string>; prefix?: string; suffix?: string; queue?: Queue };
+export type ReplicationRule = { id: string; enabled: boolean; target: string; bucket: string; prefix?: string; deletes?: boolean; existing?: boolean; queue?: Queue };
+export type Target = { name: string; kind: "webhook" | "s3"; url: string; region: string; access_key: string; has_secret: boolean; ca: string; buckets: Array<string> };
+export type DiskCheck = { started_at: number | null; finished_at: number | null; chunks: number; bytes: number; replaced: number; lost: number; lost_objects: Array<string>; stopped: string | null };
 export type ObjectVersion = { id: string; latest: boolean; marker: boolean; size: number | null; etag: string | null; modified: number; legal_hold: boolean; retention: unknown };
 export type Provider = { id?: string; display_name: string; enabled: boolean; issuer: string; client_id: string; client_secret?: string; scopes: Array<string>; username_claim: string; groups_claim?: string | null; group_mappings?: Record<string, Array<string>>; default_groups?: Array<string>; create_users: boolean; remove_client_secret?: boolean };
-export type Cluster = { mode: "standalone" | "distributed"; node: number; leader: number | null; voters: { total: number; online: number; needed: number }; nodes: Array<{ id: number; address: string | null; role: "leader" | "follower" | "joining" | "not a member"; online: boolean; this: boolean }>; disks: Array<{ id: string; node: number | null; status: "online" | "missing" | "lost"; in_use: boolean }>; repair: { queued: number; more: boolean } };
+export type Cluster = { mode: "standalone" | "distributed"; node: number; leader: number | null; voters: { total: number; online: number; needed: number }; nodes: Array<{ id: number; address: string | null; role: "leader" | "follower" | "joining" | "not a member"; online: boolean; this: boolean }>; disks: Array<{ id: string; node: number | null; status: "online" | "missing" | "lost"; in_use: boolean }>; repair: { queued: number; more: boolean }; scrub: { days: number; disks: Record<string, DiskCheck> }; rebalance: { running: boolean; started_at: number | null; finished_at: number | null; checked: number; moved: number; bytes: number; failed: number; waiting: string | null } };
 
 export interface Calls {
   /** Begin two-factor enrollment */
@@ -46,6 +52,32 @@ export interface Calls {
   getBucketLifecycle(bucket: string): Promise<{ rules: Array<LifecycleRule> }>;
   /** Replace the lifecycle rules; an empty list removes them */
   putBucketLifecycle(bucket: string, args: { rules: Array<LifecycleRule> }): Promise<any>;
+  /** Replace the tags of a bucket */
+  putBucketTags(bucket: string, args: { tags: Record<string, string> }): Promise<any>;
+  /** Replace the rules for web pages of other origins; an empty list removes them */
+  putBucketCors(bucket: string, args: { rules: Array<CorsRule> }): Promise<any>;
+  /** Read the notification rules and what waits to be sent */
+  getBucketNotifications(bucket: string): Promise<{ rules: Array<NotificationRule>; targets: Array<string> }>;
+  /** Replace the notification rules; the field queue is ignored */
+  putBucketNotifications(bucket: string, args: { rules: Array<NotificationRule> }): Promise<any>;
+  /** Read the replication rules and what waits to be sent */
+  getBucketReplication(bucket: string): Promise<{ rules: Array<ReplicationRule>; targets: Array<string> }>;
+  /** Replace the replication rules; the field queue is ignored */
+  putBucketReplication(bucket: string, args: { rules: Array<ReplicationRule> }): Promise<any>;
+  /** Copy all objects again that the other side does not have */
+  syncBucketReplication(bucket: string, args: { id: string }): Promise<any>;
+  /** List web hooks and S3 servers */
+  listTargets(): Promise<{ targets: Array<Target> }>;
+  /** Add a web hook or an S3 server */
+  createTarget(args: { name: string; kind: "webhook" | "s3"; url: string; region?: string; access_key?: string; secret?: string; ca?: string }): Promise<any>;
+  /** Change a target */
+  putTarget(target: string, args: { kind: "webhook" | "s3"; url: string; region?: string; access_key?: string; secret?: string; ca?: string }): Promise<any>;
+  /** Remove a target that no bucket uses */
+  deleteTarget(target: string): Promise<any>;
+  /** Try to reach a target with its credentials */
+  testTarget(target: string): Promise<{ ok: boolean; message: string }>;
+  /** Replace the tags of an object */
+  putObjectTags(bucket: string, args: { key: string; tags: Record<string, string> }): Promise<any>;
   /** Versions of one object, newest first */
   listObjectVersions(bucket: string, args: { key: string }): Promise<{ versions: Array<ObjectVersion>; more: boolean }>;
   /** Make a version the current one, or delete it for good */
@@ -154,4 +186,8 @@ export interface Calls {
   declareDiskLost(args: { disk_id: string }): Promise<any>;
   /** Remove a stopped node */
   removeNode(node: string): Promise<any>;
+  /** Check all stored data now */
+  checkDisks(): Promise<any>;
+  /** Start or stop moving data to disks and nodes that were added */
+  rebalance(args: { running: boolean }): Promise<any>;
 }

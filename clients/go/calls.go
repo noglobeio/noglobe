@@ -94,6 +94,93 @@ type LifecycleRule struct {
 	NoncurrentDays *int64 `json:"noncurrent_days,omitempty"`
 	NoncurrentKeep *int64 `json:"noncurrent_keep,omitempty"`
 	AbortDays      *int64 `json:"abort_days,omitempty"`
+	// Only objects with all of these tags
+	Tags map[string]string `json:"tags,omitempty"`
+}
+
+// CorsRule is part of an answer or a request of the API.
+type CorsRule struct {
+	ID      *string  `json:"id,omitempty"`
+	Origins []string `json:"origins"`
+	Methods []string `json:"methods"`
+	Headers []string `json:"headers,omitempty"`
+	Expose  []string `json:"expose,omitempty"`
+	// Seconds
+	MaxAge *int64 `json:"max_age,omitempty"`
+}
+
+// Queue is part of an answer or a request of the API.
+type Queue struct {
+	// Events that are not sent yet
+	Waiting int64 `json:"waiting"`
+	// Events dropped because too many were waiting
+	Lost int64 `json:"lost"`
+	// Why the last attempt failed
+	Error *string `json:"error,omitempty"`
+	// Unix seconds
+	Since *int64 `json:"since,omitempty"`
+	// Existing objects are being copied
+	Syncing *bool `json:"syncing,omitempty"`
+}
+
+// NotificationRule is part of an answer or a request of the API.
+type NotificationRule struct {
+	ID string `json:"id"`
+	// Name of a web hook
+	Target string `json:"target"`
+	// Such as s3:ObjectCreated:*
+	Events []string `json:"events"`
+	Prefix *string  `json:"prefix,omitempty"`
+	Suffix *string  `json:"suffix,omitempty"`
+	Queue  *Queue   `json:"queue,omitempty"`
+}
+
+// ReplicationRule is part of an answer or a request of the API.
+type ReplicationRule struct {
+	ID      string `json:"id"`
+	Enabled bool   `json:"enabled"`
+	// Name of an S3 server
+	Target string `json:"target"`
+	// Bucket on that server
+	Bucket string  `json:"bucket"`
+	Prefix *string `json:"prefix,omitempty"`
+	// Also delete there what is deleted here
+	Deletes *bool `json:"deletes,omitempty"`
+	// Copy the objects that exist already
+	Existing *bool  `json:"existing,omitempty"`
+	Queue    *Queue `json:"queue,omitempty"`
+}
+
+// Target is part of an answer or a request of the API.
+type Target struct {
+	Name string `json:"name"`
+	// One of webhook, s3
+	Kind      string `json:"kind"`
+	URL       string `json:"url"`
+	Region    string `json:"region"`
+	AccessKey string `json:"access_key"`
+	HasSecret bool   `json:"has_secret"`
+	// Certificate authority in PEM format; empty: the public ones
+	Ca string `json:"ca"`
+	// Buckets that use it
+	Buckets []string `json:"buckets"`
+}
+
+// DiskCheck is part of an answer or a request of the API.
+type DiskCheck struct {
+	// Unix seconds; null: requested, not begun
+	StartedAt *int64 `json:"started_at,omitempty"`
+	// Unix seconds; null: running
+	FinishedAt *int64 `json:"finished_at,omitempty"`
+	Chunks     int64  `json:"chunks"`
+	Bytes      int64  `json:"bytes"`
+	// Bad copies that are replaced from good ones
+	Replaced int64 `json:"replaced"`
+	// Bad copies without a good one
+	Lost        int64    `json:"lost"`
+	LostObjects []string `json:"lost_objects"`
+	// Why the check ended early
+	Stopped *string `json:"stopped,omitempty"`
 }
 
 // ObjectVersion is part of an answer or a request of the API.
@@ -140,13 +227,15 @@ type Provider struct {
 // Cluster is part of an answer or a request of the API.
 type Cluster struct {
 	// One of standalone, distributed
-	Mode   string        `json:"mode"`
-	Node   int64         `json:"node"`
-	Leader *int64        `json:"leader,omitempty"`
-	Voters ClusterVoters `json:"voters"`
-	Nodes  []ClusterNode `json:"nodes"`
-	Disks  []ClusterDisk `json:"disks"`
-	Repair ClusterRepair `json:"repair"`
+	Mode      string           `json:"mode"`
+	Node      int64            `json:"node"`
+	Leader    *int64           `json:"leader,omitempty"`
+	Voters    ClusterVoters    `json:"voters"`
+	Nodes     []ClusterNode    `json:"nodes"`
+	Disks     []ClusterDisk    `json:"disks"`
+	Repair    ClusterRepair    `json:"repair"`
+	Scrub     ClusterScrub     `json:"scrub"`
+	Rebalance ClusterRebalance `json:"rebalance"`
 }
 
 // ClusterVoters is part of an answer or a request of the API.
@@ -179,6 +268,27 @@ type ClusterDisk struct {
 type ClusterRepair struct {
 	Queued int64 `json:"queued"`
 	More   bool  `json:"more"`
+}
+
+// ClusterScrub is part of an answer or a request of the API.
+type ClusterScrub struct {
+	// Every disk is checked so often; 0: never
+	Days int64 `json:"days"`
+	// By disk id
+	Disks map[string]DiskCheck `json:"disks"`
+}
+
+// ClusterRebalance is part of an answer or a request of the API.
+type ClusterRebalance struct {
+	Running    bool   `json:"running"`
+	StartedAt  *int64 `json:"started_at,omitempty"`
+	FinishedAt *int64 `json:"finished_at,omitempty"`
+	Checked    int64  `json:"checked"`
+	Moved      int64  `json:"moved"`
+	Bytes      int64  `json:"bytes"`
+	Failed     int64  `json:"failed"`
+	// Why it does not go on at the moment
+	Waiting *string `json:"waiting,omitempty"`
 }
 
 // StartMfaEnrollmentResult is part of an answer or a request of the API.
@@ -216,6 +326,29 @@ type SetBucketObjectLockDefault struct {
 // GetBucketLifecycleResult is part of an answer or a request of the API.
 type GetBucketLifecycleResult struct {
 	Rules []LifecycleRule `json:"rules"`
+}
+
+// GetBucketNotificationsResult is part of an answer or a request of the API.
+type GetBucketNotificationsResult struct {
+	Rules   []NotificationRule `json:"rules"`
+	Targets []string           `json:"targets"`
+}
+
+// GetBucketReplicationResult is part of an answer or a request of the API.
+type GetBucketReplicationResult struct {
+	Rules   []ReplicationRule `json:"rules"`
+	Targets []string          `json:"targets"`
+}
+
+// ListTargetsResult is part of an answer or a request of the API.
+type ListTargetsResult struct {
+	Targets []Target `json:"targets"`
+}
+
+// TestTargetResult is part of an answer or a request of the API.
+type TestTargetResult struct {
+	Ok      bool   `json:"ok"`
+	Message string `json:"message"`
 }
 
 // ListObjectVersionsResult is part of an answer or a request of the API.
@@ -326,6 +459,61 @@ type SetBucketObjectLockRequest struct {
 // PutBucketLifecycleRequest holds the arguments of [Client.PutBucketLifecycle].
 type PutBucketLifecycleRequest struct {
 	Rules []LifecycleRule `json:"rules"`
+}
+
+// PutBucketTagsRequest holds the arguments of [Client.PutBucketTags].
+type PutBucketTagsRequest struct {
+	Tags map[string]string `json:"tags"`
+}
+
+// PutBucketCorsRequest holds the arguments of [Client.PutBucketCors].
+type PutBucketCorsRequest struct {
+	Rules []CorsRule `json:"rules"`
+}
+
+// PutBucketNotificationsRequest holds the arguments of [Client.PutBucketNotifications].
+type PutBucketNotificationsRequest struct {
+	Rules []NotificationRule `json:"rules"`
+}
+
+// PutBucketReplicationRequest holds the arguments of [Client.PutBucketReplication].
+type PutBucketReplicationRequest struct {
+	Rules []ReplicationRule `json:"rules"`
+}
+
+// SyncBucketReplicationRequest holds the arguments of [Client.SyncBucketReplication].
+type SyncBucketReplicationRequest struct {
+	// Id of the rule
+	ID string `json:"id"`
+}
+
+// CreateTargetRequest holds the arguments of [Client.CreateTarget].
+type CreateTargetRequest struct {
+	Name      string  `json:"name"`
+	Kind      string  `json:"kind"`
+	URL       string  `json:"url"`
+	Region    *string `json:"region,omitempty"`
+	AccessKey *string `json:"access_key,omitempty"`
+	// Secret key, or what web hook calls are signed with. Write only; leave out to keep it
+	Secret *string `json:"secret,omitempty"`
+	Ca     *string `json:"ca,omitempty"`
+}
+
+// PutTargetRequest holds the arguments of [Client.PutTarget].
+type PutTargetRequest struct {
+	Kind      string  `json:"kind"`
+	URL       string  `json:"url"`
+	Region    *string `json:"region,omitempty"`
+	AccessKey *string `json:"access_key,omitempty"`
+	// Secret key, or what web hook calls are signed with. Write only; leave out to keep it
+	Secret *string `json:"secret,omitempty"`
+	Ca     *string `json:"ca,omitempty"`
+}
+
+// PutObjectTagsRequest holds the arguments of [Client.PutObjectTags].
+type PutObjectTagsRequest struct {
+	Key  string            `json:"-"`
+	Tags map[string]string `json:"tags"`
 }
 
 // ListObjectVersionsRequest holds the arguments of [Client.ListObjectVersions].
@@ -509,6 +697,11 @@ type DeclareDiskLostRequest struct {
 	DiskID string `json:"disk_id"`
 }
 
+// RebalanceRequest holds the arguments of [Client.Rebalance].
+type RebalanceRequest struct {
+	Running bool `json:"running"`
+}
+
 // StartMFAEnrollment: Begin two-factor enrollment.
 func (c *Client) StartMFAEnrollment(ctx context.Context, req StartMfaEnrollmentRequest) (*StartMfaEnrollmentResult, error) {
 	out := new(StartMfaEnrollmentResult)
@@ -600,6 +793,77 @@ func (c *Client) GetBucketLifecycle(ctx context.Context, bucket string) (*GetBuc
 // PutBucketLifecycle: Replace the lifecycle rules; an empty list removes them.
 func (c *Client) PutBucketLifecycle(ctx context.Context, bucket string, req PutBucketLifecycleRequest) error {
 	return c.Do(ctx, "PUT", path("/buckets/%s/lifecycle", bucket), nil, req, nil)
+}
+
+// PutBucketTags: Replace the tags of a bucket.
+func (c *Client) PutBucketTags(ctx context.Context, bucket string, req PutBucketTagsRequest) error {
+	return c.Do(ctx, "PUT", path("/buckets/%s/tags", bucket), nil, req, nil)
+}
+
+// PutBucketCors: Replace the rules for web pages of other origins; an empty list removes them.
+func (c *Client) PutBucketCors(ctx context.Context, bucket string, req PutBucketCorsRequest) error {
+	return c.Do(ctx, "PUT", path("/buckets/%s/cors", bucket), nil, req, nil)
+}
+
+// GetBucketNotifications: Read the notification rules and what waits to be sent.
+func (c *Client) GetBucketNotifications(ctx context.Context, bucket string) (*GetBucketNotificationsResult, error) {
+	out := new(GetBucketNotificationsResult)
+	return out, c.Do(ctx, "GET", path("/buckets/%s/notifications", bucket), nil, nil, out)
+}
+
+// PutBucketNotifications: Replace the notification rules; the field queue is ignored.
+func (c *Client) PutBucketNotifications(ctx context.Context, bucket string, req PutBucketNotificationsRequest) error {
+	return c.Do(ctx, "PUT", path("/buckets/%s/notifications", bucket), nil, req, nil)
+}
+
+// GetBucketReplication: Read the replication rules and what waits to be sent.
+func (c *Client) GetBucketReplication(ctx context.Context, bucket string) (*GetBucketReplicationResult, error) {
+	out := new(GetBucketReplicationResult)
+	return out, c.Do(ctx, "GET", path("/buckets/%s/replication", bucket), nil, nil, out)
+}
+
+// PutBucketReplication: Replace the replication rules; the field queue is ignored.
+func (c *Client) PutBucketReplication(ctx context.Context, bucket string, req PutBucketReplicationRequest) error {
+	return c.Do(ctx, "PUT", path("/buckets/%s/replication", bucket), nil, req, nil)
+}
+
+// SyncBucketReplication: Copy all objects again that the other side does not have.
+func (c *Client) SyncBucketReplication(ctx context.Context, bucket string, req SyncBucketReplicationRequest) error {
+	return c.Do(ctx, "POST", path("/buckets/%s/replication/sync", bucket), nil, req, nil)
+}
+
+// ListTargets: List web hooks and S3 servers.
+func (c *Client) ListTargets(ctx context.Context) (*ListTargetsResult, error) {
+	out := new(ListTargetsResult)
+	return out, c.Do(ctx, "GET", "/admin/targets", nil, nil, out)
+}
+
+// CreateTarget: Add a web hook or an S3 server.
+func (c *Client) CreateTarget(ctx context.Context, req CreateTargetRequest) error {
+	return c.Do(ctx, "POST", "/admin/targets", nil, req, nil)
+}
+
+// PutTarget: Change a target.
+func (c *Client) PutTarget(ctx context.Context, target string, req PutTargetRequest) error {
+	return c.Do(ctx, "PUT", path("/admin/targets/%s", target), nil, req, nil)
+}
+
+// DeleteTarget: Remove a target that no bucket uses.
+func (c *Client) DeleteTarget(ctx context.Context, target string) error {
+	return c.Do(ctx, "DELETE", path("/admin/targets/%s", target), nil, nil, nil)
+}
+
+// TestTarget: Try to reach a target with its credentials.
+func (c *Client) TestTarget(ctx context.Context, target string) (*TestTargetResult, error) {
+	out := new(TestTargetResult)
+	return out, c.Do(ctx, "POST", path("/admin/targets/%s/test", target), nil, nil, out)
+}
+
+// PutObjectTags: Replace the tags of an object.
+func (c *Client) PutObjectTags(ctx context.Context, bucket string, req PutObjectTagsRequest) error {
+	q := query{}
+	q.set("key", req.Key)
+	return c.Do(ctx, "PUT", path("/buckets/%s/object/tags", bucket), q, req, nil)
 }
 
 // ListObjectVersions: Versions of one object, newest first.
@@ -926,4 +1190,14 @@ func (c *Client) DeclareDiskLost(ctx context.Context, req DeclareDiskLostRequest
 // RemoveNode: Remove a stopped node.
 func (c *Client) RemoveNode(ctx context.Context, node string) error {
 	return c.Do(ctx, "DELETE", path("/cluster/nodes/%s", node), nil, nil, nil)
+}
+
+// CheckDisks: Check all stored data now.
+func (c *Client) CheckDisks(ctx context.Context) error {
+	return c.Do(ctx, "POST", "/cluster/scrub", nil, nil, nil)
+}
+
+// Rebalance: Start or stop moving data to disks and nodes that were added.
+func (c *Client) Rebalance(ctx context.Context, req RebalanceRequest) error {
+	return c.Do(ctx, "POST", "/cluster/rebalance", nil, req, nil)
 }

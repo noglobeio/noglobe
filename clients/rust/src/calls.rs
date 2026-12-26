@@ -109,6 +109,117 @@ pub struct LifecycleRule {
     pub noncurrent_keep: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub abort_days: Option<i64>,
+    /// Only objects with all of these tags
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tags: Option<BTreeMap<String, String>>,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CorsRule {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub origins: Vec<String>,
+    pub methods: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub headers: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expose: Option<Vec<String>>,
+    /// Seconds
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_age: Option<i64>,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Queue {
+    /// Events that are not sent yet
+    pub waiting: i64,
+    /// Events dropped because too many were waiting
+    pub lost: i64,
+    /// Why the last attempt failed
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+    /// Unix seconds
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since: Option<i64>,
+    /// Existing objects are being copied
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub syncing: Option<bool>,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct NotificationRule {
+    pub id: String,
+    /// Name of a web hook
+    pub target: String,
+    /// Such as s3:ObjectCreated:*
+    pub events: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suffix: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<Queue>,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ReplicationRule {
+    pub id: String,
+    pub enabled: bool,
+    /// Name of an S3 server
+    pub target: String,
+    /// Bucket on that server
+    pub bucket: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefix: Option<String>,
+    /// Also delete there what is deleted here
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub deletes: Option<bool>,
+    /// Copy the objects that exist already
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub existing: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub queue: Option<Queue>,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Target {
+    pub name: String,
+    /// One of webhook, s3
+    pub kind: String,
+    pub url: String,
+    pub region: String,
+    pub access_key: String,
+    pub has_secret: bool,
+    /// Certificate authority in PEM format; empty: the public ones
+    pub ca: String,
+    /// Buckets that use it
+    pub buckets: Vec<String>,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DiskCheck {
+    /// Unix seconds; null: requested, not begun
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    /// Unix seconds; null: running
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
+    pub chunks: i64,
+    pub bytes: i64,
+    /// Bad copies that are replaced from good ones
+    pub replaced: i64,
+    /// Bad copies without a good one
+    pub lost: i64,
+    pub lost_objects: Vec<String>,
+    /// Why the check ended early
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<String>,
 }
 
 /// Part of an answer or a request.
@@ -176,6 +287,8 @@ pub struct Cluster {
     pub nodes: Vec<ClusterNode>,
     pub disks: Vec<ClusterDisk>,
     pub repair: ClusterRepair,
+    pub scrub: ClusterScrub,
+    pub rebalance: ClusterRebalance,
 }
 
 /// Part of an answer or a request.
@@ -214,6 +327,32 @@ pub struct ClusterDisk {
 pub struct ClusterRepair {
     pub queued: i64,
     pub more: bool,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ClusterScrub {
+    /// Every disk is checked so often; 0: never
+    pub days: i64,
+    /// By disk id
+    pub disks: BTreeMap<String, DiskCheck>,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ClusterRebalance {
+    pub running: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_at: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_at: Option<i64>,
+    pub checked: i64,
+    pub moved: i64,
+    pub bytes: i64,
+    pub failed: i64,
+    /// Why it does not go on at the moment
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub waiting: Option<String>,
 }
 
 /// Part of an answer or a request.
@@ -258,6 +397,33 @@ pub struct SetBucketObjectLockDefault {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct GetBucketLifecycleResult {
     pub rules: Vec<LifecycleRule>,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GetBucketNotificationsResult {
+    pub rules: Vec<NotificationRule>,
+    pub targets: Vec<String>,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct GetBucketReplicationResult {
+    pub rules: Vec<ReplicationRule>,
+    pub targets: Vec<String>,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct ListTargetsResult {
+    pub targets: Vec<Target>,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct TestTargetResult {
+    pub ok: bool,
+    pub message: String,
 }
 
 /// Part of an answer or a request.
@@ -394,6 +560,78 @@ pub struct SetBucketObjectLockRequest {
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct PutBucketLifecycleRequest {
     pub rules: Vec<LifecycleRule>,
+}
+
+/// Arguments of [`Client::put_bucket_tags`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PutBucketTagsRequest {
+    pub tags: BTreeMap<String, String>,
+}
+
+/// Arguments of [`Client::put_bucket_cors`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PutBucketCorsRequest {
+    pub rules: Vec<CorsRule>,
+}
+
+/// Arguments of [`Client::put_bucket_notifications`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PutBucketNotificationsRequest {
+    pub rules: Vec<NotificationRule>,
+}
+
+/// Arguments of [`Client::put_bucket_replication`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PutBucketReplicationRequest {
+    pub rules: Vec<ReplicationRule>,
+}
+
+/// Arguments of [`Client::sync_bucket_replication`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct SyncBucketReplicationRequest {
+    /// Id of the rule
+    pub id: String,
+}
+
+/// Arguments of [`Client::create_target`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CreateTargetRequest {
+    pub name: String,
+    pub kind: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_key: Option<String>,
+    /// Secret key, or what web hook calls are signed with. Write only; leave out to keep it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca: Option<String>,
+}
+
+/// Arguments of [`Client::put_target`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PutTargetRequest {
+    pub kind: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub region: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub access_key: Option<String>,
+    /// Secret key, or what web hook calls are signed with. Write only; leave out to keep it
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub secret: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ca: Option<String>,
+}
+
+/// Arguments of [`Client::put_object_tags`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PutObjectTagsRequest {
+    #[serde(skip)]
+    pub key: String,
+    pub tags: BTreeMap<String, String>,
 }
 
 /// Arguments of [`Client::list_object_versions`].
@@ -636,6 +874,12 @@ pub struct DeclareDiskLostRequest {
     pub disk_id: String,
 }
 
+/// Arguments of [`Client::rebalance`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct RebalanceRequest {
+    pub running: bool,
+}
+
 impl Client {
     /// Begin two-factor enrollment.
     pub async fn start_mfa_enrollment(&self, req: &StartMfaEnrollmentRequest) -> Result<StartMfaEnrollmentResult, Error> {
@@ -720,6 +964,71 @@ impl Client {
     /// Replace the lifecycle rules; an empty list removes them.
     pub async fn put_bucket_lifecycle(&self, bucket: &str, req: &PutBucketLifecycleRequest) -> Result<(), Error> {
         self.call_empty(Method::PUT, &path("/buckets/{bucket}/lifecycle", &[bucket]), &[], Some(req)).await
+    }
+
+    /// Replace the tags of a bucket.
+    pub async fn put_bucket_tags(&self, bucket: &str, req: &PutBucketTagsRequest) -> Result<(), Error> {
+        self.call_empty(Method::PUT, &path("/buckets/{bucket}/tags", &[bucket]), &[], Some(req)).await
+    }
+
+    /// Replace the rules for web pages of other origins; an empty list removes them.
+    pub async fn put_bucket_cors(&self, bucket: &str, req: &PutBucketCorsRequest) -> Result<(), Error> {
+        self.call_empty(Method::PUT, &path("/buckets/{bucket}/cors", &[bucket]), &[], Some(req)).await
+    }
+
+    /// Read the notification rules and what waits to be sent.
+    pub async fn get_bucket_notifications(&self, bucket: &str) -> Result<GetBucketNotificationsResult, Error> {
+        self.call(Method::GET, &path("/buckets/{bucket}/notifications", &[bucket]), &[], None::<&()>).await
+    }
+
+    /// Replace the notification rules; the field queue is ignored.
+    pub async fn put_bucket_notifications(&self, bucket: &str, req: &PutBucketNotificationsRequest) -> Result<(), Error> {
+        self.call_empty(Method::PUT, &path("/buckets/{bucket}/notifications", &[bucket]), &[], Some(req)).await
+    }
+
+    /// Read the replication rules and what waits to be sent.
+    pub async fn get_bucket_replication(&self, bucket: &str) -> Result<GetBucketReplicationResult, Error> {
+        self.call(Method::GET, &path("/buckets/{bucket}/replication", &[bucket]), &[], None::<&()>).await
+    }
+
+    /// Replace the replication rules; the field queue is ignored.
+    pub async fn put_bucket_replication(&self, bucket: &str, req: &PutBucketReplicationRequest) -> Result<(), Error> {
+        self.call_empty(Method::PUT, &path("/buckets/{bucket}/replication", &[bucket]), &[], Some(req)).await
+    }
+
+    /// Copy all objects again that the other side does not have.
+    pub async fn sync_bucket_replication(&self, bucket: &str, req: &SyncBucketReplicationRequest) -> Result<(), Error> {
+        self.call_empty(Method::POST, &path("/buckets/{bucket}/replication/sync", &[bucket]), &[], Some(req)).await
+    }
+
+    /// List web hooks and S3 servers.
+    pub async fn list_targets(&self) -> Result<ListTargetsResult, Error> {
+        self.call(Method::GET, "/admin/targets", &[], None::<&()>).await
+    }
+
+    /// Add a web hook or an S3 server.
+    pub async fn create_target(&self, req: &CreateTargetRequest) -> Result<(), Error> {
+        self.call_empty(Method::POST, "/admin/targets", &[], Some(req)).await
+    }
+
+    /// Change a target.
+    pub async fn put_target(&self, target: &str, req: &PutTargetRequest) -> Result<(), Error> {
+        self.call_empty(Method::PUT, &path("/admin/targets/{name}", &[target]), &[], Some(req)).await
+    }
+
+    /// Remove a target that no bucket uses.
+    pub async fn delete_target(&self, target: &str) -> Result<(), Error> {
+        self.call_empty(Method::DELETE, &path("/admin/targets/{name}", &[target]), &[], None::<&()>).await
+    }
+
+    /// Try to reach a target with its credentials.
+    pub async fn test_target(&self, target: &str) -> Result<TestTargetResult, Error> {
+        self.call(Method::POST, &path("/admin/targets/{name}/test", &[target]), &[], None::<&()>).await
+    }
+
+    /// Replace the tags of an object.
+    pub async fn put_object_tags(&self, bucket: &str, req: &PutObjectTagsRequest) -> Result<(), Error> {
+        self.call_empty(Method::PUT, &path("/buckets/{bucket}/object/tags", &[bucket]), &[("key", Some(req.key.to_string()))], Some(req)).await
     }
 
     /// Versions of one object, newest first.
@@ -990,5 +1299,15 @@ impl Client {
     /// Remove a stopped node.
     pub async fn remove_node(&self, node: &str) -> Result<(), Error> {
         self.call_empty(Method::DELETE, &path("/cluster/nodes/{id}", &[node]), &[], None::<&()>).await
+    }
+
+    /// Check all stored data now.
+    pub async fn check_disks(&self) -> Result<(), Error> {
+        self.call_empty(Method::POST, "/cluster/scrub", &[], None::<&()>).await
+    }
+
+    /// Start or stop moving data to disks and nodes that were added.
+    pub async fn rebalance(&self, req: &RebalanceRequest) -> Result<(), Error> {
+        self.call_empty(Method::POST, "/cluster/rebalance", &[], Some(req)).await
     }
 }

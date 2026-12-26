@@ -23,6 +23,7 @@ use crate::metrics::ClusterGauges;
 use crate::s3::versions::require_same_version;
 use crate::state::AppState;
 use crate::{rebalance, scrub};
+use noglobe_meta::events::QueueState;
 
 /// The repair queue is counted up to here.
 const QUEUE_SHOWN: usize = 1000;
@@ -71,11 +72,22 @@ pub fn gauges(state: &AppState) -> ClusterGauges {
     let queue = state
         .meta
         .read_local(|v| Ok(v.repair_queue(QUEUE_SHOWN)?.len()));
+    let queues = state.meta.read_local(|v| v.queues()).unwrap_or_default();
+    let sum = |f: fn(&QueueState) -> u64| {
+        let n = queues.iter().map(|(_, q)| f(q)).sum::<u64>();
+        usize::try_from(n).unwrap_or(usize::MAX)
+    };
+    let checks = scrub::all(state).unwrap_or_default();
+    let lost = checks.iter().map(|(_, p)| p.lost).sum::<u64>();
     ClusterGauges {
         voters,
         online,
         has_leader: state.meta.leader().is_some(),
         repair_queue: queue.unwrap_or(0),
+        events_waiting: sum(|q| q.waiting),
+        events_lost: sum(|q| q.lost),
+        scrub_lost: usize::try_from(lost).unwrap_or(usize::MAX),
+        scrub_stopped: checks.iter().filter(|(_, p)| p.stopped.is_some()).count(),
     }
 }
 

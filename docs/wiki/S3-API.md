@@ -31,6 +31,10 @@ accepts a setting and then ignores it.
 | Get / Put / DeleteBucketLifecycleConfiguration | `?lifecycle` | `s3:GetLifecycleConfiguration`, `s3:PutLifecycleConfiguration` |
 | Get / Put / DeleteBucketEncryption (`AES256`) | `?encryption` | `s3:GetEncryptionConfiguration`, `s3:PutEncryptionConfiguration` |
 | Get / Put / DeleteBucketPolicy | `?policy` | `s3:GetBucketPolicy`, `s3:PutBucketPolicy`, `s3:DeleteBucketPolicy` |
+| Get / Put / DeleteBucketTagging | `?tagging` | `s3:GetBucketTagging`, `s3:PutBucketTagging` |
+| Get / Put / DeleteBucketCors | `?cors` | `s3:GetBucketCors`, `s3:PutBucketCors` |
+| Get / PutBucketNotificationConfiguration (queues only) | `?notification` | `s3:GetBucketNotification`, `s3:PutBucketNotification` |
+| Get / Put / DeleteBucketReplication | `?replication` | `s3:GetReplicationConfiguration`, `s3:PutReplicationConfiguration` |
 | ListObjectsV2, ListObjects | `GET /B?list-type=2`, `GET /B` | `s3:ListBucket` |
 | ListMultipartUploads (no delimiter) | `GET /B?uploads` | `s3:ListBucketMultipartUploads` |
 | DeleteObjects (up to 1000) | `POST /B?delete` | `s3:DeleteObject` for each key |
@@ -45,6 +49,7 @@ accepts a setting and then ignores it.
 | One version of an object | the same with `?versionId=` | `s3:GetObjectVersion`, `s3:DeleteObjectVersion` |
 | Get / PutObjectRetention | `?retention` | `s3:GetObjectRetention`, `s3:PutObjectRetention`; to shorten governance also `s3:BypassGovernanceRetention` |
 | Get / PutObjectLegalHold | `?legal-hold` | `s3:GetObjectLegalHold`, `s3:PutObjectLegalHold` |
+| Get / Put / DeleteObjectTagging | `?tagging` | `s3:GetObjectTagging`, `s3:PutObjectTagging`, `s3:DeleteObjectTagging` |
 | CopyObject | `PUT` with `x-amz-copy-source` | read on the source, `s3:PutObject` on the target |
 | CreateMultipartUpload | `POST /B/K?uploads` | `s3:PutObject` |
 | UploadPart, UploadPartCopy | `PUT /B/K?partNumber&uploadId` | `s3:PutObject` |
@@ -60,7 +65,11 @@ accepts a setting and then ignores it.
 - **Stored with the object:** `Content-Type`, `Cache-Control`,
   `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`,
   `x-amz-meta-*` (2 KiB in total).
+- **Tags:** `x-amz-tagging` for uploads, `x-amz-tagging-directive` for copies,
+  `x-amz-tagging-count` in answers.
+- **Web pages:** `Origin` and preflight requests, for buckets with CORS rules.
 - **Protection:** `x-amz-server-side-encryption: AES256`,
+  `x-amz-server-side-encryption-customer-*` and the same for the source of a copy (SSE-C),
   `x-amz-object-lock-mode`, `-retain-until-date` and `-legal-hold`,
   `x-amz-bypass-governance-retention`.
 - **Integrity:** `Content-MD5` and `x-amz-checksum-*`, checked before the object
@@ -73,9 +82,8 @@ accepts a setting and then ignores it.
 
 ## Not implemented
 
-Tagging, lifecycle rules with tags or transitions, ACLs, CORS, encryption with
-KMS or client keys (SSE-C), MFA delete, replication between deployments, notifications, inventory, static
-websites, `SelectObjectContent`, browser form uploads, virtual-hosted-style
+Lifecycle transitions, ACLs, encryption with a KMS key for each bucket (SSE-KMS), MFA
+delete, notifications to topics and functions, replication metrics, inventory, static websites, `SelectObjectContent`, browser form uploads, virtual-hosted-style
 addresses, and reading a single part with `partNumber`.
 
 ## Errors

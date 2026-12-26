@@ -50,6 +50,21 @@ versions = c.list_object_versions("py-versions", key="k")["versions"]
 with c.get_object("py-versions", key="k", version=versions[1]["id"]) as r:
     assert r.read() == b"one"
 c.change_object_version("py-versions", key="k", id_=versions[1]["id"], action="restore")
+c.put_object_tags("py-versions", key="k", tags={"a": "b"})
+assert c.get_object_details("py-versions", key="k")["tags"] == {"a": "b"}
+key = c.create_key("root", description="copies")
+c.create_bucket(name="py-copy", versioning=True)
+c.create_target(name="site-b", kind="s3", url=address, region="us-east-1",
+                access_key=key["access_key_id"], secret=key["secret_key"])
+assert c.test_target("site-b") == {"ok": True, "message": ""}
+rule = {"id": "r", "enabled": True, "target": "site-b", "bucket": "py-copy", "existing": False}
+c.put_bucket_replication("py-versions", rules=[rule])
+rules = c.get_bucket_replication("py-versions")["rules"]
+assert rules[0]["queue"]["waiting"] == 0
+c.put_bucket_replication("py-versions", rules=[])
+c.delete_target("site-b")
+c.delete_key(key["access_key_id"])
+c.delete_bucket("py-copy")
 for v in c.list_object_versions("py-versions", key="k")["versions"]:
     c.change_object_version("py-versions", key="k", id_=v["id"], action="delete")
 c.delete_bucket("py-versions")

@@ -2,7 +2,7 @@
  "openapi": "3.1.0",
  "info": {
   "title": "noglobe console API",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Management API used by the web console. Applications store objects through the S3 API."
  },
  "servers": [
@@ -21,6 +21,9 @@
   },
   {
    "name": "Buckets"
+  },
+  {
+   "name": "Notifications and replication"
   },
   {
    "name": "Objects"
@@ -1119,6 +1122,782 @@
           "type": "array",
           "items": {
            "$ref": "#/components/schemas/LifecycleRule"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/tags": {
+   "put": {
+    "tags": [
+     "Buckets"
+    ],
+    "summary": "Replace the tags of a bucket",
+    "operationId": "putBucketsBucketTags",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "tags"
+        ],
+        "properties": {
+         "tags": {
+          "type": "object",
+          "additionalProperties": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/cors": {
+   "put": {
+    "tags": [
+     "Buckets"
+    ],
+    "summary": "Replace the rules for web pages of other origins; an empty list removes them",
+    "operationId": "putBucketsBucketCors",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "rules"
+        ],
+        "properties": {
+         "rules": {
+          "type": "array",
+          "items": {
+           "$ref": "#/components/schemas/CorsRule"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/notifications": {
+   "get": {
+    "tags": [
+     "Notifications and replication"
+    ],
+    "summary": "Read the notification rules and what waits to be sent",
+    "operationId": "getBucketsBucketNotifications",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "rules",
+          "targets"
+         ],
+         "properties": {
+          "rules": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/NotificationRule"
+           }
+          },
+          "targets": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "Notifications and replication"
+    ],
+    "summary": "Replace the notification rules; the field queue is ignored",
+    "operationId": "putBucketsBucketNotifications",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "rules"
+        ],
+        "properties": {
+         "rules": {
+          "type": "array",
+          "items": {
+           "$ref": "#/components/schemas/NotificationRule"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/replication": {
+   "get": {
+    "tags": [
+     "Notifications and replication"
+    ],
+    "summary": "Read the replication rules and what waits to be sent",
+    "operationId": "getBucketsBucketReplication",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "rules",
+          "targets"
+         ],
+         "properties": {
+          "rules": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/ReplicationRule"
+           }
+          },
+          "targets": {
+           "type": "array",
+           "items": {
+            "type": "string"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "Notifications and replication"
+    ],
+    "summary": "Replace the replication rules; the field queue is ignored",
+    "operationId": "putBucketsBucketReplication",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "rules"
+        ],
+        "properties": {
+         "rules": {
+          "type": "array",
+          "items": {
+           "$ref": "#/components/schemas/ReplicationRule"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/replication/sync": {
+   "post": {
+    "tags": [
+     "Notifications and replication"
+    ],
+    "summary": "Copy all objects again that the other side does not have",
+    "operationId": "postBucketsBucketReplicationSync",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "id"
+        ],
+        "properties": {
+         "id": {
+          "type": "string",
+          "description": "Id of the rule"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/admin/targets": {
+   "get": {
+    "tags": [
+     "Notifications and replication"
+    ],
+    "summary": "List web hooks and S3 servers",
+    "operationId": "getAdminTargets",
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "targets"
+         ],
+         "properties": {
+          "targets": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Target"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Notifications and replication"
+    ],
+    "summary": "Add a web hook or an S3 server",
+    "operationId": "postAdminTargets",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "name",
+         "kind",
+         "url"
+        ],
+        "properties": {
+         "name": {
+          "type": "string"
+         },
+         "kind": {
+          "type": "string",
+          "enum": [
+           "webhook",
+           "s3"
+          ]
+         },
+         "url": {
+          "type": "string"
+         },
+         "region": {
+          "type": "string"
+         },
+         "access_key": {
+          "type": "string"
+         },
+         "secret": {
+          "type": "string",
+          "description": "Secret key, or what web hook calls are signed with. Write only; leave out to keep it"
+         },
+         "ca": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/admin/targets/{name}": {
+   "put": {
+    "tags": [
+     "Notifications and replication"
+    ],
+    "summary": "Change a target",
+    "operationId": "putAdminTargetsName",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "kind",
+         "url"
+        ],
+        "properties": {
+         "kind": {
+          "type": "string",
+          "enum": [
+           "webhook",
+           "s3"
+          ]
+         },
+         "url": {
+          "type": "string"
+         },
+         "region": {
+          "type": "string"
+         },
+         "access_key": {
+          "type": "string"
+         },
+         "secret": {
+          "type": "string",
+          "description": "Secret key, or what web hook calls are signed with. Write only; leave out to keep it"
+         },
+         "ca": {
+          "type": "string"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "Notifications and replication"
+    ],
+    "summary": "Remove a target that no bucket uses",
+    "operationId": "deleteAdminTargetsName",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/admin/targets/{name}/test": {
+   "post": {
+    "tags": [
+     "Notifications and replication"
+    ],
+    "summary": "Try to reach a target with its credentials",
+    "operationId": "postAdminTargetsNameTest",
+    "parameters": [
+     {
+      "name": "name",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "ok",
+          "message"
+         ],
+         "properties": {
+          "ok": {
+           "type": "boolean"
+          },
+          "message": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/object/tags": {
+   "put": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "Replace the tags of an object",
+    "operationId": "putBucketsBucketObjectTags",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "key",
+      "in": "query",
+      "required": true,
+      "description": "Object key",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "tags"
+        ],
+        "properties": {
+         "tags": {
+          "type": "object",
+          "additionalProperties": {
+           "type": "string"
           }
          }
         }
@@ -3802,6 +4581,84 @@
      }
     }
    }
+  },
+  "/cluster/scrub": {
+   "post": {
+    "tags": [
+     "Cluster"
+    ],
+    "summary": "Check all stored data now",
+    "operationId": "postClusterScrub",
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/cluster/rebalance": {
+   "post": {
+    "tags": [
+     "Cluster"
+    ],
+    "summary": "Start or stop moving data to disks and nodes that were added",
+    "operationId": "postClusterRebalance",
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "running"
+        ],
+        "properties": {
+         "running": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
   }
  },
  "components": {
@@ -4082,6 +4939,267 @@
        "integer",
        "null"
       ]
+     },
+     "tags": {
+      "type": "object",
+      "additionalProperties": {
+       "type": "string"
+      },
+      "description": "Only objects with all of these tags"
+     }
+    }
+   },
+   "CorsRule": {
+    "type": "object",
+    "required": [
+     "origins",
+     "methods"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "origins": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "methods": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "headers": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "expose": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "max_age": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "description": "Seconds"
+     }
+    }
+   },
+   "Queue": {
+    "type": "object",
+    "required": [
+     "waiting",
+     "lost"
+    ],
+    "properties": {
+     "waiting": {
+      "type": "integer",
+      "description": "Events that are not sent yet"
+     },
+     "lost": {
+      "type": "integer",
+      "description": "Events dropped because too many were waiting"
+     },
+     "error": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "Why the last attempt failed"
+     },
+     "since": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "description": "Unix seconds"
+     },
+     "syncing": {
+      "type": "boolean",
+      "description": "Existing objects are being copied"
+     }
+    }
+   },
+   "NotificationRule": {
+    "type": "object",
+    "required": [
+     "id",
+     "target",
+     "events"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "target": {
+      "type": "string",
+      "description": "Name of a web hook"
+     },
+     "events": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Such as s3:ObjectCreated:*"
+     },
+     "prefix": {
+      "type": "string"
+     },
+     "suffix": {
+      "type": "string"
+     },
+     "queue": {
+      "$ref": "#/components/schemas/Queue"
+     }
+    }
+   },
+   "ReplicationRule": {
+    "type": "object",
+    "required": [
+     "id",
+     "enabled",
+     "target",
+     "bucket"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "enabled": {
+      "type": "boolean"
+     },
+     "target": {
+      "type": "string",
+      "description": "Name of an S3 server"
+     },
+     "bucket": {
+      "type": "string",
+      "description": "Bucket on that server"
+     },
+     "prefix": {
+      "type": "string"
+     },
+     "deletes": {
+      "type": "boolean",
+      "description": "Also delete there what is deleted here"
+     },
+     "existing": {
+      "type": "boolean",
+      "description": "Copy the objects that exist already"
+     },
+     "queue": {
+      "$ref": "#/components/schemas/Queue"
+     }
+    }
+   },
+   "Target": {
+    "type": "object",
+    "required": [
+     "name",
+     "kind",
+     "url",
+     "region",
+     "access_key",
+     "has_secret",
+     "ca",
+     "buckets"
+    ],
+    "properties": {
+     "name": {
+      "type": "string"
+     },
+     "kind": {
+      "type": "string",
+      "enum": [
+       "webhook",
+       "s3"
+      ]
+     },
+     "url": {
+      "type": "string"
+     },
+     "region": {
+      "type": "string"
+     },
+     "access_key": {
+      "type": "string"
+     },
+     "has_secret": {
+      "type": "boolean"
+     },
+     "ca": {
+      "type": "string",
+      "description": "Certificate authority in PEM format; empty: the public ones"
+     },
+     "buckets": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      },
+      "description": "Buckets that use it"
+     }
+    }
+   },
+   "DiskCheck": {
+    "type": "object",
+    "required": [
+     "started_at",
+     "finished_at",
+     "chunks",
+     "bytes",
+     "replaced",
+     "lost",
+     "lost_objects",
+     "stopped"
+    ],
+    "properties": {
+     "started_at": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "description": "Unix seconds; null: requested, not begun"
+     },
+     "finished_at": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "description": "Unix seconds; null: running"
+     },
+     "chunks": {
+      "type": "integer"
+     },
+     "bytes": {
+      "type": "integer"
+     },
+     "replaced": {
+      "type": "integer",
+      "description": "Bad copies that are replaced from good ones"
+     },
+     "lost": {
+      "type": "integer",
+      "description": "Bad copies without a good one"
+     },
+     "lost_objects": {
+      "type": "array",
+      "items": {
+       "type": "string"
+      }
+     },
+     "stopped": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "Why the check ended early"
      }
     }
    },
@@ -4235,7 +5353,9 @@
      "voters",
      "nodes",
      "disks",
-     "repair"
+     "repair",
+     "scrub",
+     "rebalance"
     ],
     "properties": {
      "mode": {
@@ -4358,6 +5478,75 @@
        },
        "more": {
         "type": "boolean"
+       }
+      }
+     },
+     "scrub": {
+      "type": "object",
+      "required": [
+       "days",
+       "disks"
+      ],
+      "properties": {
+       "days": {
+        "type": "integer",
+        "description": "Every disk is checked so often; 0: never"
+       },
+       "disks": {
+        "type": "object",
+        "additionalProperties": {
+         "$ref": "#/components/schemas/DiskCheck"
+        },
+        "description": "By disk id"
+       }
+      }
+     },
+     "rebalance": {
+      "type": "object",
+      "required": [
+       "running",
+       "started_at",
+       "finished_at",
+       "checked",
+       "moved",
+       "bytes",
+       "failed",
+       "waiting"
+      ],
+      "properties": {
+       "running": {
+        "type": "boolean"
+       },
+       "started_at": {
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "finished_at": {
+        "type": [
+         "integer",
+         "null"
+        ]
+       },
+       "checked": {
+        "type": "integer"
+       },
+       "moved": {
+        "type": "integer"
+       },
+       "bytes": {
+        "type": "integer"
+       },
+       "failed": {
+        "type": "integer"
+       },
+       "waiting": {
+        "type": [
+         "string",
+         "null"
+        ],
+        "description": "Why it does not go on at the moment"
        }
       }
      }

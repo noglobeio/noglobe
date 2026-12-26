@@ -274,8 +274,22 @@ async fn put_object_lock(
 // --------------------------------------------- notifications, replication
 
 #[derive(Deserialize)]
-struct RulesBody<T> {
-    rules: Vec<T>,
+struct RulesBody {
+    rules: Vec<Value>,
+}
+
+impl RulesBody {
+    /// The state of the queue comes with every rule and means nothing here, so
+    /// that a client can change what it has read and send it back.
+    fn rules<T: serde::de::DeserializeOwned>(self) -> ApiResult<Vec<T>> {
+        let one = |mut r: Value| {
+            if let Value::Object(o) = &mut r {
+                o.remove("queue");
+            }
+            serde_json::from_value(r).map_err(|e| ApiError::bad_request(e.to_string()))
+        };
+        self.rules.into_iter().map(one).collect()
+    }
 }
 
 /// A rule with the state of its queue.
@@ -312,8 +326,8 @@ async fn put_notifications(
 ) -> ApiResult {
     let c = Call::new(&state, &req).await?;
     let b = c.bucket(&name, "PutBucketNotification").await?;
-    let body: RulesBody<NotificationRule> = body_json(req).await?;
-    forward::set_notifications(&state, &b, &body.rules).await?;
+    let rules: Vec<NotificationRule> = body_json::<RulesBody>(req).await?.rules()?;
+    forward::set_notifications(&state, &b, &rules).await?;
     audit(&c, "s3.bucket.notification.put", &b);
     ok(json!({}))
 }
@@ -344,8 +358,8 @@ async fn put_replication(
 ) -> ApiResult {
     let c = Call::new(&state, &req).await?;
     let b = c.bucket(&name, "PutReplicationConfiguration").await?;
-    let body: RulesBody<ReplicationRule> = body_json(req).await?;
-    forward::set_replication(&state, &b, &body.rules).await?;
+    let rules: Vec<ReplicationRule> = body_json::<RulesBody>(req).await?.rules()?;
+    forward::set_replication(&state, &b, &rules).await?;
     audit(&c, "s3.bucket.replication.put", &b);
     ok(json!({}))
 }

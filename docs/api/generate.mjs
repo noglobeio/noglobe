@@ -6,6 +6,8 @@ const S = (props, required = Object.keys(props)) => ({ type: "object", required,
 const str = { type: "string" }, bool = { type: "boolean" }, int = { type: "integer" };
 const list = (items) => ({ type: "array", items });
 const time = { type: "integer", description: "Unix seconds" };
+const tags = { type: "object", additionalProperties: str };
+const maybe = (t, description) => ({ type: [t, "null"], ...(description ? { description } : {}) });
 const oneOf = (...e) => ({ type: "string", enum: e });
 
 const schemas = {
@@ -16,7 +18,13 @@ const schemas = {
   User: S({ name: str, is_root: bool, status: oneOf("active", "disabled"), created_at: time, mfa_enabled: bool, groups: list(str), policies: list(str), locked: bool, password_set: bool }),
   Group: S({ name: str, created_at: time, members: list(str), policies: list(str) }),
   Bucket: S({ name: str, created_at: time, objects: int, bytes: int, has_policy: bool }),
-  LifecycleRule: S({ id: str, enabled: bool, prefix: str, larger_than: { type: ["integer", "null"] }, smaller_than: { type: ["integer", "null"] }, expire_days: { type: ["integer", "null"] }, expire_date: { type: ["integer", "null"], description: "Unix seconds, midnight UTC" }, expire_markers: bool, noncurrent_days: { type: ["integer", "null"] }, noncurrent_keep: { type: ["integer", "null"] }, abort_days: { type: ["integer", "null"] } }, ["id", "enabled", "prefix"]),
+  LifecycleRule: S({ id: str, enabled: bool, prefix: str, larger_than: { type: ["integer", "null"] }, smaller_than: { type: ["integer", "null"] }, expire_days: { type: ["integer", "null"] }, expire_date: { type: ["integer", "null"], description: "Unix seconds, midnight UTC" }, expire_markers: bool, noncurrent_days: { type: ["integer", "null"] }, noncurrent_keep: { type: ["integer", "null"] }, abort_days: { type: ["integer", "null"] }, tags: { ...tags, description: "Only objects with all of these tags" } }, ["id", "enabled", "prefix"]),
+  CorsRule: S({ id: str, origins: list(str), methods: list(str), headers: list(str), expose: list(str), max_age: maybe("integer", "Seconds") }, ["origins", "methods"]),
+  Queue: S({ waiting: { ...int, description: "Events that are not sent yet" }, lost: { ...int, description: "Events dropped because too many were waiting" }, error: maybe("string", "Why the last attempt failed"), since: maybe("integer", "Unix seconds"), syncing: { ...bool, description: "Existing objects are being copied" } }, ["waiting", "lost"]),
+  NotificationRule: S({ id: str, target: { ...str, description: "Name of a web hook" }, events: { ...list(str), description: "Such as s3:ObjectCreated:*" }, prefix: str, suffix: str, queue: { $ref: "#/components/schemas/Queue" } }, ["id", "target", "events"]),
+  ReplicationRule: S({ id: str, enabled: bool, target: { ...str, description: "Name of an S3 server" }, bucket: { ...str, description: "Bucket on that server" }, prefix: str, deletes: { ...bool, description: "Also delete there what is deleted here" }, existing: { ...bool, description: "Copy the objects that exist already" }, queue: { $ref: "#/components/schemas/Queue" } }, ["id", "enabled", "target", "bucket"]),
+  Target: S({ name: str, kind: oneOf("webhook", "s3"), url: str, region: str, access_key: str, has_secret: bool, ca: { ...str, description: "Certificate authority in PEM format; empty: the public ones" }, buckets: { ...list(str), description: "Buckets that use it" } }),
+  DiskCheck: S({ started_at: maybe("integer", "Unix seconds; null: requested, not begun"), finished_at: maybe("integer", "Unix seconds; null: running"), chunks: int, bytes: int, replaced: { ...int, description: "Bad copies that are replaced from good ones" }, lost: { ...int, description: "Bad copies without a good one" }, lost_objects: list(str), stopped: maybe("string", "Why the check ended early") }),
   ObjectVersion: S({ id: str, latest: bool, marker: bool, size: { type: ["integer", "null"] }, etag: { type: ["string", "null"] }, modified: time, legal_hold: bool, retention: { oneOf: [{ type: "null" }, S({ mode: oneOf("GOVERNANCE", "COMPLIANCE"), until: time })] } }),
   Provider: S({ id: str, display_name: str, enabled: bool, issuer: str, client_id: str, client_secret: { type: "string", description: "Write only; leave out to keep it" }, scopes: list(str), username_claim: str, groups_claim: { type: ["string", "null"] }, group_mappings: { type: "object", additionalProperties: list(str) }, default_groups: list(str), create_users: { ...bool, description: "Create an account at the first sign-in" }, remove_client_secret: { ...bool, description: "Only when changing a provider" } }, ["display_name", "enabled", "issuer", "client_id", "scopes", "username_claim", "create_users"]),
   Cluster: S({
@@ -25,11 +33,15 @@ const schemas = {
     nodes: list(S({ id: int, address: { type: ["string", "null"] }, role: oneOf("leader", "follower", "joining", "not a member"), online: bool, this: bool })),
     disks: list(S({ id: str, node: { type: ["integer", "null"] }, status: oneOf("online", "missing", "lost"), in_use: bool })),
     repair: S({ queued: int, more: bool }),
+    scrub: S({ days: { ...int, description: "Every disk is checked so often; 0: never" }, disks: { type: "object", additionalProperties: { $ref: "#/components/schemas/DiskCheck" }, description: "By disk id" } }),
+    rebalance: S({ running: bool, started_at: maybe("integer"), finished_at: maybe("integer"), checked: int, moved: int, bytes: int, failed: int, waiting: maybe("string", "Why it does not go on at the moment") }),
   }),
 };
 const ref = (n) => ({ $ref: `#/components/schemas/${n}` });
 const doc = { document: { type: "string", description: "The JSON policy document as a string" } };
 const status = (...e) => S({ status: oneOf(...e) });
+
+const targetBody = { kind: oneOf("webhook", "s3"), url: str, region: str, access_key: str, secret: { ...str, description: "Secret key, or what web hook calls are signed with. Write only; leave out to keep it" }, ca: str };
 
 // tag, method, path, summary, body, response, query
 const R = [
@@ -55,6 +67,19 @@ const R = [
   ["Buckets", "put", "/buckets/{bucket}/object-lock", "Turn object lock on, or change the default retention", S({ default: { oneOf: [{ type: "null" }, S({ mode: oneOf("GOVERNANCE", "COMPLIANCE"), period: int, years: bool })] } })],
   ["Buckets", "get", "/buckets/{bucket}/lifecycle", "Read the lifecycle rules", null, S({ rules: list(ref("LifecycleRule")) })],
   ["Buckets", "put", "/buckets/{bucket}/lifecycle", "Replace the lifecycle rules; an empty list removes them", S({ rules: list(ref("LifecycleRule")) })],
+  ["Buckets", "put", "/buckets/{bucket}/tags", "Replace the tags of a bucket", S({ tags })],
+  ["Buckets", "put", "/buckets/{bucket}/cors", "Replace the rules for web pages of other origins; an empty list removes them", S({ rules: list(ref("CorsRule")) })],
+  ["Notifications and replication", "get", "/buckets/{bucket}/notifications", "Read the notification rules and what waits to be sent", null, S({ rules: list(ref("NotificationRule")), targets: list(str) })],
+  ["Notifications and replication", "put", "/buckets/{bucket}/notifications", "Replace the notification rules; the field queue is ignored", S({ rules: list(ref("NotificationRule")) })],
+  ["Notifications and replication", "get", "/buckets/{bucket}/replication", "Read the replication rules and what waits to be sent", null, S({ rules: list(ref("ReplicationRule")), targets: list(str) })],
+  ["Notifications and replication", "put", "/buckets/{bucket}/replication", "Replace the replication rules; the field queue is ignored", S({ rules: list(ref("ReplicationRule")) })],
+  ["Notifications and replication", "post", "/buckets/{bucket}/replication/sync", "Copy all objects again that the other side does not have", S({ id: { ...str, description: "Id of the rule" } })],
+  ["Notifications and replication", "get", "/admin/targets", "List web hooks and S3 servers", null, S({ targets: list(ref("Target")) })],
+  ["Notifications and replication", "post", "/admin/targets", "Add a web hook or an S3 server", S({ name: str, ...targetBody }, ["name", "kind", "url"])],
+  ["Notifications and replication", "put", "/admin/targets/{name}", "Change a target", S(targetBody, ["kind", "url"])],
+  ["Notifications and replication", "delete", "/admin/targets/{name}", "Remove a target that no bucket uses"],
+  ["Notifications and replication", "post", "/admin/targets/{name}/test", "Try to reach a target with its credentials", null, S({ ok: bool, message: str })],
+  ["Objects", "put", "/buckets/{bucket}/object/tags", "Replace the tags of an object", S({ tags }), null, { "key!": "Object key" }],
   ["Objects", "get", "/buckets/{bucket}/versions", "Versions of one object, newest first", null, S({ versions: list(ref("ObjectVersion")), more: bool }), { "key!": "Object key" }],
   ["Objects", "post", "/buckets/{bucket}/versions", "Make a version the current one, or delete it for good", S({ key: str, id: str, action: oneOf("restore", "delete") })],
   ["Objects", "get", "/buckets/{bucket}/deleted", "Objects hidden by a delete marker", null, S({ entries: list(S({ key: str, id: str, deleted_at: time })), next: { type: ["string", "null"] } }), { prefix: "Only keys that begin with this", after: "Continue after this key" }],
@@ -110,6 +135,8 @@ const R = [
   ["Cluster", "get", "/cluster", "Nodes, disks and repairs", null, ref("Cluster")],
   ["Cluster", "post", "/cluster/lost-disks", "Declare a missing disk lost", S({ disk_id: str })],
   ["Cluster", "delete", "/cluster/nodes/{id}", "Remove a stopped node"],
+  ["Cluster", "post", "/cluster/scrub", "Check all stored data now"],
+  ["Cluster", "post", "/cluster/rebalance", "Start or stop moving data to disks and nodes that were added", S({ running: bool })],
 ];
 
 const OPEN = new Set(["/auth/login", "/auth/providers", "/auth/sso/{id}/start", "/auth/sso/{id}/callback"]);
@@ -128,7 +155,7 @@ for (const [tag, method, path, summary, body, response, query] of R) {
 }
 const spec = {
   openapi: "3.1.0",
-  info: { title: "noglobe console API", version: "0.3.0", description: "Management API used by the web console. Applications store objects through the S3 API." },
+  info: { title: "noglobe console API", version: "0.4.0", description: "Management API used by the web console. Applications store objects through the S3 API." },
   servers: [{ url: "/_noglobe/v1" }],
   security: [{ session: [] }],
   tags: [...new Set(R.map((r) => r[0]))].map((name) => ({ name })),

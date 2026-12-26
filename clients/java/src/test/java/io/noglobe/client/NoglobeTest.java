@@ -1,6 +1,7 @@
 package io.noglobe.client;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 import java.net.http.HttpRequest.BodyPublishers;
@@ -45,9 +46,16 @@ class NoglobeTest {
     assertEquals(k.secretKey(), c.s3Settings(k, "us-east-1").secretAccessKey());
     c.deleteKey(k.accessKeyId());
     c.deleteUser("robot");
-    var rule = new LifecycleRule("r", true, "", null, null, 3L, null, null, null, null, null);
+    var rule = new LifecycleRule("r", true, "", null, null, 3L, null, null, null, null, null, null);
     c.putBucketLifecycle("java-test", new PutBucketLifecycleRequest(List.of(rule)));
     assertEquals(3L, c.getBucketLifecycle("java-test").rules().get(0).expireDays());
+    c.createTarget(new CreateTargetRequest("hook", "webhook", "http://127.0.0.1:9/"));
+    assertFalse(c.testTarget("hook").ok());
+    var note = new NotificationRule("n", "hook", List.of("s3:ObjectCreated:*"), null, null, null);
+    c.putBucketNotifications("java-test", new PutBucketNotificationsRequest(List.of(note)));
+    var notes = c.getBucketNotifications("java-test").rules();
+    assertEquals(0L, notes.get(0).queue().waiting());
+    c.putBucketNotifications("java-test", new PutBucketNotificationsRequest(notes));
     c.logout();
     assertThrows(NoglobeException.class, c::listBuckets);
     c.login("root", password, new SecondFactor.RecoveryCode(done.recoveryCodes().get(0)));

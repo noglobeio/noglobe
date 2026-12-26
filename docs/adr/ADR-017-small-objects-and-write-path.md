@@ -3,6 +3,7 @@
 - **Status:** Accepted
 - **Date:** 2026-12-26
 - **Refines:** ADR-001, ADR-004
+- **Point 5 (snapshots):** replaced by [ADR-024](ADR-024-payloads-in-the-log.md)
 
 ## Context
 

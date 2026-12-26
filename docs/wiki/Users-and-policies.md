@@ -85,7 +85,25 @@ never ignored: a policy that cannot be understood is not saved.
 
 Keys: `aws:username`, `aws:SourceIp`, `aws:SecureTransport`, `aws:CurrentTime`,
 `aws:EpochTime`, `aws:MultiFactorAuthPresent`, `aws:UserAgent`, `aws:Referer`,
-`s3:prefix`, `s3:delimiter`, `s3:max-keys`.
+`s3:prefix`, `s3:delimiter`, `s3:max-keys`, `s3:VersionId`,
+`s3:x-amz-server-side-encryption`, `s3:ExistingObjectTag/NAME` (tags the object
+has), `s3:RequestObjectTag/NAME` and `s3:RequestObjectTagKeys` (tags a request sets).
+
+This allows reading only what is tagged as public:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [{
+    "Effect": "Allow",
+    "Action": "s3:GetObject",
+    "Resource": "arn:noglobe:s3:::photos/*",
+    "Condition": { "StringEquals": { "s3:ExistingObjectTag/visibility": "public" } }
+  }]
+}
+```
+
+Whoever may change tags (`s3:PutObjectTagging`) can then change who may read.
 
 The policy editor in the console lists all actions and operators and checks the
 document while you type.

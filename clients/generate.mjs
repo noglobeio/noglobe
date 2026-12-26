@@ -19,6 +19,11 @@ const NAMES = {
   "GET /buckets/{bucket}/uploads": "listUploads", "DELETE /buckets/{bucket}/uploads": "abortUpload",
   "PUT /buckets/{bucket}/versioning": "setBucketVersioning", "PUT /buckets/{bucket}/encryption": "setBucketEncryption", "PUT /buckets/{bucket}/object-lock": "setBucketObjectLock",
   "GET /buckets/{bucket}/lifecycle": "getBucketLifecycle", "PUT /buckets/{bucket}/lifecycle": "putBucketLifecycle",
+  "PUT /buckets/{bucket}/tags": "putBucketTags", "PUT /buckets/{bucket}/cors": "putBucketCors", "PUT /buckets/{bucket}/object/tags": "putObjectTags",
+  "GET /buckets/{bucket}/notifications": "getBucketNotifications", "PUT /buckets/{bucket}/notifications": "putBucketNotifications",
+  "GET /buckets/{bucket}/replication": "getBucketReplication", "PUT /buckets/{bucket}/replication": "putBucketReplication", "POST /buckets/{bucket}/replication/sync": "syncBucketReplication",
+  "GET /admin/targets": "listTargets", "POST /admin/targets": "createTarget", "PUT /admin/targets/{name}": "putTarget", "DELETE /admin/targets/{name}": "deleteTarget", "POST /admin/targets/{name}/test": "testTarget",
+  "POST /cluster/scrub": "checkDisks", "POST /cluster/rebalance": "rebalance",
   "GET /buckets/{bucket}/versions": "listObjectVersions", "POST /buckets/{bucket}/versions": "changeObjectVersion",
   "GET /buckets/{bucket}/deleted": "listDeletedObjects", "POST /buckets/{bucket}/undelete": "undeleteObject",
   "GET /iam/users": "listUsers", "POST /iam/users": "createUser", "GET /iam/users/{name}": "getUser", "DELETE /iam/users/{name}": "deleteUser",
@@ -46,7 +51,7 @@ for (const [path, methods] of Object.entries(api.paths))
     if (SKIP.includes(id)) continue;
     if (!NAMES[id]) throw new Error(`no name for ${id}`);
     // "/iam/users/{name}" takes a user, not a "name".
-    const KINDS = { users: "user", groups: "group", policies: "policy", keys: "key_id", sessions: "session_id", "identity-providers": "provider", nodes: "node" };
+    const KINDS = { users: "user", groups: "group", policies: "policy", keys: "key_id", sessions: "session_id", "identity-providers": "provider", nodes: "node", targets: "target" };
     const inPath = [...path.matchAll(/([\w-]+)\/\{(\w+)\}/g)].map((x) => KINDS[x[1]] ?? x[2]);
     const query = (op.parameters ?? []).filter((p) => p.in === "query");
     const content = op.requestBody?.content ?? {};

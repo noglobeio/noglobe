@@ -121,8 +121,21 @@ The nodes are at <http://localhost:9101>, 9102 and 9103. Stop one with
 
 Create its certificate with the `ca.key` you kept (`noglobe cluster certs
 ./certs --nodes 4`), format its disks with the cluster ID, add it to the peer
-list of **every** node and restart them one at a time. Existing objects stay
-where they are; new ones also use the new node.
+list of **every** node and restart them one at a time. New objects use the new node
+at once. To move existing ones as well, press **Start** next to **Spread data evenly**
+on the **Cluster** page. The same goes for a disk added to a node.
+
+Moving runs in the background and only while all nodes answer. A new copy is on
+stable storage before the old one is given up, so nothing is less safe meanwhile. The
+space on the old disks becomes free a day later.
+
+## Check stored data
+
+Each node reads all of its disks again within 30 days
+([`scrub_days`](Configuration.md#storage)) and replaces damaged or missing copies
+from good ones. The **Cluster** page shows the last result for each disk, and
+**Check now** starts one at once. If an object has no good copy left, it is named
+there; restore it from a backup.
 
 ## Replace a failed node
 

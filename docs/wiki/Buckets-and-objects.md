@@ -122,6 +122,25 @@ Such requests need HTTPS configured in noglobe itself; a proxy that ends TLS in
 front of it is not enough. The console cannot show these objects, and they are not
 replicated to other sites.
 
+## Tags
+
+Objects can have up to 10 tags, buckets up to 50: short names with a value, for
+example `project=apollo`. In the console they are in the panel of an object and on the
+**Settings** tab of a bucket; S3 tools use `put-object-tagging` or the header
+`x-amz-tagging`. Unlike metadata, tags can be changed without writing the object
+again. [Lifecycle rules](#lifecycle-rules) and
+[policies](Users-and-policies.md#conditions) can refer to them.
+
+## Access from web pages (CORS)
+
+A browser lets the script of one web site use another server only if that server
+agrees. If a web application uploads to a bucket or loads objects with a script, add
+a rule on the **Settings** tab, or with `put-bucket-cors`: the origin of the pages
+(`https://app.example.com`), and what they may do.
+
+This gives nobody access. Requests still need a signature, usually a
+[presigned address](Clients.md) from your own server.
+
 ## Previews
 
 The console shows images, PDF, audio, video and text files directly. Files are

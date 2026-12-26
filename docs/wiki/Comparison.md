@@ -8,7 +8,7 @@ what is wrong. Speed is on its own page: [Performance](Performance.md).
 
 | You need | Look at |
 |---|---|
-| Replication between sites, notifications, tags, a KMS | RustFS, SeaweedFS, Ceph |
+| Storage classes with transitions, a KMS key for each bucket, inventory | RustFS, SeaweedFS, Ceph |
 | Petabytes, block and file storage as well, a team to run it | Ceph |
 | Nodes in several places with slow links between them, little memory | Garage |
 | Billions of small files, a file system as well | SeaweedFS |
@@ -26,7 +26,8 @@ what is wrong. Speed is on its own page: [Performance](Performance.md).
 | Versioning | yes | yes | yes | no | yes | yes |
 | Object lock | yes | yes | yes | no | yes | yes |
 | Lifecycle rules | expiration only | yes | yes | expiration only | yes | yes |
-| Encryption at rest | yes, no KMS | yes | yes | with the client's key | yes | yes |
+| Encryption at rest | yes, also with the client's key; KMS for the master key | yes | yes | with the client's key | yes | yes |
+| Replication between sites, notifications | yes, web hooks only | yes | yes | no | yes | yes |
 | Policies in JSON | yes | yes | yes | no, permissions per key | yes | yes |
 | Single sign-on (OIDC) | yes | yes | yes | no | yes | yes |
 | Web console | yes, with MFA | yes | object browser only | no | yes | yes, dashboard |

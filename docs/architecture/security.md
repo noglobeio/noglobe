@@ -3,9 +3,8 @@
 ## 1. Current state
 
 What is in force today, in words for operators: [Security](../wiki/Security.md).
-This document explains the design. Parts that are **not built yet**: encryption of
-objects at rest (§6), WebAuthn, rate limits for each key, an external KMS, and a
-separate sink for audit events (they go to the log with the target `audit`).
+This document explains the design. Parts that are **not built yet**: WebAuthn,
+rate limits for each key, and a separate sink for audit events (they go to the log with the target `audit`).
 
 ## 2. Threat model
 
@@ -79,8 +78,11 @@ because most providers default to it, ECDSA/EdDSA recommended).
 ADR-019: a random 256-bit key per object, sealed with the master key and bound to
 the object id; from it a key per part (HKDF-SHA384); AES-256-GCM in frames of 64 KiB
 whose nonce is the frame number with a mark on the last. Everything after that,
-digests, copies, shards and the network between nodes, sees only ciphertext. Not
-built: KMS, SSE-C, changing the master key.
+digests, copies, shards and the network between nodes, sees only ciphertext.
+
+ADR-023: the key file holds several master keys, so that they can be changed while the
+cluster runs, and a KMS (Vault or OpenBao) can wrap it. With SSE-C the client's key
+seals the object key. Not built: a KMS key for each bucket.
 
 ## 7. Transport
 

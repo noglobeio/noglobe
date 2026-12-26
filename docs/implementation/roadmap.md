@@ -273,17 +273,22 @@ CPU and network.
 
 - [x] Versioning, ListObjectVersions, object lock, lifecycle expiration (ADR-020;
   `noglobe-meta/tests/versions.rs`, `noglobe-server/tests/versions.rs`)
-- [ ] Tagging, CORS
+- [x] Tags, CORS, notifications, replication between sites (ADR-021;
+  `noglobe-server/tests/tags.rs`, `tests/delivery.rs`)
+- [ ] Transitions, `partNumber` reads, running the Ceph `s3-tests` suite
 
 ## M10 — Encryption at rest
 
 - [x] SSE-S3 per request, bucket or server (ADR-019; `noglobe-server/tests/encryption.rs`)
-- [ ] SSE-C, KMS, changing the master key
+- [x] SSE-C, several master keys, KMS for the master key (ADR-023; `tests/kms.rs`)
+- [ ] SSE-KMS for each bucket
 
 ## M11 — Operations
 
-Data rebalancing and safe expansion, OpenTelemetry tracing export, SCIM
-and WebAuthn,
+- [x] Background check of all data, rebalancing (ADR-022; `tests/upkeep.rs`)
+
+Open: draining a node, online backup of the metadata, OpenTelemetry tracing export,
+SCIM and WebAuthn,
 `noglobe` remote admin commands, upgrade fixtures, packaging (deb/rpm, OCI,
 systemd).
 

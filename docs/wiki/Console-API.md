@@ -11,8 +11,9 @@ server's routes.
 > The API may still change between versions until 1.0. For storing and reading
 > objects, applications should use the [S3 API](S3-API.md).
 
-Libraries for [JavaScript](../../clients/js/README.md) and
-[Python](../../clients/python/README.md) wrap every call and take care of signing
+Libraries for [JavaScript](../../clients/js/README.md),
+[Python](../../clients/python/README.md), [Go](../../clients/go/README.md),
+[Rust](../../clients/rust/README.md) and [Java](../../clients/java/README.md) wrap every call and take care of signing
 in, the second factor and the tokens. The rest of this page is for other
 languages.
 
@@ -84,8 +85,26 @@ The permissions are those of the matching S3 operations.
 | `PUT /buckets/{bucket}/versioning`, `/encryption` | `enabled` | |
 | `PUT /buckets/{bucket}/object-lock` | `default`: `null`, or `mode`, `period`, `years` | cannot be turned off |
 | `GET`, `PUT /buckets/{bucket}/lifecycle` | `rules` | an empty list removes them |
+| `PUT /buckets/{bucket}/tags` | `tags` | replaces all of them; `GET /buckets/{bucket}` returns them |
+| `PUT /buckets/{bucket}/object/tags` | `?key=`, `tags` | the same for an object |
+| `PUT /buckets/{bucket}/cors` | `rules`: `origins`, `methods`, `headers`, `expose`, `max_age` | an empty list removes them |
 | `GET /buckets/{bucket}/uploads` | | unfinished multipart uploads |
 | `DELETE /buckets/{bucket}/uploads` | `?key=&id=` | abort one |
+
+## Notifications and replication
+
+What the fields mean: [Notifications and replication](Notifications-and-replication.md).
+
+| Request | Parameters | Result |
+|---|---|---|
+| `GET`, `PUT /buckets/{bucket}/notifications` | `rules`: `id`, `target`, `events`, `prefix`, `suffix` | each rule with its `queue`; `targets` to choose from |
+| `GET`, `PUT /buckets/{bucket}/replication` | `rules`: `id`, `enabled`, `target`, `bucket`, `prefix`, `deletes`, `existing` | the same |
+| `POST /buckets/{bucket}/replication/sync` | `id` of the rule | send all that the other side does not have |
+| `GET`, `POST /admin/targets` | `name`, `kind`, `url`, `region`, `access_key`, `secret`, `ca` | `admin:ManageConfig` |
+| `PUT`, `DELETE /admin/targets/{name}` | the same without `name` | without `secret`, the old one stays; a target in use cannot be deleted |
+| `POST /admin/targets/{name}/test` | | `ok`, or `message` |
+
+`PUT` replaces all rules. Rules can be sent back as they were read; `queue` is ignored.
 
 ## Users, groups, keys, policies
 
@@ -131,6 +150,8 @@ The permissions are those of the matching S3 operations.
 | `GET /security/sessions` | every open session | `iam:ListUsers` |
 | `GET /system/info` | version and disks of this node | `admin:ServerInfo` |
 | `GET /cluster` | nodes, leader, disks, repairs | `admin:ServerInfo` |
+| `POST /cluster/scrub` | check all stored data now | `admin:ManageDisks` |
+| `POST /cluster/rebalance` with `running` | start or stop moving data to new disks and nodes | `admin:ManageDisks` |
 | `POST /cluster/lost-disks` with `disk_id` | forget the copies on a missing disk | `admin:ManageDisks` |
 | `DELETE /cluster/nodes/{id}` | remove a stopped node | `admin:ManageTopology` |
 

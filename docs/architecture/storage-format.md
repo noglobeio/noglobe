@@ -194,6 +194,7 @@ control and object keyspaces, ADR-014):
 meta/groups/{group_id}/
   log/
     {first_index:020}.seg   Raft log segment
+    {first_index:020}.data  purged segment, kept while objects refer to it
     vote                    postcard(Vote) ‖ crc32c          (atomic replace)
     purged                  postcard(LogId) ‖ crc32c         (atomic replace)
     start                   u64 first index appended into an empty log ‖ crc32c
@@ -201,8 +202,7 @@ meta/groups/{group_id}/
     store.redb              state machine: tables `kv` (metadata keys,
                             data-model.md §6) and `sys` (applied log id,
                             membership)
-    snapshots/{index}-{nanos}.snap
-    snapshots/CURRENT       selected snapshot name ‖ crc32c  (atomic replace)
+    snapshot-{nanos}.tmp    unnamed while a snapshot is sent or received
 ```
 
 **Log segment** (`log_store.rs`), version 2: a 32-byte header, `NOGLOBLG` ‖
@@ -233,7 +233,19 @@ snapshot, and graceful shutdown flushes. After a crash redb returns to a
 consistent earlier commit and OpenRaft re-applies committed entries from the
 log. Log entries are only purged behind a snapshot, i.e. behind durable state.
 
-**Snapshot file** (`snapshot.rs`): `NOGLOBSN` ‖ version u16 ‖ 6 reserved;
+**Payloads in the log** (`payloads.rs`, ADR-024). A payload of 1 to 16 KiB that came
+with a log entry is not copied into the database. Its value there has schema version 2
+and is a reference: first index of the segment, offset, length, crc32c. When Raft purges
+the segment, the file is renamed to `.data`. A counter in the database says how many of
+its bytes are in use: without any it is deleted, below half the rest moves into the
+database. References never leave the node.
+
+**Snapshots are made on demand.** The database is what replaces the purged log. A file
+exists only while another member receives the whole state. The directory `snapshots/` of
+versions before 0.4 is removed at the first start, after a check that the database is
+at least as new.
+
+**Snapshot format** (`snapshot.rs`): `NOGLOBSN` ‖ version u16 ‖ 6 reserved;
 a framed record holding postcard(SnapshotMeta); one framed record per KV pair
 (`u32 key_len ‖ key ‖ value`, key order); footer `VSFOOTER` ‖ pair count u64 ‖
 crc32c of every preceding byte. A file without a valid footer is never
@@ -253,6 +265,6 @@ enums, and fields are only ever appended with a schema version bump.
 | Manifest | 1 | `manifest::MANIFEST_FORMAT_VERSION` |
 | Chunk file | 1 | `noglobe_chunk::format::CHUNK_FORMAT_VERSION` |
 | Pack | 1 | `noglobe_chunk::pack` (`VERSION`) |
-| Metadata value schema | 1 | `noglobe_meta::codec::VALUE_SCHEMA_VERSION` |
+| Metadata value schema | 1; 2 for references to the log | `noglobe_meta::codec::VALUE_SCHEMA_VERSION` |
 | Raft log segment | 2 (reads 1) | `noglobe_meta::log_store` (`SEG_VERSION`) |
 | State-machine snapshot | 1 | `noglobe_meta::snapshot` (`VERSION`) |

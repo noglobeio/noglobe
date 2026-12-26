@@ -5,7 +5,7 @@ buckets. Java 17 or newer; the only dependency is Jackson.
 
 ```kotlin
 dependencies {
-    implementation("io.noglobe:noglobe-client:0.2.0")
+    implementation("io.noglobe:noglobe-client:0.3.0")
 }
 ```
 

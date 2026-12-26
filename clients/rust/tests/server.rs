@@ -45,6 +45,14 @@ async fn server() -> Result<(), Error> {
     let rule = LifecycleRule { id: "r".into(), enabled: true, expire_days: Some(3), ..Default::default() };
     c.put_bucket_lifecycle("rust-test", &PutBucketLifecycleRequest { rules: vec![rule] }).await?;
     assert_eq!(c.get_bucket_lifecycle("rust-test").await?.rules[0].expire_days, Some(3));
+    let t = CreateTargetRequest { name: "hook".into(), kind: "webhook".into(), url: "http://127.0.0.1:9/".into(), ..Default::default() };
+    c.create_target(&t).await?;
+    let rule = NotificationRule { id: "n".into(), target: "hook".into(), events: vec!["s3:ObjectCreated:*".into()], ..Default::default() };
+    c.put_bucket_notifications("rust-test", &PutBucketNotificationsRequest { rules: vec![rule] }).await?;
+    let rules = c.get_bucket_notifications("rust-test").await?.rules;
+    assert_eq!(rules[0].queue.as_ref().map(|q| q.waiting), Some(0));
+    c.put_bucket_notifications("rust-test", &PutBucketNotificationsRequest { rules }).await?;
+    assert_eq!(c.list_targets().await?.targets[0].buckets, ["rust-test"]);
     c.logout().await?;
     assert!(c.list_buckets().await.is_err());
     let code = SecondFactor::RecoveryCode(done.recovery_codes[0].clone());

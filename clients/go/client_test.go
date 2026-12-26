@@ -81,6 +81,18 @@ func TestServer(t *testing.T) {
 	if l := must[*GetBucketLifecycleResult](t)(c.GetBucketLifecycle(ctx, "go-test")); *l.Rules[0].ExpireDays != 3 {
 		t.Fatal(l)
 	}
+	ok(c.PutBucketTags(ctx, "go-test", PutBucketTagsRequest{Tags: map[string]string{"team": "media"}}))
+	ok(c.CreateTarget(ctx, CreateTargetRequest{Name: "hook", Kind: "webhook", URL: "http://127.0.0.1:9/"}))
+	note := []NotificationRule{{ID: "n", Target: "hook", Events: []string{"s3:ObjectCreated:*"}}}
+	ok(c.PutBucketNotifications(ctx, "go-test", PutBucketNotificationsRequest{Rules: note}))
+	n := must[*GetBucketNotificationsResult](t)(c.GetBucketNotifications(ctx, "go-test"))
+	if n.Rules[0].Queue == nil || n.Rules[0].Queue.Waiting != 0 {
+		t.Fatal(n)
+	}
+	ok(c.PutBucketNotifications(ctx, "go-test", PutBucketNotificationsRequest{Rules: n.Rules}))
+	if l := must[*Cluster](t)(c.GetCluster(ctx)); l.Scrub.Days != 30 {
+		t.Fatal(l)
+	}
 	ok(c.Logout(ctx))
 	if _, err := c.ListBuckets(ctx); err == nil {
 		t.Fatal("still signed in")

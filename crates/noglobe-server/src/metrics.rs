@@ -27,6 +27,13 @@ pub struct ClusterGauges {
     pub has_leader: bool,
     /// Chunks with fewer replicas than wanted, counted up to a limit.
     pub repair_queue: usize,
+    /// Notifications and copies that are not sent yet, of all buckets.
+    pub events_waiting: usize,
+    pub events_lost: usize,
+    /// Found by the last check of each disk.
+    pub scrub_lost: usize,
+    /// Disks whose check gave up.
+    pub scrub_stopped: usize,
 }
 
 #[derive(Debug)]
@@ -35,7 +42,7 @@ pub struct Metrics {
     pub s3_requests: Family<Labels, Counter>,
     /// Until the response headers are ready; large bodies follow after that.
     pub s3_duration: Timer,
-    cluster: [Gauge; 4],
+    cluster: [Gauge; 8],
 }
 
 impl Metrics {
@@ -90,6 +97,22 @@ impl Metrics {
                 "repair_queue_chunks",
                 "Chunks with fewer replicas than wanted",
             ),
+            (
+                "events_waiting",
+                "Notifications and replication events that are not sent yet",
+            ),
+            (
+                "events_lost",
+                "Events that did not fit into the queues that are waiting now",
+            ),
+            (
+                "scrub_lost_chunks",
+                "Damaged chunks without a good copy, in the last check of all disks",
+            ),
+            (
+                "scrub_stopped_disks",
+                "Disks whose check ended early because too much was wrong",
+            ),
         ]
         .map(|(name, help)| {
             let g = Gauge::default();
@@ -111,6 +134,10 @@ impl Metrics {
             c.online,
             usize::from(c.has_leader),
             c.repair_queue,
+            c.events_waiting,
+            c.events_lost,
+            c.scrub_lost,
+            c.scrub_stopped,
         ];
         for (gauge, v) in self.cluster.iter().zip(values) {
             gauge.set(i64::try_from(v).unwrap_or(i64::MAX));

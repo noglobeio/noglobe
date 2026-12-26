@@ -51,67 +51,6 @@ const ENROLL_PURPOSE: &str = "totp-enroll";
 const ENROLL_LIFETIME_SECS: u64 = 10 * 60;
 const NANOS: i64 = 1_000_000_000;
 
-/// Routes that need no session (everything else under `/v1` does).
-pub const PUBLIC_ROUTES: &[(&str, &str)] = &[
-    ("POST", "/v1/auth/login"),
-    ("GET", "/v1/auth/providers"),
-    ("POST", "/v1/auth/sso/{id}/start"),
-    ("GET", "/v1/auth/sso/{id}/callback"),
-];
-/// Every authenticated route, for the "nothing reachable without a session" test.
-pub const PROTECTED_ROUTES: &[(&str, &str)] = &[
-    ("GET", "/v1/auth/session"),
-    ("POST", "/v1/auth/logout"),
-    ("POST", "/v1/auth/mfa"),
-    ("POST", "/v1/auth/mfa/enroll/start"),
-    ("POST", "/v1/auth/mfa/enroll/finish"),
-    ("POST", "/v1/auth/password"),
-    ("POST", "/v1/iam/simulate"),
-    ("GET", "/v1/system/info"),
-    ("GET", "/v1/iam/users"),
-    ("POST", "/v1/iam/users"),
-    ("GET", "/v1/iam/users/root"),
-    ("DELETE", "/v1/iam/users/root"),
-    ("POST", "/v1/iam/users/root/password"),
-    ("GET", "/v1/iam/users/root/keys"),
-    ("POST", "/v1/iam/users/root/keys"),
-    ("GET", "/v1/iam/users/root/sessions"),
-    ("GET", "/v1/iam/groups"),
-    ("POST", "/v1/iam/groups"),
-    ("GET", "/v1/iam/policies"),
-    ("POST", "/v1/iam/policies"),
-    ("POST", "/v1/iam/policy-check"),
-    ("GET", "/v1/iam/policy-catalogue"),
-    ("DELETE", "/v1/iam/keys/NKAAAAAAAAAAAAAAAAAA"),
-    ("GET", "/v1/iam/identity-providers"),
-    ("POST", "/v1/iam/identity-providers"),
-    ("GET", "/v1/iam/identity-providers/corp"),
-    ("PUT", "/v1/iam/identity-providers/corp"),
-    ("DELETE", "/v1/iam/identity-providers/corp"),
-    ("POST", "/v1/iam/identity-provider-test"),
-    ("GET", "/v1/buckets"),
-    ("POST", "/v1/buckets"),
-    ("GET", "/v1/buckets/data"),
-    ("DELETE", "/v1/buckets/data"),
-    ("GET", "/v1/buckets/data/policy"),
-    ("PUT", "/v1/buckets/data/policy"),
-    ("DELETE", "/v1/buckets/data/policy"),
-    ("GET", "/v1/buckets/data/objects"),
-    ("GET", "/v1/buckets/data/object?key=a"),
-    ("PUT", "/v1/buckets/data/object?key=a"),
-    ("GET", "/v1/buckets/data/download?key=a"),
-    ("GET", "/v1/buckets/data/preview?key=a"),
-    ("POST", "/v1/buckets/data/delete"),
-    ("GET", "/v1/buckets/data/uploads"),
-    ("DELETE", "/v1/buckets/data/uploads?key=a&id=1"),
-    ("GET", "/v1/cluster"),
-    ("POST", "/v1/cluster/lost-disks"),
-    ("DELETE", "/v1/cluster/nodes/9"),
-    ("GET", "/v1/security/overview"),
-    ("GET", "/v1/security/keys"),
-    ("GET", "/v1/security/sessions"),
-];
-
 /// In-memory authentication state of this node.
 #[derive(Debug)]
 pub struct AuthRuntime {
