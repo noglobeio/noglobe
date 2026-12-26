@@ -30,7 +30,7 @@ use noglobe_core::bucket::Lock;
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::{UploadId, VersionId};
 use noglobe_core::manifest::{
-    BucketRecord, MultipartUpload, ObjectData, VersionBody, VersioningState,
+    BucketRecord, MultipartUpload, ObjectData, SEALED_KEY, VersionBody, VersioningState, plain_len,
 };
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::time::Timestamp;
@@ -247,7 +247,11 @@ async fn authenticate(
         ));
     }
     let mut context = crate::auth::request_context(state, &user.name, ip, false);
-    for (name, key) in [("user-agent", "aws:UserAgent"), ("referer", "aws:Referer")] {
+    for (name, key) in [
+        ("user-agent", "aws:UserAgent"),
+        ("referer", "aws:Referer"),
+        (ENCRYPTED, "s3:x-amz-server-side-encryption"),
+    ] {
         if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
             context = context.with(key, v);
         }
@@ -455,7 +459,7 @@ impl Call {
     fn refuse_unsupported_headers(&self) -> Outcome<()> {
         for name in self.headers.keys().map(HeaderName::as_str) {
             let refused = [
-                "x-amz-server-side-encryption",
+                "x-amz-server-side-encryption-",
                 "x-amz-copy-source-server-side-encryption",
                 "x-amz-grant-",
                 "x-amz-tagging",
@@ -470,6 +474,7 @@ impl Call {
             }
         }
         for (name, only) in [
+            ("x-amz-server-side-encryption", "AES256"),
             ("x-amz-acl", "private"),
             ("x-amz-storage-class", "STANDARD"),
         ] {
@@ -486,6 +491,7 @@ impl Call {
     fn attributes(&self) -> Outcome<Attributes> {
         let mut a = Attributes {
             content_type: self.header("content-type").map(str::to_string),
+            encrypt: self.headers.contains_key(ENCRYPTED),
             ..Attributes::default()
         };
         for name in STORED_HEADERS {
@@ -601,6 +607,8 @@ impl Call {
     }
 }
 
+const ENCRYPTED: &str = "x-amz-server-side-encryption";
+
 /// Standard headers stored with an object.
 pub(crate) const STORED_HEADERS: &[&str] = &[
     "cache-control",
@@ -647,7 +655,6 @@ const UNSUPPORTED: &[&str] = &[
     "analytics",
     "attributes",
     "cors",
-    "encryption",
     "intelligent-tiering",
     "inventory",
     "logging",
@@ -690,6 +697,9 @@ async fn dispatch(state: &Arc<AppState>, req: Request) -> Outcome {
         ("PUT", Target::Bucket(b)) if q("object-lock") => {
             versions::put_object_lock(&c, &b, body).await
         }
+        ("PUT", Target::Bucket(b)) if q("encryption") => {
+            versions::put_encryption(&c, &b, body).await
+        }
         ("PUT", Target::Bucket(b)) if q("lifecycle") => versions::put_lifecycle(&c, &b, body).await,
         ("PUT", Target::Bucket(b)) => create_bucket(&c, b, body).await,
         ("HEAD", Target::Bucket(b)) => {
@@ -701,6 +711,10 @@ async fn dispatch(state: &Arc<AppState>, req: Request) -> Outcome {
         ("GET", Target::Bucket(b)) if q("versions") => versions::list(&c, &b).await,
         ("GET", Target::Bucket(b)) if q("object-lock") => versions::get_object_lock(&c, &b).await,
         ("GET", Target::Bucket(b)) if q("lifecycle") => versions::get_lifecycle(&c, &b).await,
+        ("GET", Target::Bucket(b)) if q("encryption") => versions::get_encryption(&c, &b).await,
+        ("DELETE", Target::Bucket(b)) if q("encryption") => {
+            versions::delete_encryption(&c, &b).await
+        }
         ("DELETE", Target::Bucket(b)) if q("lifecycle") => versions::delete_lifecycle(&c, &b).await,
         ("GET", Target::Bucket(b)) if q("policy") => get_policy(&c, &b).await,
         ("GET", Target::Bucket(b)) if q("uploads") => list_uploads(&c, &b).await,
@@ -1003,7 +1017,7 @@ async fn list_objects(c: &Call, b: &BucketName) -> Outcome {
                     w.leaf("Key", encode(o.key.as_str()))
                         .leaf("LastModified", xml::timestamp(o.version.created_at.0))
                         .leaf("ETag", &d.etag)
-                        .leaf("Size", d.manifest.size)
+                        .leaf("Size", d.size())
                         .leaf("StorageClass", "STANDARD");
                     if with_owner {
                         owner(w, "Owner");
@@ -1142,6 +1156,12 @@ pub(crate) async fn delete_version(
     })
 }
 
+fn encryption_header(r: &mut Response, encrypted: bool) {
+    if encrypted {
+        put_header(r.headers_mut(), ENCRYPTED, "AES256");
+    }
+}
+
 fn version_header(r: &mut Response, version: Option<Option<VersionId>>) {
     if let Some(v) = version {
         put_header(r.headers_mut(), "x-amz-version-id", &version_name(v));
@@ -1152,6 +1172,7 @@ fn etag_response(w: &objects::Written) -> Response {
     let mut r = StatusCode::OK.into_response();
     put_header(r.headers_mut(), "etag", &w.etag);
     version_header(&mut r, w.version);
+    encryption_header(&mut r, w.encrypted);
     if let Some(c) = &w.checksum
         && let Some(n) = checksum::header_name(c.algorithm)
     {
@@ -1174,6 +1195,7 @@ async fn put_object(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Outc
     let condition = c.write_condition()?;
     let mut attributes = c.attributes()?;
     c.lock_settings(b, k, &mut attributes.headers).await?;
+    attributes.encrypt |= versions::encryption(&c.state, b).await?;
     let payload = c.payload(body, MAX_PUT)?;
     c.check_early(b, k, condition.as_ref()).await?;
     let source = Source::Client(Box::new(payload));
@@ -1194,7 +1216,11 @@ pub(crate) fn object_headers(h: &mut HeaderMap, at: Timestamp, d: &ObjectData) {
     let ct = d.content_type.as_deref().unwrap_or("binary/octet-stream");
     put_header(h, "content-type", ct);
     for (k, v) in &d.headers {
-        put_header(h, k, v);
+        if k == SEALED_KEY {
+            put_header(h, ENCRYPTED, "AES256");
+        } else {
+            put_header(h, k, v);
+        }
     }
     for (k, v) in &d.user_metadata {
         put_header(h, &format!("x-amz-meta-{k}"), v);
@@ -1227,7 +1253,7 @@ async fn get_object(c: &Call, b: &BucketName, k: &ObjectKey, with_body: bool) ->
         if_modified_since: c.header("if-modified-since"),
         if_unmodified_since: c.header("if-unmodified-since"),
     };
-    let size = d.manifest.size;
+    let size = d.size();
     let mut resp = StatusCode::OK.into_response();
     object_headers(resp.headers_mut(), at, &d);
     if let Some(v) = &version {
@@ -1272,7 +1298,7 @@ async fn get_object(c: &Call, b: &BucketName, k: &ObjectKey, with_body: bool) ->
     }
     let ByteRange { start, len } = apply_range(&mut resp, range, size);
     if with_body {
-        let reader = ObjectReader::new(c.state.clone(), &d, start, len);
+        let reader = ObjectReader::new(c.state.clone(), &d, start, len)?;
         *resp.body_mut() = reader.into_body().await?;
     }
     Ok(resp)
@@ -1348,7 +1374,7 @@ async fn copy_object(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
             "copying an object onto itself requires x-amz-metadata-directive: REPLACE",
         ));
     }
-    if d.manifest.size > MAX_PUT {
+    if d.size() > MAX_PUT {
         return Err(Failure::new(
             Code::InvalidRequest,
             "objects over 5 GiB must be copied with a multipart upload",
@@ -1362,10 +1388,14 @@ async fn copy_object(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
             content_type: d.content_type.clone(),
             user_metadata: d.user_metadata.clone(),
             headers: d.headers.clone(),
+            encrypt: c.headers.contains_key(ENCRYPTED),
         }
     };
+    // The copy gets a key of its own, and is not less protected.
+    attributes.headers.remove(SEALED_KEY);
+    attributes.encrypt |= d.is_encrypted() || versions::encryption(&c.state, b).await?;
     c.lock_settings(b, k, &mut attributes.headers).await?;
-    let reader = ObjectReader::new(c.state.clone(), &d, 0, d.manifest.size);
+    let reader = ObjectReader::new(c.state.clone(), &d, 0, d.size())?;
     let source = Source::Copy(Box::new(reader));
     let w = objects::put(
         c.state.clone(),
@@ -1385,6 +1415,7 @@ fn copy_result(root: &'static str, written: &objects::Written, from: Option<Stri
         .leaf("ETag", &written.etag);
     let mut r = xml_response(w.finish());
     version_header(&mut r, written.version);
+    encryption_header(&mut r, written.encrypted);
     if let Some(v) = from {
         put_header(r.headers_mut(), "x-amz-copy-source-version-id", &v);
     }
@@ -1402,8 +1433,14 @@ async fn create_upload(c: &Call, b: BucketName, k: ObjectKey) -> Outcome {
     }
     let mut a = c.attributes()?;
     c.lock_settings(&b, &k, &mut a.headers).await?;
+    let upload_id = UploadId::generate();
+    let encrypt = a.encrypt || versions::encryption(&c.state, &b).await?;
+    if encrypt {
+        let object_id = MultipartUpload::object_id(upload_id);
+        objects::create_key(&c.state, object_id, &mut a.headers)?;
+    }
     let upload = MultipartUpload {
-        upload_id: UploadId::generate(),
+        upload_id,
         bucket: b,
         key: k,
         initiated_at: c.state.clock.now(),
@@ -1419,7 +1456,9 @@ async fn create_upload(c: &Call, b: BucketName, k: ObjectKey) -> Outcome {
         .leaf("UploadId", upload.upload_id);
     let upload = Box::new(upload);
     commit(&c.state, Command::CreateUpload { upload }).await?;
-    Ok(xml_response(w.finish()))
+    let mut r = xml_response(w.finish());
+    encryption_header(&mut r, encrypt);
+    Ok(r)
 }
 
 async fn upload_part(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Outcome {
@@ -1433,7 +1472,7 @@ async fn upload_part(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Out
     }
     let from = copy_source(c).await?;
     let d = from.data;
-    let size = d.manifest.size;
+    let size = d.size();
     let r = match c.header("x-amz-copy-source-range") {
         Some(r) => parse_range(r, size)?.ok_or(Code::InvalidArgument)?,
         None => ByteRange {
@@ -1444,7 +1483,7 @@ async fn upload_part(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Out
     if r.len > MAX_PUT {
         return Err(Code::EntityTooLarge.into());
     }
-    let reader = ObjectReader::new(c.state.clone(), &d, r.start, r.len);
+    let reader = ObjectReader::new(c.state.clone(), &d, r.start, r.len)?;
     let w = objects::put_part(c.state.clone(), up, n, Source::Copy(Box::new(reader))).await?;
     Ok(copy_result("CopyPartResult", &w, from.version))
 }
@@ -1535,7 +1574,8 @@ pub(crate) async fn abort_upload(
 async fn list_parts(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
     c.on_object(b, k, "ListMultipartUploadParts").await?;
     let id = c.upload_id()?;
-    objects::upload(&c.state, b, k, id).await?;
+    let upload = objects::upload(&c.state, b, k, id).await?;
+    let encrypted = upload.headers.contains_key(SEALED_KEY);
     let limit = c.limit("max-parts")?;
     let encode = c.encoder()?;
     let after = match c.query.get("part-number-marker") {
@@ -1570,7 +1610,14 @@ async fn list_parts(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
             w.leaf("PartNumber", p.manifest.part_number)
                 .leaf("LastModified", xml::timestamp(p.uploaded_at.0))
                 .leaf("ETag", format!("\"{md5}\""))
-                .leaf("Size", p.manifest.size);
+                .leaf(
+                    "Size",
+                    if encrypted {
+                        plain_len(p.manifest.size)
+                    } else {
+                        p.manifest.size
+                    },
+                );
             if let Some(s) = &p.checksum
                 && let Some(n) = checksum::xml_name(s.algorithm)
             {

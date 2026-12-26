@@ -171,6 +171,32 @@ pub fn legal_hold(body: &[u8]) -> Result<bool, S3Error> {
     }
 }
 
+/// Only encryption with keys of this server is known.
+pub fn encryption(body: &[u8]) -> Result<(), S3Error> {
+    let doc = parse(body, "ServerSideEncryptionConfiguration")?;
+    let rule = doc.all("Rule").next();
+    let by_default = rule.and_then(|r| r.all("ApplyServerSideEncryptionByDefault").next());
+    match by_default.and_then(|d| d.child("SSEAlgorithm")) {
+        Some("AES256") => Ok(()),
+        Some(a) => Err(unsupported(format!(
+            "encryption with {a} is not implemented"
+        ))),
+        None => Err(malformed("SSEAlgorithm is missing")),
+    }
+}
+
+#[must_use]
+pub fn write_encryption() -> String {
+    let mut w = Writer::new("ServerSideEncryptionConfiguration");
+    w.node("Rule", |w| {
+        w.node("ApplyServerSideEncryptionByDefault", |w| {
+            w.leaf("SSEAlgorithm", "AES256");
+        });
+        w.leaf("BucketKeyEnabled", false);
+    });
+    w.finish()
+}
+
 fn number<T: std::str::FromStr>(n: &Node, name: &str) -> Result<Option<T>, S3Error> {
     n.child(name)
         .map(|v| {
@@ -427,6 +453,12 @@ mod tests {
         assert!(retention(b"<Retention><Mode>GOVERNANCE</Mode></Retention>").is_err());
         assert!(legal_hold(b"<LegalHold><Status>ON</Status></LegalHold>").unwrap());
         assert!(legal_hold(b"<LegalHold/>").is_err());
+
+        encryption(write_encryption().as_bytes()).unwrap();
+        let kms = write_encryption().replace("AES256", "aws:kms");
+        let e = encryption(kms.as_bytes()).unwrap_err();
+        assert_eq!(e.code, Code::NotImplemented);
+        assert!(encryption(b"<ServerSideEncryptionConfiguration/>").is_err());
     }
 
     #[test]

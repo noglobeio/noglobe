@@ -178,6 +178,11 @@ pub enum Command {
         items: Vec<Expired>,
         at: Timestamp,
     },
+    /// Encrypt new objects of a bucket unless their upload says otherwise.
+    SetEncryption {
+        bucket: BucketName,
+        enabled: bool,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -376,6 +381,9 @@ impl std::fmt::Display for Command {
             Self::ChangeLock { bucket, .. } => write!(f, "ChangeLock(in {bucket})"),
             Self::Expire { bucket, items, .. } => {
                 write!(f, "Expire({} in {bucket})", items.len())
+            }
+            Self::SetEncryption { bucket, enabled } => {
+                write!(f, "SetEncryption({bucket}: {enabled})")
             }
             Self::FinishAborted { intents } => write!(f, "FinishAborted({})", intents.len()),
         }

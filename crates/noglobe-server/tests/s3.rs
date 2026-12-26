@@ -609,7 +609,7 @@ async fn unimplemented_features_are_refused_not_ignored() {
     let e = env().await;
     let c = root(&e).await;
     for h in [
-        ("x-amz-server-side-encryption", "AES256"),
+        ("x-amz-server-side-encryption", "aws:kms"),
         ("x-amz-tagging", "a=b"),
         ("x-amz-acl", "public-read"),
         ("x-amz-storage-class", "GLACIER"),

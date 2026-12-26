@@ -11,7 +11,7 @@ use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use noglobe_core::id::UploadId;
-use noglobe_core::manifest::VersionBody;
+use noglobe_core::manifest::{SEALED_KEY, VersionBody};
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::policy::Redundancy;
 use noglobe_iam::policy::Context;
@@ -344,7 +344,7 @@ async fn list_objects(
             ListEntry::Object(o) => match &o.version.body {
                 VersionBody::Data(d) => Some(json!({
                     "key": o.key.as_str(),
-                    "size": d.manifest.size,
+                    "size": d.size(),
                     "modified": ts(o.version.created_at),
                     "preview": preview::of(o.key.as_str(), d).map(|p| p.kind),
                 })),
@@ -370,14 +370,17 @@ async fn head(
         .iter()
         .map(|s| json!({"algorithm": s.algorithm, "value": noglobe_s3::checksum::to_base64(s)}))
         .collect();
+    let headers: std::collections::BTreeMap<_, _> =
+        d.headers.iter().filter(|(k, _)| *k != SEALED_KEY).collect();
     ok(json!({
         "key": k.as_str(),
-        "size": d.manifest.size,
+        "size": d.size(),
         "modified": ts(at),
         "etag": d.etag.trim_matches('"'),
         "content_type": d.content_type,
         "preview": preview::of(k.as_str(), &d).map(|p| p.kind),
-        "headers": d.headers,
+        "encrypted": d.is_encrypted(),
+        "headers": headers,
         "metadata": d.user_metadata,
         "checksums": sums,
         "parts": d.manifest.parts.len(),
@@ -419,6 +422,10 @@ async fn upload(
     }
     let verifier = Verifier::new(None, None, None, None);
     let source = Source::Client(Box::new(Payload::new(req.into_body(), None, len, verifier)));
+    let attributes = Attributes {
+        encrypt: s3::versions::encryption(&state, &b).await?,
+        ..attributes
+    };
     let w = objects::put(state.clone(), rec, k, attributes, condition, source)
         .await
         .map_err(|e| match e.code {
@@ -446,8 +453,8 @@ async fn download(
     let (at, d) = s3::current(&state, &b, &k)
         .await?
         .ok_or(S3Error::from(Code::NoSuchKey))?;
-    let size = d.manifest.size;
-    let body = ObjectReader::new(state.clone(), &d, 0, size)
+    let size = d.size();
+    let body = ObjectReader::new(state.clone(), &d, 0, size)?
         .into_body()
         .await?;
     let mut r = Response::new(body);
@@ -493,7 +500,7 @@ async fn preview(
             "this kind of file cannot be previewed",
         )
     })?;
-    let size = d.manifest.size;
+    let size = d.size();
     let range = match range {
         Some(r) => parse_range(&r, size)?,
         None => None,
@@ -519,7 +526,7 @@ async fn preview(
         "sandbox; default-src 'none'; style-src 'unsafe-inline'"
     };
     s3::put_header(h, "content-security-policy", csp);
-    *r.body_mut() = ObjectReader::new(state.clone(), &d, start, len)
+    *r.body_mut() = ObjectReader::new(state.clone(), &d, start, len)?
         .into_body()
         .await?;
     Ok(r)

@@ -97,6 +97,7 @@ codes! {
     PreconditionFailed 412 "At least one of the preconditions you specified did not hold";
     RequestTimeTooSkewed 403 "The difference between the request time and the server's time is too large";
     RequestTimeout 400 "The connection was idle for too long";
+    ServerSideEncryptionConfigurationNotFoundError 404 "The server side encryption configuration was not found";
     SignatureDoesNotMatch 403 "The request signature we calculated does not match the signature you provided";
     SlowDown 503 "Please reduce your request rate";
     XAmzContentSHA256Mismatch 400 "The provided x-amz-content-sha256 does not match what was computed";

@@ -1,4 +1,5 @@
-//! Versioning, object lock and lifecycle rules in the S3 API.
+//! Settings of buckets and versions in the S3 API: versioning, object lock,
+//! lifecycle rules and encryption.
 
 use std::collections::BTreeMap;
 
@@ -245,7 +246,7 @@ pub(super) async fn list(c: &Call, b: &BucketName) -> Outcome {
                 .leaf("LastModified", xml::timestamp(v.created_at.0));
             if let VersionBody::Data(d) = &v.body {
                 w.leaf("ETag", &d.etag)
-                    .leaf("Size", d.manifest.size)
+                    .leaf("Size", d.size())
                     .leaf("StorageClass", "STANDARD");
             }
             owner(w, "Owner");
@@ -485,5 +486,49 @@ pub(crate) async fn set_lifecycle(
     require_same_version(state)?;
     let bucket = b.clone();
     commit(state, Command::SetLifecycle { bucket, rules }).await?;
+    Ok(())
+}
+
+// ------------------------------------------------------------- encryption
+
+pub(super) async fn get_encryption(c: &Call, b: &BucketName) -> Outcome {
+    c.on_bucket(b, "GetEncryptionConfiguration").await?;
+    if !encryption(&c.state, b).await? {
+        return Err(Code::ServerSideEncryptionConfigurationNotFoundError.into());
+    }
+    Ok(xml_response(settings::write_encryption()))
+}
+
+/// Are new objects of the bucket encrypted without being asked to?
+pub(crate) async fn encryption(state: &AppState, b: &BucketName) -> Outcome<bool> {
+    if state.config.storage.encrypt {
+        return Ok(true);
+    }
+    let b = b.clone();
+    let e = state.meta.read(move |v| v.encryption(&b)).await;
+    e.map_err(meta_error)
+}
+
+pub(super) async fn put_encryption(c: &Call, b: &BucketName, body: Body) -> Outcome {
+    c.on_bucket(b, "PutEncryptionConfiguration").await?;
+    let doc = c.payload(body, 64 * 1024)?.collect(64 * 1024).await?;
+    settings::encryption(&doc)?;
+    set_encryption(&c.state, b, true).await?;
+    c.audit("s3.bucket.encryption.put", b, None);
+    Ok(StatusCode::OK.into_response())
+}
+
+pub(super) async fn delete_encryption(c: &Call, b: &BucketName) -> Outcome {
+    c.on_bucket(b, "PutEncryptionConfiguration").await?;
+    set_encryption(&c.state, b, false).await?;
+    c.audit("s3.bucket.encryption.delete", b, None);
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+/// Objects that exist stay as they are.
+pub(crate) async fn set_encryption(state: &AppState, b: &BucketName, enabled: bool) -> Outcome<()> {
+    require_same_version(state)?;
+    let bucket = b.clone();
+    commit(state, Command::SetEncryption { bucket, enabled }).await?;
     Ok(())
 }

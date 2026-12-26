@@ -11,6 +11,8 @@ name = "noglobed"
 path = "src/main.rs"
 
 [dependencies]
+aws-lc-rs.workspace = true
+zeroize.workspace = true
 noglobe-core.workspace = true
 noglobe-disk.workspace = true
 noglobe-chunk.workspace = true
@@ -53,10 +55,10 @@ jsonwebtoken.workspace = true
 tikv-jemallocator = { version = "0.8", features = ["background_threads"] }
 
 [dev-dependencies]
+proptest.workspace = true
 rcgen.workspace = true
 tempfile.workspace = true
 http-body-util.workspace = true
-aws-lc-rs.workspace = true
 hmac.workspace = true
 sha2.workspace = true
 

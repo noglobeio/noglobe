@@ -25,6 +25,7 @@ pub mod objects;
 pub mod oidc;
 mod preview;
 pub mod s3;
+pub mod sealing;
 pub mod security_api;
 pub mod sso;
 pub mod startup;

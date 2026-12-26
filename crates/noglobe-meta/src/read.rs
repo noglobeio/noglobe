@@ -259,6 +259,11 @@ impl ReadView {
         self.get(&keys::object_lock(bucket))
     }
 
+    /// Are new objects of the bucket encrypted by default?
+    pub fn encryption(&self, bucket: &BucketName) -> io::Result<bool> {
+        Ok(self.get(&keys::encryption(bucket))?.unwrap_or(false))
+    }
+
     pub fn lifecycle(&self, bucket: &BucketName) -> io::Result<Vec<LifecycleRule>> {
         Ok(self.get(&keys::lifecycle(bucket))?.unwrap_or_default())
     }

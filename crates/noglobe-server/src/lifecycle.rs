@@ -108,7 +108,7 @@ struct Scan<'a> {
 impl Scan<'_> {
     fn see(&mut self, seq: u64, v: &ObjectVersion) {
         let (size, is_marker) = match &v.body {
-            VersionBody::Data(d) => (d.manifest.size, false),
+            VersionBody::Data(d) => (d.size(), false),
             VersionBody::DeleteMarker => (0, true),
         };
         let rules = self.rules.iter();

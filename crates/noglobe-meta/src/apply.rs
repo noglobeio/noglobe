@@ -285,6 +285,7 @@ pub fn apply_command(
                 keys::usage(name),
                 keys::object_lock(name),
                 keys::lifecycle(name),
+                keys::encryption(name),
             ] {
                 del(&mut kv, &key)?;
             }
@@ -439,6 +440,14 @@ pub fn apply_command(
                 return Ok(Err(CommandError::InvalidSetting(e.to_string())));
             } else {
                 put(kv, &keys::lifecycle(bucket), rules)?;
+            }
+            Ok(Ok(Outcome::Done))
+        }),
+        Command::SetEncryption { bucket, enabled } => with_bucket(&mut kv, bucket, |kv, _| {
+            if *enabled {
+                put(kv, &keys::encryption(bucket), &true)?;
+            } else {
+                del(kv, &keys::encryption(bucket))?;
             }
             Ok(Ok(Outcome::Done))
         }),

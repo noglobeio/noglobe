@@ -310,6 +310,17 @@ async fn large_objects_are_erasure_coded_and_survive_two_nodes() {
     for c in [&c1, &c2, &c3, &c4] {
         assert!(c.get("/bkt/big").await.body == big);
     }
+    // Encrypted on one node, read on the others; shards are ciphertext.
+    let sse = [("x-amz-server-side-encryption", "AES256")];
+    let r = c4.send("PUT", "/bkt/sealed", &sse, &big).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(shards(&n1.state, "sealed").await, [4, 4]);
+    for c in [&c1, &c2, &c3, &c4] {
+        assert!(c.get("/bkt/sealed").await.body == big);
+    }
+    let range = [("range", "bytes=1048570-8388700")];
+    let r = c2.send("GET", "/bkt/sealed", &range, b"").await;
+    assert!(r.body == big[1_048_570..=8_388_700]);
     // Ranges across units, stripes and chunks.
     let mib = 1024 * 1024;
     for (a, b) in [

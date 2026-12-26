@@ -40,6 +40,9 @@ pub struct StorageConfig {
     /// Store objects over 1 MiB as shards instead of three copies when four or
     /// more nodes can be reached.
     pub erasure_coding: bool,
+    /// Encrypt all new objects, whatever the client or the bucket says. The
+    /// same on every node.
+    pub encrypt: bool,
 }
 
 impl Default for StorageConfig {
@@ -47,6 +50,7 @@ impl Default for StorageConfig {
         Self {
             keep_deleted_hours: 24,
             erasure_coding: true,
+            encrypt: false,
         }
     }
 }

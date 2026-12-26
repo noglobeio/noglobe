@@ -25,6 +25,26 @@ pub const MANIFEST_FORMAT_VERSION: u16 = 1;
 /// S3 multipart part-number range.
 pub const MAX_PART_NUMBER: u32 = 10_000;
 
+/// Name in [`ObjectData::headers`] under which an encrypted object keeps its
+/// key, itself encrypted. Never shown to clients.
+pub const SEALED_KEY: &str = "x-noglobe-sealed-key";
+/// Encrypted payloads consist of frames of this many bytes (on-disk format).
+pub const FRAME: u64 = 64 * 1024;
+/// Bytes that follow each frame.
+pub const TAG: u64 = 16;
+
+/// Stored length of an encrypted payload of `len` bytes.
+#[must_use]
+pub fn sealed_len(len: u64) -> u64 {
+    len + TAG * len.div_ceil(FRAME)
+}
+
+/// Length of the payload of which encryption made `stored` bytes.
+#[must_use]
+pub fn plain_len(stored: u64) -> u64 {
+    stored.saturating_sub(TAG * stored.div_ceil(FRAME + TAG))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum VersioningState {
@@ -76,6 +96,25 @@ pub struct ObjectData {
     /// Client-supplied checksums that were verified at upload time.
     pub checksums: Vec<Checksum>,
     pub manifest: ObjectManifest,
+}
+
+impl ObjectData {
+    /// Is the payload encrypted? The sizes in the manifest are then those of
+    /// what is stored.
+    #[must_use]
+    pub fn is_encrypted(&self) -> bool {
+        self.headers.contains_key(SEALED_KEY)
+    }
+
+    /// Bytes of the object as clients see it.
+    #[must_use]
+    pub fn size(&self) -> u64 {
+        if self.is_encrypted() {
+            self.manifest.parts.iter().map(|p| plain_len(p.size)).sum()
+        } else {
+            self.manifest.size
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

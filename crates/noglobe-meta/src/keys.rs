@@ -19,6 +19,7 @@ pub const LOST_DISK: &[u8] = b"c/lost-disk/";
 pub const BUCKET_POLICY: &[u8] = b"c/bucket-policy/";
 pub const OBJECT_LOCK: &[u8] = b"c/object-lock/";
 pub const LIFECYCLE: &[u8] = b"c/lifecycle/";
+pub const ENCRYPTION: &[u8] = b"c/encryption/";
 pub const IAM_USER: &[u8] = b"c/iam/user/";
 pub const IAM_GROUP: &[u8] = b"c/iam/group/";
 pub const IAM_POLICY: &[u8] = b"c/iam/policy/";
@@ -188,6 +189,11 @@ pub fn object_lock(b: &BucketName) -> Vec<u8> {
 #[must_use]
 pub fn lifecycle(b: &BucketName) -> Vec<u8> {
     join(LIFECYCLE, b.as_str().as_bytes())
+}
+
+#[must_use]
+pub fn encryption(b: &BucketName) -> Vec<u8> {
+    join(ENCRYPTION, b.as_str().as_bytes())
 }
 
 /// Object count and bytes of one bucket in this range.

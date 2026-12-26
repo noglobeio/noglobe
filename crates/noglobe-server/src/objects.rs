@@ -29,7 +29,7 @@ use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::{ChunkId, DiskId, IntentId, NodeId, ObjectId, UploadId, VersionId};
 use noglobe_core::manifest::{
     BucketRecord, ChunkLayout, ChunkRef, MANIFEST_FORMAT_VERSION, MultipartUpload, ObjectData,
-    ObjectManifest, PartManifest, Shard, UploadedPart, shard_len,
+    ObjectManifest, PartManifest, SEALED_KEY, Shard, UploadedPart, sealed_len, shard_len,
 };
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::policy::{DurabilityPolicy, Redundancy};
@@ -46,6 +46,7 @@ use tokio::sync::oneshot;
 use tokio::task::JoinHandle;
 
 use crate::cluster::{Confirmed, NewChunk, Peer, RemoteWriter};
+use crate::sealing::{DataKey, Opener, Sealer};
 use crate::state::{AppState, UPLOAD_UNIT};
 
 /// Bytes handed to the disk thread at a time.
@@ -454,8 +455,8 @@ impl Source {
         }
     }
 
-    /// Receive a small payload completely and verify it.
-    async fn collect(mut self, state: &AppState) -> Result<Small, S3Error> {
+    /// Receive a small payload completely, verify it, and encrypt it.
+    async fn collect(mut self, state: &AppState, sealer: Option<Sealer>) -> Result<Small, S3Error> {
         let mut verifier = self.take_verifier();
         let len = usize::try_from(self.len()).unwrap_or(0);
         // One allocation of the right size: the pieces are parts of larger
@@ -474,8 +475,12 @@ impl Source {
         let check = move || {
             let mut verifier = verifier;
             verifier.update_rest(&data);
-            let digest = *blake3::hash(&data).as_bytes();
             let (md5, checksum) = verifier.finish(&trailers)?;
+            let data = match sealer {
+                Some(mut s) => s.seal(&data)?,
+                None => data,
+            };
+            let digest = *blake3::hash(&data).as_bytes();
             Ok(Small {
                 data,
                 md5,
@@ -509,7 +514,7 @@ struct Small {
     data: Bytes,
     md5: Checksum,
     checksum: Option<Checksum>,
-    /// BLAKE3
+    /// BLAKE3 of `data`; the other two are about what the client sent.
     digest: [u8; 32],
 }
 
@@ -614,6 +619,11 @@ struct Sink {
     chunk_size: u64,
     open: Option<OpenChunk>,
     chunks: Vec<ChunkRef>,
+    /// Id of the first chunk.
+    first: ChunkId,
+    sealer: Option<Sealer>,
+    /// Encrypted bytes that do not fill a batch yet.
+    pending: Pooled,
     /// Every place a finished chunk file may exist.
     touched: Vec<(DiskId, ChunkId)>,
     size: u64,
@@ -623,7 +633,11 @@ impl Sink {
     fn open_chunk(&self) -> Result<OpenChunk, S3Error> {
         let code = self.code.as_ref().map(|e| e.code);
         let chunk = NewChunk {
-            id: ChunkId::generate(),
+            id: if self.chunks.is_empty() {
+                self.first
+            } else {
+                ChunkId::generate()
+            },
             object: self.object_id,
             intent: self.intent_id,
             max: code.map_or(self.chunk_size, |c| shard_len(self.chunk_size, c.data)),
@@ -651,7 +665,40 @@ impl Sink {
         })
     }
 
-    fn write(&mut self, mut data: Bytes) -> Result<(), S3Error> {
+    fn write(&mut self, data: Bytes) -> Result<(), S3Error> {
+        let Some(sealer) = &mut self.sealer else {
+            return self.store(data);
+        };
+        // Tags make the data longer, but it is stored in the same batches.
+        let mut data = sealer.seal(&data)?;
+        while !data.is_empty() {
+            let now = data.split_to(data.len().min(BATCH - self.pending.len()));
+            self.pending.extend_from_slice(&now);
+            if self.pending.len() == BATCH {
+                self.flush()?;
+            }
+        }
+        Ok(())
+    }
+
+    fn flush(&mut self) -> Result<(), S3Error> {
+        if self.pending.is_empty() {
+            return Ok(());
+        }
+        let full = std::mem::replace(&mut self.pending, Pooled::with_capacity(BATCH));
+        self.store(full.into_bytes())
+    }
+
+    /// Everything was written.
+    fn end(&mut self) -> Result<(), S3Error> {
+        self.flush()?;
+        match self.open.take() {
+            Some(c) => self.close(c),
+            None => Ok(()),
+        }
+    }
+
+    fn store(&mut self, mut data: Bytes) -> Result<(), S3Error> {
         self.size += data.len() as u64;
         while !data.is_empty() {
             let mut c = match self.open.take() {
@@ -945,6 +992,11 @@ struct Stored {
     touched: Vec<(DiskId, ChunkId)>,
 }
 
+/// Bytes that a payload takes on a disk.
+fn stored_len(len: u64, encrypted: bool) -> u64 {
+    if encrypted { sealed_len(len) } else { len }
+}
+
 /// Chunk length for a payload: large payloads use larger chunks so the
 /// manifest stays small.
 fn chunk_size(len: u64) -> u64 {
@@ -959,19 +1011,29 @@ fn chunk_size(len: u64) -> u64 {
 async fn store(
     state: &Arc<AppState>,
     mut source: Source,
-    object_id: ObjectId,
-    intent_id: IntentId,
+    (object_id, intent_id): (ObjectId, IntentId),
     intent: oneshot::Receiver<Result<(), S3Error>>,
     policy: DurabilityPolicy,
+    key: Option<&DataKey>,
 ) -> Result<Stored, (S3Error, bool)> {
     let code = Erasure::of(policy).map_err(|e| (internal(e), true))?;
     let (copies, quorum) = (
         usize::from(policy.width()),
         usize::from(policy.write_quorum()),
     );
-    if code.is_none() && (1..=PACK_MAX).contains(&source.len()) {
+    let first = ChunkId::generate();
+    let sealer = key.map(|k| Sealer::new(k, first, source.len()));
+    let sealer = sealer.transpose().map_err(|e| (e, true))?;
+    let len = stored_len(source.len(), key.is_some());
+    if code.is_none() && (1..=PACK_MAX).contains(&len) {
         let wanted = (copies, quorum);
-        return store_small(state, source, object_id, intent_id, intent, policy, wanted).await;
+        let chunk = NewChunk {
+            id: first,
+            object: object_id,
+            intent: intent_id,
+            max: PACK_MAX,
+        };
+        return store_small(state, (source, sealer), chunk, intent, policy, wanted).await;
     }
     let mut pump = Pump {
         writing: None,
@@ -987,9 +1049,12 @@ async fn store(
             copies,
             quorum,
             code: code.map(erasure::Encoder::new),
-            chunk_size: chunk_size(source.len()),
+            chunk_size: chunk_size(len),
             open: None,
             chunks: Vec::new(),
+            first,
+            sealer,
+            pending: Pooled::default(),
             touched: Vec::new(),
             size: 0,
         }),
@@ -1033,9 +1098,7 @@ async fn store(
     let done = tokio::task::spawn_blocking(move || {
         // Verified before the last fsync: a corrupt upload fails fast.
         let r = verified.and_then(|sums| {
-            if let Some(c) = sink.open.take() {
-                sink.close(c)?;
-            }
+            sink.end()?;
             Ok(sums)
         });
         match r {
@@ -1056,25 +1119,18 @@ async fn store(
 /// the network or the disk, and every replica is written at the same time.
 async fn store_small(
     state: &Arc<AppState>,
-    source: Source,
-    object_id: ObjectId,
-    intent_id: IntentId,
+    (source, sealer): (Source, Option<Sealer>),
+    chunk: NewChunk,
     intent: oneshot::Receiver<Result<(), S3Error>>,
     policy: DurabilityPolicy,
     (copies, quorum): (usize, usize),
 ) -> Result<Stored, (S3Error, bool)> {
     let begun = async {
-        let small = source.collect(state).await?;
+        let small = source.collect(state, sealer).await?;
         intent.await.map_err(|_| internal("intent task ended"))??;
         Ok(small)
     };
     let small = begun.await.map_err(|e| (e, true))?;
-    let chunk = NewChunk {
-        id: ChunkId::generate(),
-        object: object_id,
-        intent: intent_id,
-        max: PACK_MAX,
-    };
     let digest = small.digest();
     let len = small.data.len() as u64;
     let mut all = candidates(state, chunk.id, policy.spread).into_iter();
@@ -1188,12 +1244,14 @@ async fn upload_slot(
 }
 
 /// Intent → payload → `publish` command, with cleanup on failure.
+#[allow(clippy::too_many_arguments)]
 async fn write_with_intent<T>(
     state: &Arc<AppState>,
     (bucket, key): (&BucketName, &ObjectKey),
     source: Source,
     object_id: ObjectId,
     policy: DurabilityPolicy,
+    data_key: Option<DataKey>,
     publish: impl FnOnce(IntentId, Stored) -> (Command, T),
 ) -> Result<(T, noglobe_meta::Outcome), S3Error> {
     let _slot = upload_slot(state, source.len()).await?;
@@ -1209,7 +1267,16 @@ async fn write_with_intent<T>(
     let begun = tokio::spawn(async move {
         let _ = tx.send(commit(&s, begin).await.map(|_| ()));
     });
-    let (e, clean) = match store(state, source, object_id, intent_id, intent, policy).await {
+    let (e, clean) = match store(
+        state,
+        source,
+        (object_id, intent_id),
+        intent,
+        policy,
+        data_key.as_ref(),
+    )
+    .await
+    {
         Ok(mut stored) => {
             let touched = std::mem::take(&mut stored.touched);
             let (cmd, out) = publish(intent_id, stored);
@@ -1257,6 +1324,25 @@ pub struct Attributes {
     pub content_type: Option<String>,
     pub user_metadata: BTreeMap<String, String>,
     pub headers: BTreeMap<String, String>,
+    /// Is the object to be encrypted?
+    pub encrypt: bool,
+}
+
+/// Give a new object a key of its own.
+pub fn create_key(
+    state: &AppState,
+    object: ObjectId,
+    headers: &mut BTreeMap<String, String>,
+) -> Result<(), S3Error> {
+    // A node of an older version would hand out ciphertext.
+    let mut peers = state.cluster.iter().flat_map(|c| c.peers.values());
+    if peers.any(|p| p.info().is_some_and(|i| i.version != noglobe_core::VERSION)) {
+        return Err(S3Error::new(
+            Code::SlowDown,
+            "objects cannot be encrypted while the cluster is being upgraded",
+        ));
+    }
+    DataKey::create(&state.identity.master_keys, object, headers)
 }
 
 /// What a finished write reports back to the client.
@@ -1267,6 +1353,7 @@ pub struct Written {
     pub at: Timestamp,
     /// Id of the new version in a bucket with versioning.
     pub version: Option<Option<VersionId>>,
+    pub encrypted: bool,
 }
 
 /// The id a publication reports, in a bucket with versioning.
@@ -1302,6 +1389,7 @@ impl NewObject {
             checksum: checksum.clone(),
             at: self.at,
             version: None,
+            encrypted: self.attributes.encrypt,
         };
         let part = PartManifest {
             part_number: 1,
@@ -1330,17 +1418,19 @@ impl NewObject {
 /// Store a small object inside the metadata: one commit, no chunk files.
 async fn put_inline(
     state: &AppState,
-    bucket: BucketName,
-    key: ObjectKey,
+    (bucket, name): (BucketName, ObjectKey),
     new: NewObject,
+    key: Option<DataKey>,
     condition: Option<WriteCondition>,
     source: Source,
 ) -> Result<Written, S3Error> {
     let _slot = upload_slot(state, source.len()).await?;
-    let small = source.collect(state).await?;
+    let chunk_id = ChunkId::generate();
+    let sealer = key.map(|k| Sealer::new(&k, chunk_id, source.len()));
+    let small = source.collect(state, sealer.transpose()?).await?;
     let size = small.data.len() as u64;
     let chunk = ChunkRef {
-        chunk_id: ChunkId::generate(),
+        chunk_id,
         offset: 0,
         len: size,
         digest: small.digest(),
@@ -1352,7 +1442,7 @@ async fn put_inline(
     let (data, mut written) = new.finish(size, small.md5, small.checksum, vec![chunk]);
     let cmd = Command::PutInline {
         bucket,
-        key,
+        key: name,
         created_at,
         data: Box::new(data),
         condition,
@@ -1374,22 +1464,29 @@ pub async fn put(
     state: Arc<AppState>,
     bucket: BucketRecord,
     key: ObjectKey,
-    attributes: Attributes,
+    mut attributes: Attributes,
     condition: Option<WriteCondition>,
     source: Source,
 ) -> Result<Written, S3Error> {
     tokio::spawn(async move {
+        let object_id = ObjectId::generate();
+        if attributes.encrypt {
+            create_key(&state, object_id, &mut attributes.headers)?;
+        }
+        let len = stored_len(source.len(), attributes.encrypt);
+        let data_key = DataKey::of(&state.identity.master_keys, object_id, &attributes.headers)?;
         let new = NewObject {
-            object_id: ObjectId::generate(),
-            policy: policy_for(&state, bucket.default_policy, source.len()),
+            object_id,
+            policy: policy_for(&state, bucket.default_policy, len),
             at: state.clock.now(),
             attributes,
         };
-        if source.len() <= INLINE_MAX {
-            return put_inline(&state, bucket.name, key, new, condition, source).await;
+        if len <= INLINE_MAX {
+            let name = (bucket.name, key);
+            return put_inline(&state, name, new, data_key, condition, source).await;
         }
         let target = (&bucket.name, &key);
-        let (object_id, policy) = (new.object_id, new.policy);
+        let policy = new.policy;
         let publish = |intent_id, s: Stored| {
             let created_at = new.at;
             let (data, written) = new.finish(s.size, s.md5, s.checksum, s.chunks);
@@ -1404,7 +1501,7 @@ pub async fn put(
             (cmd, written)
         };
         let (mut written, done) =
-            write_with_intent(&state, target, source, object_id, policy, publish).await?;
+            write_with_intent(&state, target, source, object_id, policy, data_key, publish).await?;
         written.version = new_version(&done);
         Ok(written)
     })
@@ -1423,18 +1520,21 @@ pub async fn put_part(
         let at = state.clock.now();
         let object_id = MultipartUpload::object_id(upload.upload_id);
         let target = (&upload.bucket, &upload.key);
+        let data_key = DataKey::of(&state.identity.master_keys, object_id, &upload.headers)?;
         write_with_intent(
             &state,
             target,
             source,
             object_id,
             upload.policy,
+            data_key,
             |intent_id, s| {
                 let written = Written {
                     etag: quoted(&s.md5),
                     checksum: s.checksum.clone(),
                     at,
                     version: None,
+                    encrypted: upload.headers.contains_key(SEALED_KEY),
                 };
                 let cmd = Command::PutPart {
                     intent_id,
@@ -1531,23 +1631,108 @@ fn has_failed(failed: &Failed, chunk: ChunkId, disk: DiskId) -> bool {
     failed.lock().is_ok_and(|f| f.contains(&(chunk, disk)))
 }
 
-/// Streams a byte range of an object, verifying every block. A replica that
+/// Streams a byte range of an object as clients see it.
+#[derive(Debug)]
+pub struct ObjectReader {
+    stored: StoredReader,
+    opener: Option<Opener>,
+    pub remaining: u64,
+}
+
+impl ObjectReader {
+    pub fn new(
+        state: Arc<AppState>,
+        data: &ObjectData,
+        start: u64,
+        len: u64,
+    ) -> Result<Self, S3Error> {
+        let keys = &state.identity.master_keys;
+        let key = DataKey::of(keys, data.manifest.object_id, &data.headers)?;
+        let (opener, from, n) = match key {
+            None => (None, start, len),
+            Some(k) => {
+                let (o, from, n) = Opener::new(&k, data, start, len)?;
+                (Some(o), from, n)
+            }
+        };
+        Ok(Self {
+            stored: StoredReader::new(state, data, from, n),
+            opener,
+            remaining: len,
+        })
+    }
+
+    /// The next bytes, at most [`BATCH`] and a frame.
+    pub async fn next(&mut self) -> Option<Result<Bytes, S3Error>> {
+        loop {
+            let b = match self.stored.next().await? {
+                Ok(b) => b,
+                Err(e) => return Some(Err(e)),
+            };
+            let Some(mut o) = self.opener.take() else {
+                self.remaining -= b.len() as u64;
+                return Some(Ok(b));
+            };
+            let r = if b.len() < PARALLEL {
+                o.open(&b).map(|b| (o, b))
+            } else {
+                let job = tokio::task::spawn_blocking(move || o.open(&b).map(|b| (o, b)));
+                job.await.map_err(internal).and_then(|r| r)
+            };
+            match r {
+                Ok((o, b)) => {
+                    self.opener = Some(o);
+                    if !b.is_empty() {
+                        self.remaining -= b.len() as u64;
+                        return Some(Ok(b));
+                    }
+                }
+                Err(e) => {
+                    tracing::error!(error = %e, "cannot decrypt an object");
+                    self.stored.stop();
+                    return Some(Err(e));
+                }
+            }
+        }
+    }
+
+    /// Response body. The first piece is read now, so a damaged object fails
+    /// with an error document instead of a broken transfer.
+    pub async fn into_body(mut self) -> Result<Body, S3Error> {
+        let Some(first) = self.next().await else {
+            return Ok(Body::empty());
+        };
+        let first = first?;
+        if self.remaining == 0 {
+            return Ok(Body::from(first));
+        }
+        let first = futures_util::stream::once(std::future::ready(Ok(first)));
+        let rest = futures_util::stream::unfold(self, |mut r| async {
+            let piece = r.next().await?;
+            // An error ends the connection early, which the client notices
+            // because Content-Length is not reached.
+            Some((piece.map_err(std::io::Error::other), r))
+        });
+        Ok(Body::from_stream(first.chain(rest)))
+    }
+}
+
+/// Streams a range of the stored bytes of an object, verifying every block. A replica that
 /// is missing or damaged is skipped in favour of the next one, a shard is
 /// computed from the others. While one piece is being sent, the next is
 /// already being read.
 #[derive(Debug)]
-pub struct ObjectReader {
+struct StoredReader {
     state: Arc<AppState>,
     pieces: std::collections::VecDeque<Piece>,
     failed: Failed,
     jobs: std::collections::VecDeque<JoinHandle<Result<Vec<Bytes>, S3Error>>>,
     /// Parts of a finished job that were not handed out yet.
     ready: std::collections::VecDeque<Bytes>,
-    pub remaining: u64,
 }
 
-impl ObjectReader {
-    pub fn new(state: Arc<AppState>, data: &ObjectData, start: u64, len: u64) -> Self {
+impl StoredReader {
+    fn new(state: Arc<AppState>, data: &ObjectData, start: u64, len: u64) -> Self {
         let (mut pieces, mut base) = (std::collections::VecDeque::new(), 0u64);
         let end = start + len;
         // An unknown code leads to pieces without files, which fail.
@@ -1577,8 +1762,14 @@ impl ObjectReader {
             failed: Failed::default(),
             jobs: std::collections::VecDeque::new(),
             ready: std::collections::VecDeque::new(),
-            remaining: len,
         }
+    }
+
+    /// Read nothing more.
+    fn stop(&mut self) {
+        self.pieces.clear();
+        self.jobs.clear();
+        self.ready.clear();
     }
 
     /// Begin reading the next pieces, about one batch ahead.
@@ -1597,9 +1788,8 @@ impl ObjectReader {
     }
 
     /// The next bytes, at most [`BATCH`].
-    pub async fn next(&mut self) -> Option<Result<Bytes, S3Error>> {
+    async fn next(&mut self) -> Option<Result<Bytes, S3Error>> {
         if let Some(b) = self.ready.pop_front() {
-            self.remaining -= b.len() as u64;
             return Some(Ok(b));
         }
         if self.jobs.is_empty()
@@ -1612,7 +1802,6 @@ impl ObjectReader {
                 _ => from_memory(&self.state, p).map(Ok),
             };
             if let Some(r) = at_once {
-                self.remaining -= p.len;
                 self.pieces.pop_front();
                 return Some(r);
             }
@@ -1626,36 +1815,13 @@ impl ObjectReader {
             Ok(parts) => {
                 self.ready.extend(parts);
                 self.start();
-                let b = self.ready.pop_front()?;
-                self.remaining -= b.len() as u64;
-                Some(Ok(b))
+                self.ready.pop_front().map(Ok)
             }
             Err(e) => {
-                self.pieces.clear();
-                self.jobs.clear();
+                self.stop();
                 Some(Err(e))
             }
         }
-    }
-
-    /// Response body. The first piece is read now, so a damaged object fails
-    /// with an error document instead of a broken transfer.
-    pub async fn into_body(mut self) -> Result<Body, S3Error> {
-        let Some(first) = self.next().await else {
-            return Ok(Body::empty());
-        };
-        let first = first?;
-        if self.remaining == 0 {
-            return Ok(Body::from(first));
-        }
-        let first = futures_util::stream::once(std::future::ready(Ok(first)));
-        let rest = futures_util::stream::unfold(self, |mut r| async {
-            let piece = r.next().await?;
-            // An error ends the connection early, which the client notices
-            // because Content-Length is not reached.
-            Some((piece.map_err(std::io::Error::other), r))
-        });
-        Ok(Body::from_stream(first.chain(rest)))
     }
 }
 
