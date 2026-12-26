@@ -4,6 +4,18 @@ Versions follow [semantic versioning](https://semver.org). While they start with
 minor version may change behaviour; this file says so. Disks written by an older version
 can always be read by a newer one, not the other way round.
 
+## 0.5.1, December 2026
+
+**Fixed**
+
+- Replication to another site with **Copy the objects that exist already**: a file that was changed or deleted at the very
+  moment the existing ones were being listed could be sent again in its older version. The other site
+  then showed the older content, or a file that was deleted here. The data at the source was never
+  affected. If you switched on such a rule while files were being written, compare the two buckets, for
+  example with `rclone check`, and copy what differs
+
+Nothing changes on disk. In a cluster, update one node after the other.
+
 ## 0.5.0, December 2026
 
 For applications that give files to people.

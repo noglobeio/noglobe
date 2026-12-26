@@ -662,8 +662,8 @@ async fn replicate_one(
                 let m = "the object is encrypted with a key that only the client has";
                 return Err(RemoteError::Impossible(m.into()));
             }
+            let newest = current.is_some_and(|c| c.version_id == v.version_id);
             if matches!(e.kind, EventKind::TagsSet | EventKind::TagsRemoved) {
-                let newest = current.is_some_and(|c| c.version_id == v.version_id);
                 if !newest {
                     return Ok(());
                 }
@@ -672,8 +672,12 @@ async fn replicate_one(
                     r => return r,
                 }
             }
-            if e.kind == EventKind::Existing && is_there(remote, e, d, now()).await? {
-                return Ok(());
+            if e.kind == EventKind::Existing {
+                // Changed or deleted since it was listed: that has an event of
+                // its own, which may have been sent already.
+                if !newest || is_there(remote, e, d, now()).await? {
+                    return Ok(());
+                }
             }
             send_object(state, remote, e, d, now()).await
         }
