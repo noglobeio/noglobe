@@ -1366,6 +1366,8 @@ async fn simulate(State(state): State<Arc<AppState>>, req: Request) -> ApiResult
             b.action
         )));
     }
+    let resource =
+        policy::document::request_resource(&b.resource).map_err(ApiError::bad_request)?;
     let target = state
         .meta
         .read(|v| v.user(&b.user))
@@ -1398,7 +1400,7 @@ async fn simulate(State(state): State<Arc<AppState>>, req: Request) -> ApiResult
         &PolicyRequest {
             principal: Some(&principal),
             action: &b.action,
-            resource: &b.resource,
+            resource: &resource,
             context: &sctx,
         },
     );

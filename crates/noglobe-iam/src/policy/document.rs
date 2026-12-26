@@ -314,6 +314,12 @@ fn condition_values(v: &Value, path: &str) -> Result<Vec<String>, PolicyError> {
     }
 }
 
+/// The resource of a request someone typed in, written the way policies store
+/// it: `arn:aws:s3:::` means the same as `arn:noglobe:s3:::`.
+pub fn request_resource(r: &str) -> Result<String, String> {
+    normalize_resource(r, PolicyKind::Identity)
+}
+
 /// Validate a resource pattern and normalize the AWS S3 alias.
 fn normalize_resource(r: &str, kind: PolicyKind) -> Result<String, String> {
     glob::check_variables(r)?;

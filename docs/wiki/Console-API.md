@@ -85,7 +85,7 @@ The permissions are those of the matching S3 operations.
 | `POST /iam/users/{name}/status` | `status`: `active` or `disabled` | |
 | `POST /iam/users/{name}/password` | `password` | |
 | `POST /iam/users/{name}/mfa/reset` | | |
-| `POST /iam/users/{name}/policies` | `name` | attach a policy |
+| `POST /iam/users/{name}/policies` | `policy` | attach a policy |
 | `DELETE /iam/users/{name}/policies/{policy}` | | detach it |
 | `GET /iam/users/{name}/keys` | | `iam:ListAccessKeys`, or your own |
 | `POST /iam/users/{name}/keys` | `description`, `expires_in_days`, `policy` | returns `secret_key` once |
@@ -95,8 +95,8 @@ The permissions are those of the matching S3 operations.
 | `DELETE /iam/sessions/{id}` | | |
 | `GET`, `POST /iam/groups` | `name` | |
 | `GET`, `DELETE /iam/groups/{name}` | | |
-| `POST /iam/groups/{name}/members`, `DELETE .../members/{user}` | `name` | |
-| `POST /iam/groups/{name}/policies`, `DELETE .../policies/{policy}` | `name` | |
+| `POST /iam/groups/{name}/members`, `DELETE .../members/{user}` | `user` | |
+| `POST /iam/groups/{name}/policies`, `DELETE .../policies/{policy}` | `policy` | |
 | `GET`, `POST /iam/policies` | `name`, `document` (a string) | |
 | `GET`, `DELETE /iam/policies/{name}` | | |
 | `POST /iam/policy-check` | `document` | `valid`, or `path` and `message` |

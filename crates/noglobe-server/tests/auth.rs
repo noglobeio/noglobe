@@ -516,6 +516,16 @@ async fn policy_simulator() {
     assert_eq!(r.json["reason"], "ImplicitDeny");
     let r = call(&e, "POST", "/v1/iam/simulate", sim("s3:Nope"), with(&c, &x)).await;
     assert_eq!(r.status, StatusCode::BAD_REQUEST);
+    // The spelling of AWS means the same, and a misspelled resource is an error.
+    for (resource, status) in [
+        ("arn:aws:s3:::photos/a.jpg", StatusCode::OK),
+        ("photos/a.jpg", StatusCode::BAD_REQUEST),
+    ] {
+        let q = json!({"user":"alice","action":"s3:GetObject","resource":resource});
+        let r = call(&e, "POST", "/v1/iam/simulate", q, with(&c, &x)).await;
+        assert_eq!(r.status, status);
+        assert_eq!(r.json["allowed"] == true, status == StatusCode::OK);
+    }
 
     // alice herself may not simulate.
     let a = login(&e, "alice", "alice-has-a-long-pass").await;
