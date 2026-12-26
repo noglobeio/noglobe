@@ -35,7 +35,7 @@ many threads. Neither the secret key nor a signature may show up when it is prin
 | `download(bucket, key)` | the content, as a stream where the language has a usual one |
 | `downloadFile(bucket, key, path)` | into a file, which appears only when it is complete |
 | `getInfo(bucket, key)` | `size`, `contentType`, `etag`, `lastModified`, `versionId`, `expiresAt`, `metadata` |
-| `exists(bucket, key)` | true or false; every failure except 404 is an error, not false |
+| `exists(bucket, key)` | true or false; every failure except 404 is an error, not false. A key without `s3:ListBucket` gets `AccessDenied` for a missing file, as in S3; the documentation of every library says so |
 | `delete(bucket, key)` | also succeeds if there is nothing |
 | `list(bucket, prefix)` | every object under a prefix, page by page behind the scenes: `key`, `size`, `etag`, `lastModified` |
 | `createLink(bucket, key, expiresIn, options)` | a link that anybody who has it can open until it ends. Option `downloadAs`: the browser saves it under this name instead of showing it |
@@ -109,7 +109,8 @@ except uploads with `overwrite: false`; of `NoglobeAdmin` only `GET`.
 language can tell them apart. Never a limit for a whole transfer.
 
 **Redirects** are not followed: the signature would be wrong and the data somewhere else. They are
-the usual error with their 3xx status.
+the usual error with their 3xx status. Where the HTTP library does not
+tell the status (JavaScript, for requests with a body), the status is 0 and the code `Redirect`.
 
 **A stream that is longer or shorter than its size** is an argument error, and nothing is stored.
 Hold back the end of the data until the stream has ended, or a stream that is too long is stored

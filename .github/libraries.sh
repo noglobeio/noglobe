@@ -10,7 +10,8 @@ one() { # LIBRARY; stops at the first error
   set -e
   repo=noglobeio/noglobe-$1
   git clone -q --branch develop "https://github.com/$repo" "$work/$1"; cd "$work/$1"
-  rsync -a --delete --exclude .git --exclude .github --exclude .gitignore "$top/clients/$1/" ./
+  # By content: 0.4.0 and 0.5.0 have the same length, and both files may be of the same second.
+  rsync -a --checksum --delete --exclude .git --exclude .github --exclude .gitignore "$top/clients/$1/" ./
   git add -A
   if git diff --cached --quiet; then echo "$1: the same"; return; fi
   git -c user.name=noglobe-sync -c user.email=noglobe-sync@users.noreply.github.com commit -qm "$title" -m "From noglobeio/noglobe@$sha"

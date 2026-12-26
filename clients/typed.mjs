@@ -67,7 +67,7 @@ function go({ types, calls }, head) {
   const T = (x) => (x.kind === "list" ? `[]${T(x.of)}` : x.kind === "map" ? `map[string]${T(x.of)}` : show(x));
   const field = (f, opt) => (opt && !["list", "map", "any"].includes(f.type.kind) ? `*${T(f.type)}` : T(f.type));
   const doc = (s) => (s ? `\t// ${s}\n` : "");
-  const struct = (name, fs, note, req) => `// ${name} ${note}\ntype ${name} struct {\n${fs.map((f) => `${doc(f.note)}\t${up(f.key)} ${field(f, f.optional)} \`json:"${req && f.query ? "-" : `${f.key}${f.optional ? ",omitempty" : ""}`}"\``).join("\n")}\n}`;
+  const struct = (name, fs, note, req) => `// ${name} ${note}\ntype ${name} struct {\n${fs.map((f) => `${doc(f.note)}\t${up(f.key)} ${field(f, f.optional || f.type.optional)} \`json:"${req && f.query ? "-" : `${f.key}${f.optional ? ",omitempty" : ""}`}"\``).join("\n")}\n}`;
   const fn = (c) => {
     const p = ["ctx context.Context", ...c.inPath.map((x) => `${camel(x)} string`)];
     if (c.request) p.push(`req ${c.request}`);
@@ -111,7 +111,7 @@ function rust({ types, calls }, head) {
     if (req && f.query) attrs.push("skip");
     else if (f.optional) attrs.push("default", 'skip_serializing_if = "Option::is_none"');
     const doc = f.note ? `    /// ${f.note.replace(/[[\]<>]/g, "\\$&")}\n` : "";
-    return `${doc}${attrs.length ? `    #[serde(${attrs.join(", ")})]\n` : ""}    pub ${name(f.key)}: ${f.optional ? `Option<${T(f.type)}>` : T(f.type)},`;
+    return `${doc}${attrs.length ? `    #[serde(${attrs.join(", ")})]\n` : ""}    pub ${name(f.key)}: ${f.optional || f.type.optional ? `Option<${T(f.type)}>` : T(f.type)},`;
   };
   // Secrets do not show up when a struct is printed.
   const SECRETS = ["secret", "secret_key", "client_secret", "password"];
@@ -185,7 +185,7 @@ public final class ${c.request} {
 ${c.args.map((a) => `${a.query ? "" : `  @JsonProperty("${a.key}")\n`}  ${a.optional ? "" : "final "}${a.query ? "transient " : ""}${T(a.type)} ${name(a.key)};`).join("\n")}
 
   public ${c.request}(${must.map((a) => `${T(a.type)} ${name(a.key)}`).join(", ")}) {
-${must.map((a) => `    this.${name(a.key)} = java.util.Objects.requireNonNull(${name(a.key)}, "${name(a.key)}");`).join("\n")}
+${must.map((a) => `    this.${name(a.key)} = ${a.type.optional ? name(a.key) : `java.util.Objects.requireNonNull(${name(a.key)}, "${name(a.key)}")`};`).join("\n")}
   }
 ${may.map((a) => `\n  /** ${esc(a.note || `Optional: ${words(a.key).join(" ")}`)}. */\n  public ${c.request} ${name(a.key)}(${T(a.type)} value) {\n    this.${name(a.key)} = value;\n    return this;\n  }`).join("\n")}
 }
