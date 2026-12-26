@@ -17,7 +17,7 @@ export type Target = { name: string; kind: "webhook" | "s3"; url: string; region
 export type DiskCheck = { started_at: number | null; finished_at: number | null; chunks: number; bytes: number; replaced: number; lost: number; lost_objects: Array<string>; stopped: string | null };
 export type ObjectVersion = { id: string; latest: boolean; marker: boolean; size: number | null; etag: string | null; modified: number; legal_hold: boolean; retention: unknown };
 export type Provider = { id?: string; display_name: string; enabled: boolean; issuer: string; client_id: string; client_secret?: string; scopes: Array<string>; username_claim: string; groups_claim?: string | null; group_mappings?: Record<string, Array<string>>; default_groups?: Array<string>; create_users: boolean; remove_client_secret?: boolean };
-export type Cluster = { mode: "standalone" | "distributed"; node: number; leader: number | null; voters: { total: number; online: number; needed: number }; nodes: Array<{ id: number; address: string | null; role: "leader" | "follower" | "joining" | "not a member"; online: boolean; this: boolean }>; disks: Array<{ id: string; node: number | null; status: "online" | "missing" | "lost"; in_use: boolean }>; repair: { queued: number; more: boolean }; scrub: { days: number; disks: Record<string, DiskCheck> }; rebalance: { running: boolean; started_at: number | null; finished_at: number | null; checked: number; moved: number; bytes: number; failed: number; waiting: string | null } };
+export type Cluster = { mode: "standalone" | "distributed"; node: number; leader: number | null; voters: { total: number; online: number; needed: number }; nodes: Array<{ id: number; address: string | null; role: "leader" | "follower" | "joining" | "not a member"; online: boolean; this: boolean }>; disks: Array<{ id: string; node: number | null; status: "online" | "missing" | "lost"; in_use: boolean; size_bytes: number | null; free_bytes: number | null; accepts_data: boolean | null }>; repair: { queued: number; more: boolean }; scrub: { days: number; disks: Record<string, DiskCheck> }; rebalance: { running: boolean; started_at: number | null; finished_at: number | null; checked: number; moved: number; bytes: number; failed: number; waiting: string | null } };
 
 export interface Calls {
   /** Begin two-factor enrollment */
@@ -100,8 +100,14 @@ export interface Calls {
   deleteObjects(bucket: string, args?: { keys?: Array<string>; prefix?: string }): Promise<any>;
   /** Unfinished multipart uploads */
   listUploads(bucket: string): Promise<any>;
+  /** Begin to upload a large object in parts */
+  beginUpload(bucket: string, args: { key: string; content_type?: string; overwrite?: boolean }): Promise<{ id: string }>;
   /** Abort a multipart upload */
   abortUpload(bucket: string, args: { key: string; id: string }): Promise<any>;
+  /** Upload one part (the body is its content): 5 MiB to 5 GiB, the last may be smaller */
+  uploadPart(bucket: string, args: { key: string; id: string; part: number }, data: Exclude<BodyInit, ReadableStream>): Promise<{ etag: string }>;
+  /** Make an object of the parts */
+  completeUpload(bucket: string, args: { key: string; id: string; parts: Array<{ part: number; etag: string }>; overwrite?: boolean }): Promise<{ etag: string }>;
   /** List users */
   listUsers(): Promise<{ users: Array<User> }>;
   /** Create a user */

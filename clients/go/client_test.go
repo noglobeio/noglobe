@@ -65,6 +65,19 @@ func TestServer(t *testing.T) {
 		t.Fatal(string(b))
 	}
 	ok(r.Close())
+	up := must[*BeginUploadResult](t)(c.BeginUpload(ctx, "go-test", BeginUploadRequest{Key: "large"}))
+	pieces, parts := []string{strings.Repeat("1", 5<<20), strings.Repeat("2", 100)}, []CompleteUploadPart{}
+	for i, p := range pieces {
+		n := int64(i + 1)
+		done := must[*UploadPartResult](t)(c.UploadPart(ctx, "go-test", UploadPartRequest{Key: "large", ID: up.ID, Part: n}, strings.NewReader(p), int64(len(p))))
+		parts = append(parts, CompleteUploadPart{Part: n, Etag: done.Etag})
+	}
+	must[*CompleteUploadResult](t)(c.CompleteUpload(ctx, "go-test", CompleteUploadRequest{Key: "large", ID: up.ID, Parts: parts}))
+	r = must[io.ReadCloser](t)(c.GetObject(ctx, "go-test", GetObjectRequest{Key: "large"}))
+	if b := must[[]byte](t)(io.ReadAll(r)); string(b) != strings.Join(pieces, "") {
+		t.Fatal("the large object differs")
+	}
+	ok(r.Close())
 	v := must[*ListObjectVersionsResult](t)(c.ListObjectVersions(ctx, "go-test", ListObjectVersionsRequest{Key: "a b/ü?.txt"}))
 	if len(v.Versions) != 2 || *v.Versions[1].Size != 3 {
 		t.Fatal(v)

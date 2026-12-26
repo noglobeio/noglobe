@@ -15,6 +15,12 @@ await assert.rejects(c.putObject("js-test", { key: "a b/ü?.txt" }, "again"), { 
 await c.putObject("js-test", { key: "a b/ü?.txt", overwrite: true }, new Blob(["again"]));
 await assert.rejects(c.putObject("js-test", { key: "x" }, new Blob(["x"]).stream()), TypeError);
 assert.equal(await (await c.getObject("js-test", { key: "a b/ü?.txt" })).text(), "again");
+const large = "a large file", { id } = await c.beginUpload("js-test", { key: large });
+const pieces = [new Uint8Array(5 << 20).fill(1), new Uint8Array(100).fill(2)];
+const parts = await Promise.all(pieces.map(async (p, i) => ({ part: i + 1, etag: (await c.uploadPart("js-test", { key: large, id, part: i + 1 }, p)).etag })));
+await c.completeUpload("js-test", { key: large, id, parts });
+assert.deepEqual(Buffer.from(await (await c.getObject("js-test", { key: large })).arrayBuffer()), Buffer.concat(pieces));
+await c.deleteObjects("js-test", { keys: [large] });
 const document = JSON.stringify({ Version: "2012-10-17", Statement: [{ Effect: "Allow", Action: "s3:GetObject", Resource: "arn:aws:s3:::js-test/*" }] });
 await c.putPolicy({ name: "read-js", document });
 await c.createUser({ name: "robot", policies: ["read-js"] });

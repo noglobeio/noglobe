@@ -149,7 +149,7 @@ const content = (b) => (b === "binary" ? { "application/octet-stream": { schema:
 const paths = {};
 for (const [tag, method, path, summary, body, response, query] of R) {
   const parameters = [...path.matchAll(/\{(\w+)\}/g)].map((m) => ({ name: m[1], in: "path", required: true, schema: str }));
-  for (const [q, description] of Object.entries(query ?? {})) parameters.push({ name: q.replace("!", ""), in: "query", required: q.endsWith("!"), description, schema: str });
+  for (const [q, description] of Object.entries(query ?? {})) parameters.push({ name: q.replace("!", ""), in: "query", required: q.endsWith("!"), description, schema: q === "part!" ? int : str });
   (paths[path] ??= {})[method] = {
     tags: [tag], summary, operationId: `${method}${path.replace(/\{(\w+)\}/g, "$1").replace(/[^a-z]+(\w)/gi, (_, c) => c.toUpperCase())}`,
     ...(parameters.length ? { parameters } : {}),

@@ -219,9 +219,24 @@ abstract class Calls {
     return call("GET", path("/buckets/{bucket}/uploads", bucket), null, JsonNode.class);
   }
 
+  /** Begin to upload a large object in parts. */
+  public BeginUploadResult beginUpload(String bucket, BeginUploadRequest request) throws IOException, InterruptedException {
+    return call("POST", path("/buckets/{bucket}/uploads", bucket), request, BeginUploadResult.class);
+  }
+
   /** Abort a multipart upload. */
   public void abortUpload(String bucket, AbortUploadRequest request) throws IOException, InterruptedException {
     call("DELETE", path("/buckets/{bucket}/uploads", bucket) + query("key", request.key, "id", request.id), null, Void.class);
+  }
+
+  /** Upload one part (the body is its content): 5 MiB to 5 GiB, the last may be smaller. */
+  public UploadPartResult uploadPart(String bucket, UploadPartRequest request, HttpRequest.BodyPublisher data) throws IOException, InterruptedException {
+    return upload("PUT", path("/buckets/{bucket}/uploads/part", bucket) + query("key", request.key, "id", request.id, "part", request.part), data, UploadPartResult.class);
+  }
+
+  /** Make an object of the parts. */
+  public CompleteUploadResult completeUpload(String bucket, CompleteUploadRequest request) throws IOException, InterruptedException {
+    return call("POST", path("/buckets/{bucket}/uploads/complete", bucket), request, CompleteUploadResult.class);
   }
 
   /** List users. */

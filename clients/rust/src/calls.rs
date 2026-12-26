@@ -358,6 +358,13 @@ pub struct ClusterDisk {
     /// One of online, missing, lost
     pub status: String,
     pub in_use: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_bytes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_bytes: Option<i64>,
+    /// False if too little space is left for new data
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepts_data: Option<bool>,
 }
 
 /// Part of an answer or a request.
@@ -491,6 +498,31 @@ pub struct ListDeletedObjectsResultEntry {
 /// Part of an answer or a request.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PutObjectResult {
+    pub etag: String,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct BeginUploadResult {
+    pub id: String,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct UploadPartResult {
+    pub etag: String,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CompleteUploadPart {
+    pub part: i64,
+    pub etag: String,
+}
+
+/// Part of an answer or a request.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct CompleteUploadResult {
     pub etag: String,
 }
 
@@ -747,6 +779,16 @@ pub struct DeleteObjectsRequest {
     pub prefix: Option<String>,
 }
 
+/// Arguments of [`Client::begin_upload`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct BeginUploadRequest {
+    pub key: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
+}
+
 /// Arguments of [`Client::abort_upload`].
 #[derive(Debug, Clone, Default, Serialize)]
 pub struct AbortUploadRequest {
@@ -754,6 +796,27 @@ pub struct AbortUploadRequest {
     pub key: String,
     #[serde(skip)]
     pub id: String,
+}
+
+/// Arguments of [`Client::upload_part`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct UploadPartRequest {
+    #[serde(skip)]
+    pub key: String,
+    #[serde(skip)]
+    pub id: String,
+    #[serde(skip)]
+    pub part: i64,
+}
+
+/// Arguments of [`Client::complete_upload`].
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct CompleteUploadRequest {
+    pub key: String,
+    pub id: String,
+    pub parts: Vec<CompleteUploadPart>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub overwrite: Option<bool>,
 }
 
 /// Arguments of [`Client::create_user`].
@@ -1119,9 +1182,24 @@ impl Client {
         self.call(Method::GET, &path("/buckets/{bucket}/uploads", &[bucket]), &[], None::<&()>).await
     }
 
+    /// Begin to upload a large object in parts.
+    pub async fn begin_upload(&self, bucket: &str, req: &BeginUploadRequest) -> Result<BeginUploadResult, Error> {
+        self.call(Method::POST, &path("/buckets/{bucket}/uploads", &[bucket]), &[], Some(req)).await
+    }
+
     /// Abort a multipart upload.
     pub async fn abort_upload(&self, bucket: &str, req: &AbortUploadRequest) -> Result<(), Error> {
         self.call_empty(Method::DELETE, &path("/buckets/{bucket}/uploads", &[bucket]), &[("key", Some(req.key.to_string())), ("id", Some(req.id.to_string()))], None::<&()>).await
+    }
+
+    /// Upload one part (the body is its content): 5 MiB to 5 GiB, the last may be smaller.
+    pub async fn upload_part(&self, bucket: &str, req: &UploadPartRequest, data: impl Into<reqwest::Body>) -> Result<UploadPartResult, Error> {
+        self.upload(Method::PUT, &path("/buckets/{bucket}/uploads/part", &[bucket]), &[("key", Some(req.key.to_string())), ("id", Some(req.id.to_string())), ("part", Some(req.part.to_string()))], data.into()).await
+    }
+
+    /// Make an object of the parts.
+    pub async fn complete_upload(&self, bucket: &str, req: &CompleteUploadRequest) -> Result<CompleteUploadResult, Error> {
+        self.call(Method::POST, &path("/buckets/{bucket}/uploads/complete", &[bucket]), &[], Some(req)).await
     }
 
     /// List users.

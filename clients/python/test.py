@@ -29,6 +29,14 @@ fails(409, "ObjectExists", c.put_object, "py-test", b"again", key="a b/ü?.txt")
 c.put_object("py-test", io.BytesIO(b"again"), key="a b/ü?.txt", overwrite=True)
 with c.get_object("py-test", key="a b/ü?.txt") as r:
     assert r.read() == b"again"
+upload = c.begin_upload("py-test", key="large")["id"]
+pieces = [b"1" * (5 << 20), b"2" * 100]
+parts = [{"part": n, "etag": c.upload_part("py-test", p, key="large", id_=upload, part=n)["etag"]}
+         for n, p in enumerate(pieces, 1)]
+c.complete_upload("py-test", key="large", id_=upload, parts=parts)
+with c.get_object("py-test", key="large") as r:
+    assert r.read() == b"".join(pieces)
+c.delete_objects("py-test", keys=["large"])
 document = json.dumps({"Version": "2012-10-17", "Statement": [
     {"Effect": "Allow", "Action": "s3:GetObject", "Resource": "arn:aws:s3:::py-test/*"}]})
 c.put_policy(name="read-py", document=document)

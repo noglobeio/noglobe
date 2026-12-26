@@ -6,13 +6,18 @@ Find your system, install, and run `noglobe setup` once. It takes a few minutes.
 |---|---|
 | Debian 11, Ubuntu 20.04 and newer | [Linux package](#linux), `.deb` |
 | RHEL, Rocky Linux, AlmaLinux 9 and newer, Fedora, Amazon Linux 2023 | [Linux package](#linux), `.rpm` |
-| openSUSE Leap 15.3 and newer, SLES 15 SP3 | [Linux package](#linux), `.rpm` |
+| openSUSE Leap 16, SLES 15 SP3 and newer | [Linux package](#linux), `.rpm` |
 | Arch Linux and others with glibc 2.31 or newer | [the archive](#by-hand) |
 | Alpine and others without glibc | [Docker](#docker) |
 | macOS 12 and newer, Apple silicon and Intel | [programs](#macos) or [Docker](#docker) |
 | Windows 10 and 11 | [WSL 2 or Docker Desktop](#windows) |
 | Any system with containers | [Docker](#docker), [Docker Compose](#docker-compose) |
 | Kubernetes | [one server](#kubernetes) |
+
+Before a release, the packages are installed, set up, started, replaced and removed on
+Debian 11 to 13, Ubuntu 20.04 to 24.04, Rocky Linux 9, AlmaLinux 10, Fedora, Amazon Linux 2023
+and openSUSE Leap 16, and the archive on Arch Linux and macOS. Windows and SLES are not part
+of that.
 
 There are builds for x86-64 (Intel, AMD) and ARM64 (Graviton, Ampere, Apple silicon).
 

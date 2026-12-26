@@ -38,6 +38,17 @@ class NoglobeTest {
     try (var in = c.getObject("java-test", new GetObjectRequest(key))) {
       assertEquals("two", new String(in.readAllBytes()));
     }
+    var id = c.beginUpload("java-test", new BeginUploadRequest("large")).id();
+    var pieces = java.util.List.of("1".repeat(5 << 20), "2".repeat(100));
+    var parts = new java.util.ArrayList<CompleteUploadPart>();
+    for (long n = 1; n <= pieces.size(); n++) {
+      var done = c.uploadPart("java-test", new UploadPartRequest("large", id, n), BodyPublishers.ofString(pieces.get((int) n - 1)));
+      parts.add(new CompleteUploadPart(n, done.etag()));
+    }
+    c.completeUpload("java-test", new CompleteUploadRequest("large", id, parts));
+    try (var in = c.getObject("java-test", new GetObjectRequest("large"))) {
+      assertEquals(String.join("", pieces), new String(in.readAllBytes()));
+    }
     var versions = c.listObjectVersions("java-test", new ListObjectVersionsRequest(key)).versions();
     assertEquals(3L, versions.get(1).size());
 

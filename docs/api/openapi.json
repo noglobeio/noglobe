@@ -2782,7 +2782,7 @@
       "required": true,
       "description": "Number of the part, 1 to 10000",
       "schema": {
-       "type": "string"
+       "type": "integer"
       }
      }
     ],

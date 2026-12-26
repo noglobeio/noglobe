@@ -168,9 +168,21 @@ class Calls:
         """Unfinished multipart uploads."""
         return self._call("GET", ("/buckets/{bucket}/uploads", bucket,))
 
+    def begin_upload(self, bucket: str, *, key: str, content_type: str = _UNSET, overwrite: bool = _UNSET) -> dict:
+        """Begin to upload a large object in parts."""
+        return self._call("POST", ("/buckets/{bucket}/uploads", bucket,), body={"key": key, "content_type": content_type, "overwrite": overwrite})
+
     def abort_upload(self, bucket: str, *, key: str, id_: str) -> Any:
         """Abort a multipart upload."""
         return self._call("DELETE", ("/buckets/{bucket}/uploads", bucket,), query={"key": key, "id": id_})
+
+    def upload_part(self, bucket: str, data: Union[bytes, BinaryIO], *, key: str, id_: str, part: int) -> dict:
+        """Upload one part (the body is its content): 5 MiB to 5 GiB, the last may be smaller."""
+        return self._call("PUT", ("/buckets/{bucket}/uploads/part", bucket,), query={"key": key, "id": id_, "part": part}, data=data)
+
+    def complete_upload(self, bucket: str, *, key: str, id_: str, parts: list, overwrite: bool = _UNSET) -> dict:
+        """Make an object of the parts."""
+        return self._call("POST", ("/buckets/{bucket}/uploads/complete", bucket,), body={"key": key, "id": id_, "parts": parts, "overwrite": overwrite})
 
     def list_users(self) -> dict:
         """List users."""
