@@ -27,7 +27,6 @@ use futures_util::{StreamExt, TryStreamExt};
 use noglobe_chunk::{ChunkError, ChunkStore, ChunkWriter, PACK_MAX};
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::{ChunkId, ClusterId, DiskId, IntentId, ObjectId};
-use noglobe_disk::pool::Pooled;
 use noglobe_meta::group::{Barrier, BoxFuture, Forward, GroupConfig, Reply};
 use noglobe_meta::state_machine::Snapshot;
 use noglobe_meta::types::{LogId, SnapshotMeta, Vote};
@@ -160,29 +159,30 @@ impl Peer {
         format!("{}/chunk/{disk}/{chunk}", self.base)
     }
 
-    /// Verified bytes of a chunk.
+    /// Verified bytes of a chunk, in the pieces in which they arrived.
     pub async fn read_chunk(
         &self,
         disk: DiskId,
         chunk: ChunkId,
         offset: u64,
         len: u64,
-    ) -> Result<Bytes, CallError> {
+    ) -> Result<Vec<Bytes>, CallError> {
         let url = format!("{}?offset={offset}&len={len}", self.chunk_url(disk, chunk));
         let mut r = self.send(self.http.get(url).timeout(IO_TIMEOUT)).await?;
         let wrong = || CallError::Transport(self.id, "wrong length of the answer".into());
         let len = usize::try_from(len).map_err(|_| wrong())?;
-        let mut data = Pooled::with_capacity(len);
+        let (mut data, mut have) = (Vec::new(), 0);
         while let Some(b) = r.chunk().await.map_err(|e| self.error(&e))? {
-            if data.len() + b.len() > len {
+            have += b.len();
+            if have > len {
                 return Err(wrong());
             }
-            data.extend_from_slice(&b);
+            data.push(b);
         }
-        if data.len() != len {
+        if have != len {
             return Err(wrong());
         }
-        Ok(data.into_bytes())
+        Ok(data)
     }
 
     /// Length and digest of a chunk after reading all of it, if it is intact.

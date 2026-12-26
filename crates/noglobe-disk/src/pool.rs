@@ -10,17 +10,18 @@ use std::sync::{Mutex, PoisonError};
 
 use bytes::Bytes;
 
-/// Capacity of a reused buffer: 1 MiB, and room for a page, checksums or a
-/// block that is cut off later.
-const SIZE: usize = (1 << 20) + (160 << 10);
+/// Capacities of reused buffers: 1 MiB and its halves, which are the units of
+/// erasure coding, with room for a page, checksums or a block that is cut off
+/// later.
+const SIZES: [usize; 3] = [(256 + 80) << 10, (512 + 160) << 10, (1024 + 160) << 10];
 /// Requests below this are left to the allocator.
-const SMALLEST: usize = SIZE / 2;
-/// Unused buffers beyond this number are freed.
-const KEEP: usize = 128;
+const SMALLEST: usize = 128 << 10;
+/// Unused bytes beyond this number are freed.
+const KEEP: usize = 128 * SIZES[2];
 
-static FREE: Mutex<Vec<Vec<u8>>> = Mutex::new(Vec::new());
+static FREE: Mutex<[Vec<Vec<u8>>; 3]> = Mutex::new([const { Vec::new() }; 3]);
 
-fn free() -> std::sync::MutexGuard<'static, Vec<Vec<u8>>> {
+fn free() -> std::sync::MutexGuard<'static, [Vec<Vec<u8>>; 3]> {
     FREE.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -32,17 +33,18 @@ impl Pooled {
     /// An empty vector with room for at least `capacity` bytes.
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
-        if !(SMALLEST..=SIZE).contains(&capacity) {
+        let class = SIZES.iter().position(|s| capacity <= *s);
+        let Some(class) = class.filter(|_| capacity >= SMALLEST) else {
             return Self(Vec::with_capacity(capacity));
-        }
-        let used = free().pop();
-        Self(used.unwrap_or_else(|| Vec::with_capacity(SIZE)))
+        };
+        let used = free()[class].pop();
+        Self(used.unwrap_or_else(|| Vec::with_capacity(SIZES[class])))
     }
 
     /// Share the contents without copying them.
     #[must_use]
     pub fn into_bytes(mut self) -> Bytes {
-        if self.0.capacity() == SIZE {
+        if SIZES.contains(&self.0.capacity()) {
             Bytes::from_owner(self)
         } else {
             std::mem::take(&mut self.0).into()
@@ -52,12 +54,14 @@ impl Pooled {
 
 impl Drop for Pooled {
     fn drop(&mut self) {
-        if self.0.capacity() == SIZE {
-            self.0.clear();
-            let mut free = free();
-            if free.len() < KEEP {
-                free.push(std::mem::take(&mut self.0));
-            }
+        let Some(class) = SIZES.iter().position(|s| self.0.capacity() == *s) else {
+            return;
+        };
+        self.0.clear();
+        let mut free = free();
+        let unused: usize = free.iter().zip(SIZES).map(|(f, s)| f.len() * s).sum();
+        if unused < KEEP {
+            free[class].push(std::mem::take(&mut self.0));
         }
     }
 }
@@ -85,8 +89,7 @@ impl AsRef<[u8]> for Pooled {
 /// a busy hour is returned.
 pub fn trim() {
     let mut free = free();
-    let half = free.len() / 2;
-    let gone = free.split_off(half);
+    let gone: Vec<_> = free.iter_mut().map(|f| f.split_off(f.len() / 2)).collect();
     drop(free);
     drop(gone);
 }
@@ -106,16 +109,16 @@ mod tests {
         assert_eq!(&part[..], b"ec");
         drop(part);
         // Other tests do not use large buffers, so the same memory returns.
-        let b = Pooled::with_capacity(SIZE);
+        let b = Pooled::with_capacity(SIZES[2]);
         assert_eq!((b.as_ptr(), b.len()), (at, 0));
         drop(b);
         trim();
         trim();
-        assert!(free().is_empty());
+        assert!(free().iter().all(Vec::is_empty));
 
         let small = Pooled::with_capacity(100);
         assert!(small.capacity() < SMALLEST);
         drop(small);
-        assert!(free().is_empty());
+        assert!(free().iter().all(Vec::is_empty));
     }
 }

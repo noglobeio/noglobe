@@ -1518,7 +1518,9 @@ pub struct ObjectReader {
     state: Arc<AppState>,
     pieces: std::collections::VecDeque<Piece>,
     failed: Failed,
-    jobs: std::collections::VecDeque<JoinHandle<Result<Bytes, S3Error>>>,
+    jobs: std::collections::VecDeque<JoinHandle<Result<Vec<Bytes>, S3Error>>>,
+    /// Parts of a finished job that were not handed out yet.
+    ready: std::collections::VecDeque<Bytes>,
     pub remaining: u64,
 }
 
@@ -1552,6 +1554,7 @@ impl ObjectReader {
             pieces,
             failed: Failed::default(),
             jobs: std::collections::VecDeque::new(),
+            ready: std::collections::VecDeque::new(),
             remaining: len,
         }
     }
@@ -1571,8 +1574,12 @@ impl ObjectReader {
         }
     }
 
-    /// The next piece, at most [`BATCH`] bytes.
+    /// The next bytes, at most [`BATCH`].
     pub async fn next(&mut self) -> Option<Result<Bytes, S3Error>> {
+        if let Some(b) = self.ready.pop_front() {
+            self.remaining -= b.len() as u64;
+            return Some(Ok(b));
+        }
         if self.jobs.is_empty()
             && let Some(p) = self.pieces.front()
         {
@@ -1593,17 +1600,20 @@ impl ObjectReader {
             Ok(r) => r,
             Err(e) => Err(internal(e)),
         };
-        match &r {
-            Ok(b) => {
-                self.remaining -= b.len() as u64;
+        match r {
+            Ok(parts) => {
+                self.ready.extend(parts);
                 self.start();
+                let b = self.ready.pop_front()?;
+                self.remaining -= b.len() as u64;
+                Some(Ok(b))
             }
-            Err(_) => {
+            Err(e) => {
                 self.pieces.clear();
                 self.jobs.clear();
+                Some(Err(e))
             }
         }
-        Some(r)
     }
 
     /// Response body. The first piece is read now, so a damaged object fails
@@ -1663,7 +1673,7 @@ async fn read_file(
     chunk: ChunkId,
     f: File,
     len: u64,
-) -> Result<Bytes, String> {
+) -> Result<Vec<Bytes>, String> {
     match locate(state, f.disk).ok_or("the disk cannot be reached")? {
         Place::There(peer) => {
             let r = peer.read_chunk(f.disk, chunk, f.at, len).await;
@@ -1676,7 +1686,7 @@ async fn read_file(
                 if (r.len(), r.digest()) != f.whole {
                     return Err("the file does not match its manifest".into());
                 }
-                r.read(f.at, len).map_err(|e| {
+                r.read(f.at, len).map(|b| vec![b]).map_err(|e| {
                     s.stores[i].forget(chunk);
                     e.to_string()
                 })
@@ -1697,7 +1707,21 @@ fn nearness(state: &AppState, disk: DiskId) -> u8 {
     }
 }
 
-async fn read_piece(state: &Arc<AppState>, p: &Piece, failed: &Failed) -> Result<Bytes, S3Error> {
+/// The parts in one piece of memory.
+fn joined(mut parts: Vec<Bytes>) -> Bytes {
+    if parts.len() == 1 {
+        return parts.swap_remove(0);
+    }
+    let mut all = Pooled::with_capacity(parts.iter().map(Bytes::len).sum());
+    parts.iter().for_each(|p| all.extend_from_slice(p));
+    all.into_bytes()
+}
+
+async fn read_piece(
+    state: &Arc<AppState>,
+    p: &Piece,
+    failed: &Failed,
+) -> Result<Vec<Bytes>, S3Error> {
     let id = p.chunk.chunk_id;
     let mut files = p.files();
     files.sort_by_cached_key(|f| nearness(state, f.disk));
@@ -1724,7 +1748,7 @@ async fn read_piece(state: &Arc<AppState>, p: &Piece, failed: &Failed) -> Result
     let at = pos.at - code.stripe(p.chunk.len, p.offset).at;
     let at = usize::try_from(at).map_err(internal)?;
     let len = usize::try_from(p.len).map_err(internal)?;
-    Ok(unit.slice(at..at + len))
+    Ok(vec![unit.slice(at..at + len)])
 }
 
 /// Compute one unit of the stripe at `offset` from those of other shards.
@@ -1765,7 +1789,7 @@ async fn restore_unit(
         });
         for (i, disk, r) in futures_util::future::join_all(reads).await {
             match r {
-                Ok(b) => have.push((i, b)),
+                Ok(b) => have.push((i, joined(b))),
                 Err(e) => {
                     tracing::error!(error = %e, disk_id = %disk, chunk_id = %id, "cannot read a shard");
                     if let Ok(mut f) = failed.lock() {
@@ -1806,7 +1830,9 @@ pub fn copy_chunk(
             len: (chunk.len - offset).min(BATCH as u64),
         };
         let b = rt.block_on(read_piece(state, &p, &failed));
-        w.write(rt, &b.map_err(|e| e.message)?)?;
+        for b in b.map_err(|e| e.message)? {
+            w.write(rt, &b)?;
+        }
         offset += p.len;
     }
     if w.finish(rt)?.digest != chunk.digest {
