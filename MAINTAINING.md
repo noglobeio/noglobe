@@ -10,7 +10,7 @@ How changes get in, who decides, and what the repository enforces. For contribut
 | `main` changes through pull requests only; no force pushes, no deletion | every public repository |
 | One approval from an owner in [CODEOWNERS](.github/CODEOWNERS); new commits cancel it | every public repository |
 | All review conversations are resolved | every public repository |
-| `test (ubuntu-latest)`, `docs`, `version` and `agreement` have passed | noglobe |
+| `test (ubuntu-latest)`, `docs`, `version`, `libraries` and `agreement` have passed | noglobe |
 | Squash merge only: one pull request is one commit, its title the message | every public repository |
 | Version tags (`v*`) are never moved or deleted | every public repository |
 | `version`: not lower than the last release; in a library, changed code needs a higher one | every repository that publishes |
@@ -79,12 +79,27 @@ Everything is published by GitHub Actions, and only from `main`. **Raising the v
 the release:** the merge that brings a higher version publishes it, any other merge
 publishes nothing.
 
+**The server**
+
 1. `main` is green, the macOS tests included. Try the upgrade of a running cluster of the
-   previous version, node by node.
-2. A pull request raises the version and names in [CHANGELOG.md](CHANGELOG.md) what changed
+   previous version, node by node. The workflow *Release*, started by hand with "try",
+   builds everything and publishes nothing.
+2. A pull request raises the version with `node packaging/set-version.mjs 0.5.0`, which
+   changes every file that names it, and says in [CHANGELOG.md](CHANGELOG.md) what changed
    and what an administrator has to do.
-3. Merge it. The workflow builds, publishes, and makes the tag and the release at the end.
-   If it stops halfway, "Re-run failed jobs" goes on from there.
+3. Merge it. The workflow builds the packages, starts the image once, pushes it to Docker
+   Hub, makes the tag and the release, updates the page on Docker Hub and checks that
+   `latest` is this version everywhere. If it stops halfway, "Re-run failed jobs" goes on.
+
+The page on Docker Hub is [docs/docker-hub.md](docs/docker-hub.md): every merge brings it up
+to date. Do not edit it on Docker Hub.
+
+**A client library**
+
+1. Change it in `clients/`, and raise its version there in the same pull request. The check
+   `libraries` fails if you forget.
+2. After the merge, noglobe-sync opens a pull request in the library's repository.
+3. Merge that one: it publishes the library.
 
 | Repository | Version in | Goes to |
 |---|---|---|

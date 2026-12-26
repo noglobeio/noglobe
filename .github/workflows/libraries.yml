@@ -1,0 +1,38 @@
+# clients/ is the source of the client libraries. A pull request here is checked with
+# the rules of their repositories: changed code needs a higher version. After the merge
+# each repository whose library changed gets a pull request; merging that publishes it.
+# The GitHub App noglobe-sync opens them (variable SYNC_APP_ID, secret SYNC_APP_KEY).
+name: Libraries
+on:
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "libraries-${{ github.ref }}", cancel-in-progress: false }
+jobs:
+  libraries:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - run: bash .github/libraries.sh check
+  send:
+    needs: libraries
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && vars.SYNC_APP_ID != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with: { persist-credentials: false }
+      - uses: actions/create-github-app-token@v2
+        id: app
+        with:
+          app-id: ${{ vars.SYNC_APP_ID }}
+          private-key: ${{ secrets.SYNC_APP_KEY }}
+          owner: noglobeio
+          permission-contents: write
+          permission-pull-requests: write
+      - run: bash .github/libraries.sh send
+        env:
+          GH_TOKEN: ${{ steps.app.outputs.token }}
