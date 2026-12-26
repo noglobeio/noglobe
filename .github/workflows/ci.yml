@@ -15,7 +15,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, macos-latest]
+        # macOS after the merge only: GitHub has few machines for it. Its Apple silicon
+        # ones (macos-latest) are often not to be had for hours.
+        os: ${{ fromJSON(github.event_name == 'pull_request' && '["ubuntu-latest"]' || '["ubuntu-latest", "macos-26-intel"]') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
     steps:

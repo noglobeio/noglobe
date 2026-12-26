@@ -36,18 +36,22 @@ jobs:
     if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && (needs.version.outputs.publish == 'true' || inputs.try)
     env:
       VERSION: ${{ needs.version.outputs.version }}
-    runs-on: macos-latest
-    timeout-minutes: 60
+    # An Intel machine for both: those with Apple silicon are often not to be had.
+    strategy: { matrix: { arch: [arm64, amd64] } }
+    runs-on: macos-26-intel
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - run: npm ci && npm run -s build
         working-directory: crates/noglobe-console/web
-      - run: mkdir -p "dist/$VERSION" && bash packaging/build-macos.sh arm64 amd64
+      - run: mkdir -p "dist/$VERSION" && bash packaging/build-macos.sh ${{ matrix.arch }}
+      - if: matrix.arch == 'amd64'
+        run: test "$("dist/$VERSION/darwin-amd64/noglobed" --version)" = "noglobed $VERSION"
       - uses: actions/upload-artifact@v4
         with:
-          name: macos
+          name: macos-${{ matrix.arch }}
           path: dist/*/noglobe-*-darwin-*.tar.gz
   release:
     needs: [version, macos]
@@ -65,7 +69,7 @@ jobs:
       - run: bash packaging/build.sh amd64 arm64
       - uses: actions/download-artifact@v4
         with:
-          name: macos
+          pattern: macos-*
           path: macos
       - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3

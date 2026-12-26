@@ -22,8 +22,8 @@ ruleset `main` to "for pull requests only".** Until then: a change to stored dat
 authentication or cryptography goes through a pull request even if the author is the
 maintainer, and is merged a day later at the earliest, after reading it again.
 
-The macOS tests are not required, because GitHub sometimes has no machine for them. Look at
-them before a release.
+The macOS tests run after the merge, because GitHub has few machines for them. Look at them
+before a release.
 
 ## From a pull request to a merge
 
