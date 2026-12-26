@@ -28,8 +28,9 @@ const tables = {
   "k6-p99": matrix((r) => r.tool === "k6", ALL, "p99_ms"),
   ab: matrix((r) => r.tool === "ApacheBench", ALL, "requests_per_second", conn),
   flushes: matrix((r) => r.tool === "ApacheBench" && r.operation === "PUT", ALL, "flushes_per_request", conn),
+  many: matrix((r) => r.test === "reads from 100,000 objects", FIVE, "requests_per_second", conn),
   cluster: matrix((r) => r.setup === "4 nodes" && r.test === "speed", FIVE.slice(0, 4), "requests_per_second", conn),
-  killed: table(["", "Requests/s", "Mean ms", "p99 ms", "Longest ms", "Failed %"], all.filter((r) => r.test === "one node killed").map((r) => [NAMES[r.system], n(r.requests_per_second), n(r.mean_ms), n(r.p99_ms), n(r.max_ms), r.failed_percent])),
+  killed: table(["", "Requests/s", "Mean ms", "p99 ms", "Longest ms", "Failed %"], FIVE.flatMap((s) => all.filter((r) => r.test === "one node killed" && r.system === s)).map((r) => [NAMES[r.system], n(r.requests_per_second), n(r.mean_ms), n(r.p99_ms), n(r.max_ms), r.failed_percent])),
 };
 for (const [op, s] of uniq(all.filter((r) => r.test === "limit").map((r) => `${r.operation}|${r.object_size}`)).map((x) => x.split("|"))) {
   const some = all.filter((r) => r.test === "limit" && r.operation === op && r.object_size === s);

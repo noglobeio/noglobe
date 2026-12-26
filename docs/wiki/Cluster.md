@@ -17,9 +17,10 @@ survive two failures; up to seven are supported.
   written as copies.
 - **Every node answers every request.** Clients can use any address, or a load
   balancer in front. A finished write is visible on all nodes immediately.
-- If the leader fails, the others elect a new one, usually within one to three
-  seconds. Requests that arrive meanwhile wait or are answered with `503`,
-  which S3 clients repeat by themselves.
+- If a node fails, the others stop waiting for it within half a second or so. If it
+  was the leader, they elect a new one, which takes about a second altogether.
+  Requests wait during that time; those that ran on the failed node itself are
+  repeated by S3 clients.
 - When a node returns, it catches up and receives the copies it missed.
 
 | Nodes | May fail | Usable space |

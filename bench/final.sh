@@ -2,6 +2,7 @@
 # Every measurement of docs/wiki/Performance.md, one after the other (over an
 # hour). PYTHON needs boto3.
 cd "$(dirname "$0")"
+"${PYTHON:?set it to a python3 with boto3}" -c "import boto3" || exit 1
 ALL="noglobe rustfs minio garage garage-fsync seaweedfs seaweedfs-fsync"
 # One phase for every system before the next phase: what changes on the machine
 # over time then hits all of them alike.

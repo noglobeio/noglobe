@@ -38,9 +38,22 @@ an operator, but never decide on their own that data is lost.
    commit that publishes them. The leader works through the queue and copies
    chunks from any verified replica.
 
+7. **Failure detection** (added 2026-12-26). Nodes probe each other five times a
+   second. A node that leaves a probe unanswered for 0.3 seconds *and* accepts no new
+   connection either is not waited for: transfers to it are given up, reads take
+   another copy, and the missing copy goes to the repair queue. An overloaded node
+   still accepts connections, because its kernel does that. If no other node answers,
+   the fault is probably on the own side, and nobody is suspected. A request handed
+   to a leader is given up as soon as this node learns of another one.
+8. **Elections** start after 0.6 to 0.8 seconds without a sign of the leader, with
+   Pre-Vote: a node first asks whether the others miss the leader too, so one bad
+   connection does not unseat a leader that works. Four overloaded nodes with one
+   CPU and 8,000 connections started none.
+
 ## Consequences
 
-- A failed node costs one to three seconds of waiting while a leader is elected.
+- A failed node costs up to about a second of waiting (see below); it was two to
+  three before version 0.3.
 - With the majority gone, nothing is served, reads included. There is no command
   to override that yet.
 - A machine that lost its disk must not come back under its old number before it

@@ -26,6 +26,7 @@ can lose half its speed; results from before and after such a change must not be
 | `s3.js` | the k6 test: reads, writes, listings and more, each on its own |
 | `ramp.sh`, `load/` | more and more connections, until most requests fail or the server dies |
 | `cluster.sh` | four nodes with one CPU and 1 GiB each |
+| `failover.sh` | the longest wait of noglobe when the leader or another node dies |
 | `profile.sh`, `profile-cluster.sh` | CPU time, context switches, flushes and memory per request; call stacks with `perf` |
 | `pressure-cluster.sh`, `memory.sh` | memory of noglobe under many large uploads, and afterwards |
 | `report.mjs`, `tables.mjs` | one CSV of everything, and tables from it |
