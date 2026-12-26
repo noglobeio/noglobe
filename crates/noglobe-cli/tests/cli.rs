@@ -147,7 +147,7 @@ fn setup_does_everything_once() {
     let at = |p: &str| d.path().join(p);
     let run = |disks: &[&str], more: &[&str]| {
         let mut c = noglobe();
-        c.arg("setup").arg("--config").arg(at("noglobe.toml"));
+        c.arg("setup").arg("--config").arg(at("conf/noglobe.toml"));
         for p in disks {
             c.arg("--disk").arg(at(p));
         }
@@ -169,7 +169,10 @@ fn setup_does_everything_once() {
     ] {
         let (ok, text) = run(disks, more);
         assert!(!ok && text.contains(why), "{text}");
-        assert!(!at("noglobe.toml").exists() && !at("d1").exists(), "{text}");
+        assert!(
+            !at("conf/noglobe.toml").exists() && !at("d1").exists(),
+            "{text}"
+        );
     }
 
     let (ok, text) = run(
@@ -178,14 +181,14 @@ fn setup_does_everything_once() {
     );
     assert!(ok, "{text}");
     assert!(text.contains("Generated root password"), "{text}");
-    let config = noglobe_server::Config::load(&at("noglobe.toml")).unwrap();
+    let config = noglobe_server::Config::load(&at("conf/noglobe.toml")).unwrap();
     assert_eq!(config.disks.len(), 2);
     assert!(config.auth.console_without_tls);
-    assert!(at("master.key").exists());
+    assert!(at("conf/master.key").exists());
 
-    let before = std::fs::read(at("noglobe.toml")).unwrap();
+    let before = std::fs::read(at("conf/noglobe.toml")).unwrap();
     let (ok, text) = run(&["d3"], &[]);
     assert!(!ok && text.contains("noglobe.toml"), "{text}");
-    assert_eq!(std::fs::read(at("noglobe.toml")).unwrap(), before);
+    assert_eq!(std::fs::read(at("conf/noglobe.toml")).unwrap(), before);
     assert!(!at("d3").exists());
 }

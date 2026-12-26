@@ -31,6 +31,8 @@ The setup prints the password of the user `root` once. Write it down.
 
 ## 2. Sign in
 
+The S3 API and the web console are both on port 9000.
+
 Open <http://localhost:9000>, sign in as `root`, and set up two-factor authentication
 with an authenticator app when asked. Keep the recovery codes.
 

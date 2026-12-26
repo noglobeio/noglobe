@@ -93,6 +93,16 @@ journalctl -u noglobed -f        # its log
 
 Open <http://localhost:9000> and sign in as `root`.
 
+### Ports
+
+| Port | |
+|---|---|
+| **9000** | S3 API and web console |
+| 9001 | health and metrics, on this machine only |
+| 9100 | between the nodes of a cluster |
+
+More about them: [Ports and addresses](Configuration.md#ports-and-addresses).
+
 ### Reach it from other machines
 
 Without a certificate noglobe listens on localhost only. With one, for example from

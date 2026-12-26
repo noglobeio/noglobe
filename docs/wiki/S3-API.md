@@ -1,6 +1,9 @@
 # S3 API
 
-Address: the `[s3]` listener, path style only (`https://host/BUCKET/KEY`).
+**Endpoint:** `http://HOST:9000`, or `https://` with a [certificate](Configuration.md#tls). The port is
+`[s3] listen` in the configuration; [all ports](Configuration.md#ports-and-addresses). The region is
+`us-east-1` unless you change it. Path style only (`https://host/BUCKET/KEY`).
+
 What is not listed here is answered with `501 NotImplemented`; noglobe never
 accepts a setting and then ignores it.
 

@@ -32,6 +32,24 @@ public_url = "https://storage.example.com"
 format = "text"                  # or "json"
 ```
 
+## Ports and addresses
+
+| Port | What | Who needs it | Setting |
+|---|---|---|---|
+| **9000** | **S3 API**, at `http://HOST:9000`: the endpoint for tools and applications | clients | `[s3] listen` |
+| 9000 | Web console, at `/_noglobe/console/`; browsers get there from `/` | people | the same |
+| 9000 | Console API, at `/_noglobe/v1/` | your scripts for users and settings | the same |
+| 9001 | Health and [metrics](Monitoring.md), without sign-in | your monitoring only | `[admin] listen` |
+| 9100 | Traffic between the nodes of a [cluster](Cluster.md#network-and-firewall), with certificates of its own | the other nodes only | `[cluster] listen` |
+
+The S3 API and the console share one port, so a firewall needs one rule and a proxy one
+address. All ports can be changed. For the usual HTTPS port, put a [proxy](#behind-a-reverse-proxy)
+in front, or publish it with Docker (`-p 443:9000`). With `listen = "0.0.0.0:9000"` the server can be
+reached from other machines; the default is this machine only.
+
+To keep the console away from the internet while the S3 API stays public, let the proxy
+refuse `/_noglobe/`. No S3 request uses that path.
+
 ## `[s3]`
 
 | Setting | Default | Meaning |
@@ -144,6 +162,45 @@ server {
     }
 }
 ```
+
+### The API and the console under different names
+
+Everything of the console, its pages and its API, is below `/_noglobe/`, and no S3 request
+uses that path. So one port is enough for two names, each with rules of its own. Here
+applications use `s3.example.com`, and the console is open to the office network only:
+
+```nginx
+# /etc/nginx/conf.d/noglobe.conf
+proxy_http_version 1.1;
+proxy_set_header Host $http_host;
+proxy_set_header Connection "";
+proxy_request_buffering off;
+proxy_buffering off;
+proxy_read_timeout 300s;
+client_max_body_size 0;
+ssl_certificate     /etc/nginx/tls/example.com.crt;
+ssl_certificate_key /etc/nginx/tls/example.com.key;
+
+server {                                   # the S3 API
+    listen 443 ssl;
+    server_name s3.example.com;
+    location /_noglobe/ { return 404; }
+    location / { proxy_pass http://127.0.0.1:9000; }
+}
+
+server {                                   # the web console and its API
+    listen 443 ssl;
+    server_name console.example.com;
+    allow 192.0.2.0/24;                    # who may open it
+    deny all;
+    location = / { return 302 /_noglobe/console/; }
+    location /_noglobe/ { proxy_pass http://127.0.0.1:9000; }
+    location / { return 404; }
+}
+```
+
+In `noglobe.toml`, set `public_url = "https://console.example.com"` under `[auth]` for single
+sign-on. For several nodes, name them in an `upstream` block and use that in `proxy_pass`.
 
 noglobe does not trust `X-Forwarded-For`. Behind a proxy, `aws:SourceIp` in
 policies and the per-address sign-in limit see the proxy's address.

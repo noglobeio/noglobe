@@ -55,6 +55,7 @@ sudo -u noglobe noglobe setup --disk /var/lib/noglobe/disk1        # prints the 
 sudo systemctl enable --now noglobed
 ```
 
+Port 9000 has both the S3 API and the web console ([all ports](docs/wiki/Configuration.md#ports-and-addresses)).
 Open <http://localhost:9000>, sign in as `root`, create an access key, and use any S3 tool:
 
 ```sh

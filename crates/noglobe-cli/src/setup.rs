@@ -3,7 +3,7 @@
 use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::net::SocketAddr;
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, bail};
@@ -111,6 +111,14 @@ impl Args {
                     d.display()
                 );
             }
+        }
+        if let Some(dir) = self.config.parent().filter(|d| !d.as_os_str().is_empty()) {
+            // The master key will be in it too.
+            fs::DirBuilder::new()
+                .recursive(true)
+                .mode(0o700)
+                .create(dir)
+                .with_context(|| format!("creating {}", dir.display()))?;
         }
         let mut file = OpenOptions::new()
             .write(true)

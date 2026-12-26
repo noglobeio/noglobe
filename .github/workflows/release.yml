@@ -1,5 +1,6 @@
-# A tag such as v0.4.0 makes a release: packages for both architectures and the
-# image. Needs the secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN.
+# A tag such as v0.4.0 makes a release: packages for Linux and macOS, and the
+# image if the secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN exist. If there is
+# a release for the tag already, nothing happens.
 name: Release
 on:
   push:
@@ -7,30 +8,73 @@ on:
 permissions:
   contents: write
 jobs:
-  release:
+  check:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    outputs:
+      needed: ${{ steps.exists.outputs.needed }}
     steps:
       - uses: actions/checkout@v4
         with:
           persist-credentials: false
       - name: The tag must match the version
         run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+      - id: exists
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1
+          then echo "needed=false"; else echo "needed=true"; fi >> "$GITHUB_OUTPUT"
+  macos:
+    needs: check
+    if: needs.check.outputs.needed == 'true'
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: npm ci && npm run -s build
+        working-directory: crates/noglobe-console/web
+      - run: mkdir -p "dist/${GITHUB_REF_NAME#v}" && bash packaging/build-macos.sh arm64 amd64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*/noglobe-*-darwin-*.tar.gz
+  release:
+    needs: [check, macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - run: bash packaging/build.sh amd64 arm64
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos
+          path: macos
       - name: Create the release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: >
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag
-          --title "noglobe ${GITHUB_REF_NAME#v}" --generate-notes
-          "dist/${GITHUB_REF_NAME#v}"/noglobe-* "dist/${GITHUB_REF_NAME#v}/SHA256SUMS"
+        run: |
+          out="dist/${GITHUB_REF_NAME#v}"
+          find macos -name '*.tar.gz' -exec cp {} "$out/" \;
+          (cd "$out" && sha256sum noglobe-* > SHA256SUMS)
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title "noglobe ${GITHUB_REF_NAME#v}" --generate-notes "$out"/noglobe-* "$out/SHA256SUMS"
       - uses: docker/setup-qemu-action@v3
+        if: env.DOCKERHUB_USERNAME != ''
       - uses: docker/setup-buildx-action@v3
+        if: env.DOCKERHUB_USERNAME != ''
       - uses: docker/login-action@v3
+        if: env.DOCKERHUB_USERNAME != ''
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
       - name: Push the image
+        if: env.DOCKERHUB_USERNAME != ''
         run: >
           docker buildx build --push --platform linux/amd64,linux/arm64
           --build-arg "VERSION=${GITHUB_REF_NAME#v}"

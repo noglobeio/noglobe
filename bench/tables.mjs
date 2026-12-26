@@ -1,6 +1,6 @@
 // Tables from results/report.csv: printed, or with --write put into
-// docs/wiki/Performance.md between <!-- table:NAME --> and <!-- end -->.
-import { readFileSync, writeFileSync } from "node:fs";
+// docs/wiki/Performance.md and others between <!-- table:NAME --> and <!-- end -->.
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
 const rows = readFileSync(new URL("results/report.csv", import.meta.url), "utf8").trim().split("\n");
 const parse = (l) => [...l.matchAll(/("(?:[^"]|"")*"|[^,]*)(?:,|$)/g)].map((m) => m[1].replace(/^"|"$/g, "")).slice(0, 18);
 const [head, ...data] = rows.map(parse);
@@ -45,9 +45,19 @@ for (const [op, s] of uniq(all.filter((r) => r.test === "limit").map((r) => `${r
     return `${n(r.requests_per_second)}<br>${n(r.mean_ms)} ms${failed >= 0.05 ? `<br>${n(failed)} % failed` : ""}`.replaceAll(" ", "\u00a0");
   })]));
 }
+// Runs of filesystems.sh: the mean of all runs, and how far it is from ext4.
+const FS = new URL("results/filesystems.jsonl", import.meta.url);
+if (existsSync(FS)) {
+  const runs = readFileSync(FS, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  const bytes = (b) => (b >= 1048576 ? `${b / 1048576} MiB` : `${b / 1024} KiB`);
+  const step = (r) => `${r.op.toUpperCase()} ${size(bytes(r.size))}, ${r.connections}`;
+  const systems = uniq(runs.map((r) => r.system));
+  const mean = (s, k) => { const v = runs.filter((r) => r.system === s && step(r) === k).map((r) => r.rps); return v.reduce((a, b) => a + b, 0) / v.length; };
+  tables.filesystems = table(["Requests/s", ...systems], uniq(runs.map(step)).map((k) => [k, ...best(systems.map((s) => mean(s, k)))]));
+}
 if (process.argv.includes("--write")) {
   const used = new Set();
-  for (const name of ["../docs/wiki/Performance.md", "../README.md"]) {
+  for (const name of ["../docs/wiki/Performance.md", "../docs/wiki/Disks-and-file-systems.md", "../README.md"]) {
   const file = new URL(name, import.meta.url);
   const text = readFileSync(file, "utf8").replace(/<!-- table:(\S+) -->[^]*?<!-- end -->/g, (_, name) => {
     if (!tables[name]) throw new Error(`no table ${name}`);

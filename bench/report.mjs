@@ -35,7 +35,7 @@ steps("cluster-kill.jsonl", "4 nodes", "one node killed");
 
 for (const l of lines("ab.txt")) {
   const m = /^(\S+)\s+(\S+)\s+(\d+) B\s+c=(\d+)\s+([\d.]+) req\/s\s+mean\s+([\d.]+) ms\s+p50\s+(\d+) ms\s+p99\s+(\d+) ms\s+bad (\d+)\s+flushes\/req ([\d.]+)/.exec(l);
-  if (m) rows.push(["1 node", "speed (noglobe 0.2)", "ApacheBench", m[1], m[2].toUpperCase(), size(+m[3]), m[4], num(m[5]), num((m[5] * m[3]) / 1048576), num(m[6], 2), m[7], "", m[8], "", "", +m[9] ? `bad answers: ${m[9]}` : "", "yes", m[10]]);
+  if (m) rows.push(["1 node", "speed", "ApacheBench", m[1], m[2].toUpperCase(), size(+m[3]), m[4], num(m[5]), num((m[5] * m[3]) / 1048576), num(m[6], 2), m[7], "", m[8], "", "", +m[9] ? `bad answers: ${m[9]}` : "", "yes", m[10]]);
 }
 const cell = (v) => (/[",\n]/.test(String(v)) ? `"${String(v).replaceAll('"', '""')}"` : v);
 writeFileSync(`${dir}report.csv`, `${[COLUMNS, ...rows].map((r) => r.map(cell).join(",")).join("\n")}\n`);
