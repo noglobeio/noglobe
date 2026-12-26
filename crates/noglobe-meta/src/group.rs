@@ -181,6 +181,10 @@ impl MetaGroup {
             election_timeout_max: cfg.election_timeout_max_ms,
             snapshot_policy: SnapshotPolicy::Never,
             max_in_snapshot_log_to_keep: cfg.keep_after_snapshot,
+            // Ask first whether the others miss the leader too. A node that is
+            // merely slow or cut off then does not end a working leadership,
+            // which allows short timeouts.
+            enable_pre_vote: Some(true),
             ..Default::default()
         }
         .validate()
@@ -198,6 +202,12 @@ impl MetaGroup {
         // failed leader the election itself comes on top.
         let rounds = if forward.is_some() { 5 } else { 2 };
         let lease_wait = Duration::from_millis(cfg.election_timeout_max_ms.saturating_mul(rounds));
+        let lease_wait = if forward.is_some() {
+            // Several elections in a row may fail.
+            lease_wait.max(Duration::from_secs(8))
+        } else {
+            lease_wait
+        };
         let (barriers, rx) = mpsc::unbounded_channel();
         let group = Self {
             id,
@@ -310,7 +320,11 @@ impl MetaGroup {
         loop {
             let leader = self.leader();
             let reply = match (leader, &self.forward) {
-                (Some(l), Some(f)) if l != self.id => f.write(l, cmd.clone()).await,
+                (Some(l), Some(f)) if l != self.id => {
+                    let lost = || Reply::Failed("the leader was lost while writing".into());
+                    let answer = while_leading(&self.raft, l, f.write(l, cmd.clone()));
+                    answer.await.unwrap_or_else(lost)
+                }
                 _ => self.write_here(&cmd).await,
             };
             let failure = match reply {
@@ -410,6 +424,28 @@ async fn barrier_here(id: RaftNodeId, raft: &MetaRaft) -> Reply<Barrier> {
     }
 }
 
+/// The answer of `leader`, or `None` as soon as this member knows that it leads
+/// no longer: a machine that failed never answers.
+async fn while_leading<T>(
+    raft: &MetaRaft,
+    leader: RaftNodeId,
+    answer: impl Future<Output = T>,
+) -> Option<T> {
+    let mut metrics = raft.metrics();
+    let deposed = async {
+        while metrics.borrow_watched().current_leader == Some(leader) {
+            if metrics.changed().await.is_err() {
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    tokio::select! {
+        biased;
+        r = answer => Some(r),
+        () = deposed => None,
+    }
+}
+
 /// Serves read barriers in rounds: all reads that wait when a round starts
 /// share it. A read never joins a round that began before it, because that
 /// round may have missed a write that completed in between.
@@ -428,7 +464,10 @@ async fn barrier_rounds(
         let result = loop {
             let leader = raft.metrics().borrow_watched().current_leader;
             let reply = match (leader, &forward) {
-                (Some(l), Some(f)) if l != id => f.barrier(l).await,
+                (Some(l), Some(f)) if l != id => {
+                    let answer = while_leading(&raft, l, f.barrier(l)).await;
+                    answer.unwrap_or(Reply::NotLeader)
+                }
                 _ => barrier_here(id, &raft).await,
             };
             let failure = match reply {

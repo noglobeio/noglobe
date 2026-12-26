@@ -50,7 +50,11 @@ const CLUSTER_HEADER: &str = "x-noglobe-cluster";
 const ALIVE: Duration = Duration::from_secs(4);
 /// For log entries, which the follower flushes before it answers.
 const APPEND_TIMEOUT: Duration = Duration::from_secs(1);
-const PROBE_EVERY: Duration = Duration::from_secs(1);
+const PROBE_EVERY: Duration = Duration::from_millis(200);
+/// A node that neither answers a probe nor accepts a connection, each within
+/// this time, is not waited for while others can do the work. A node that is
+/// merely overloaded still accepts connections: its kernel does that.
+const SILENCE: Duration = Duration::from_millis(300);
 /// Longest wait for a peer to accept or return one piece of payload.
 pub const IO_TIMEOUT: Duration = Duration::from_secs(15);
 const MAX_RPC: usize = 80 * 1024 * 1024;
@@ -84,6 +88,8 @@ pub struct Peer {
     base: String,
     http: reqwest::Client,
     seen: RwLock<Option<Seen>>,
+    /// Does the node leave probes unanswered? See [`SILENCE`].
+    silent: tokio::sync::watch::Sender<bool>,
 }
 
 /// Resolves every name to the configured address of this one peer.
@@ -159,8 +165,40 @@ impl Peer {
         format!("{}/chunk/{disk}/{chunk}", self.base)
     }
 
+    /// `f`, given up as soon as the node stops answering probes: a connection to
+    /// a machine that lost its power would otherwise hang until a timeout.
+    async fn watched<T>(
+        &self,
+        f: impl Future<Output = Result<T, CallError>>,
+    ) -> Result<T, CallError> {
+        let mut silent = self.silent.subscribe();
+        tokio::select! {
+            biased;
+            r = f => r,
+            Ok(_) = silent.wait_for(|s| *s) => {
+                Err(CallError::Transport(self.id, "it stopped answering".into()))
+            }
+        }
+    }
+
     /// Verified bytes of a chunk, in the pieces in which they arrived.
+    /// `patient` if there is no other place to read them from.
     pub async fn read_chunk(
+        &self,
+        disk: DiskId,
+        chunk: ChunkId,
+        (offset, len): (u64, u64),
+        patient: bool,
+    ) -> Result<Vec<Bytes>, CallError> {
+        let read = self.read_piece(disk, chunk, offset, len);
+        if patient {
+            read.await
+        } else {
+            self.watched(read).await
+        }
+    }
+
+    async fn read_piece(
         &self,
         disk: DiskId,
         chunk: ChunkId,
@@ -217,10 +255,12 @@ impl Peer {
         data: Bytes,
     ) -> Result<Checksum, CallError> {
         let url = self.new_chunk_url(disk, chunk);
-        let r = self
-            .send(self.http.put(url).timeout(IO_TIMEOUT).body(data))
-            .await?;
-        let bytes = r.bytes().await.map_err(|e| self.error(&e))?;
+        let put = async {
+            let r = self.http.put(url).timeout(IO_TIMEOUT).body(data);
+            let r = self.send(r).await?;
+            r.bytes().await.map_err(|e| self.error(&e))
+        };
+        let bytes = self.watched(put).await?;
         postcard::from_bytes(&bytes).map_err(|e| CallError::Transport(self.id, e.to_string()))
     }
 
@@ -254,10 +294,12 @@ impl Peer {
                 }
             });
             let url = me.new_chunk_url(disk, chunk);
-            let r = me
-                .send(me.http.put(url).body(reqwest::Body::wrap_stream(body)))
-                .await?;
-            let bytes = r.bytes().await.map_err(|e| me.error(&e))?;
+            let put = async {
+                let r = me.http.put(url).body(reqwest::Body::wrap_stream(body));
+                let r = me.send(r).await?;
+                r.bytes().await.map_err(|e| me.error(&e))
+            };
+            let bytes = me.watched(put).await?;
             Confirmed::decode(&bytes).map_err(|e| CallError::Transport(me.id, e.to_string()))
         });
         RemoteWriter {
@@ -277,13 +319,37 @@ impl Peer {
         self.last_seen().is_some_and(|d| d < ALIVE)
     }
 
+    /// Has the node answered the latest probe in time?
+    #[must_use]
+    pub fn answers(&self) -> bool {
+        !*self.silent.borrow()
+    }
+
+    fn set_silent(&self, silent: bool) {
+        let changed = self.silent.send_if_modified(|s| {
+            let changed = *s != silent;
+            *s = silent;
+            changed
+        });
+        if changed && silent {
+            tracing::warn!(node = self.id, address = %self.address, "node stopped answering");
+        } else if changed {
+            tracing::info!(node = self.id, address = %self.address, "node answers again");
+        }
+    }
+
     #[must_use]
     pub fn last_seen(&self) -> Option<Duration> {
         let seen = self.seen.read().ok()?;
         seen.as_ref().map(|s| s.at.elapsed())
     }
 
-    async fn probe(&self) {
+    async fn accepts(&self) -> bool {
+        let c = tokio::net::TcpStream::connect(&self.address);
+        matches!(tokio::time::timeout(SILENCE, c).await, Ok(Ok(_)))
+    }
+
+    async fn probe(&self) -> bool {
         let r = self
             .call::<_, NodeInfo>("/node", &(), Duration::from_secs(2))
             .await;
@@ -299,11 +365,16 @@ impl Peer {
                 if !was {
                     tracing::info!(node = self.id, address = %self.address, "node is reachable");
                 }
+                true
             }
             Ok(info) => {
                 tracing::warn!(expected = self.id, got = info.id, address = %self.address, "a different node answers at this address");
+                false
             }
-            Err(e) => tracing::debug!(node = self.id, error = %e, "node probe failed"),
+            Err(e) => {
+                tracing::debug!(node = self.id, error = %e, "node probe failed");
+                false
+            }
         }
     }
 }
@@ -440,6 +511,7 @@ impl Cluster {
                 base: format!("https://{}:{port}", node_name(p.id)),
                 http,
                 seen: RwLock::new(None),
+                silent: tokio::sync::watch::Sender::new(false),
             };
             peers.insert(p.id, Arc::new(peer));
         }
@@ -460,9 +532,38 @@ impl Cluster {
 
     /// Keep the view of the peers current. Runs until the task is dropped.
     pub async fn watch(self: Arc<Self>) {
+        futures_util::future::join_all(self.peers.values().map(|p| self.watch_peer(p))).await;
+    }
+
+    async fn watch_peer(&self, peer: &Peer) {
         loop {
-            futures_util::future::join_all(self.peers.values().map(|p| p.probe())).await;
+            let mut probe = std::pin::pin!(peer.probe());
+            let answered = match tokio::time::timeout(SILENCE, &mut probe).await {
+                Ok(r) => r,
+                Err(_) => {
+                    if !peer.accepts().await {
+                        self.suspect(peer);
+                    }
+                    probe.await
+                }
+            };
+            if answered {
+                peer.set_silent(false);
+            } else if !peer.is_alive() || !peer.accepts().await {
+                self.suspect(peer);
+            }
             tokio::time::sleep(PROBE_EVERY).await;
+        }
+    }
+
+    /// If no other node answers either, the fault is probably on this side.
+    fn suspect(&self, peer: &Peer) {
+        if peer.info().is_none() {
+            return; // not started yet
+        }
+        let mut others = self.peers.values().filter(|p| p.id != peer.id);
+        if others.any(|p| p.answers()) {
+            peer.set_silent(true);
         }
     }
 
@@ -736,13 +837,16 @@ impl Cluster {
     }
 }
 
-/// Timers for a group whose members are separate machines.
+/// Timers for a group whose members are separate machines. A leader is replaced
+/// after 0.6 to 0.8 seconds of silence. An overloaded leader is not affected
+/// (heartbeats wait for no disk), and a node with a bad connection asks the
+/// others first (Pre-Vote).
 #[must_use]
 pub fn group_config() -> GroupConfig {
     GroupConfig {
-        heartbeat_ms: 150,
-        election_timeout_min_ms: 900,
-        election_timeout_max_ms: 1800,
+        heartbeat_ms: 100,
+        election_timeout_min_ms: 200,
+        election_timeout_max_ms: 400,
         ..GroupConfig::default()
     }
 }

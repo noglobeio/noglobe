@@ -247,8 +247,10 @@ pub fn candidates(state: &AppState, chunk: ChunkId, spread: FailureDomainLevel) 
         }
     }
     all.retain(|(d, ..)| !lost.contains(d));
-    all.sort_by_cached_key(|(d, ..)| {
-        *blake3::hash(&[&chunk.as_bytes()[..], d.as_bytes()].concat()).as_bytes()
+    all.sort_by_cached_key(|(d, _, place)| {
+        let silent = matches!(place, Place::There(p) if !p.answers());
+        let hash = blake3::hash(&[&chunk.as_bytes()[..], d.as_bytes()].concat());
+        (silent, *hash.as_bytes())
     });
     let (mut first, mut rest) = (Vec::new(), Vec::new());
     for (disk, node, place) in all {
@@ -1861,10 +1863,11 @@ async fn read_file(
     chunk: ChunkId,
     f: File,
     len: u64,
+    patient: bool,
 ) -> Result<Vec<Bytes>, String> {
     match locate(state, f.disk).ok_or("the disk cannot be reached")? {
         Place::There(peer) => {
-            let r = peer.read_chunk(f.disk, chunk, f.at, len).await;
+            let r = peer.read_chunk(f.disk, chunk, (f.at, len), patient).await;
             r.map_err(|e| e.to_string())
         }
         Place::Here(i) => {
@@ -1889,7 +1892,7 @@ async fn read_file(
 fn nearness(state: &AppState, disk: DiskId) -> u8 {
     match locate(state, disk) {
         Some(Place::Here(_)) => 0,
-        Some(Place::There(p)) if p.is_alive() => 1,
+        Some(Place::There(p)) if p.answers() && p.is_alive() => 1,
         Some(Place::There(_)) => 2,
         None => 3,
     }
@@ -1912,13 +1915,13 @@ async fn read_piece(
 ) -> Result<Vec<Bytes>, S3Error> {
     let id = p.chunk.chunk_id;
     let mut files = p.files();
+    files.retain(|f| !has_failed(failed, id, f.disk));
     files.sort_by_cached_key(|f| nearness(state, f.disk));
-    for f in files {
+    let mut files = files.into_iter();
+    while let Some(f) = files.next() {
         let disk = f.disk;
-        if has_failed(failed, id, disk) {
-            continue;
-        }
-        match read_file(state, id, f, p.len).await {
+        let last = files.len() == 0 && p.code.is_none();
+        match read_file(state, id, f, p.len, last).await {
             Ok(b) => return Ok(b),
             Err(e) => {
                 tracing::error!(error = %e, disk_id = %disk, chunk_id = %id, "cannot read a chunk file");
@@ -1967,13 +1970,14 @@ async fn restore_unit(
         if round.is_empty() {
             return Err(internal(format!("too few readable shards of chunk {id}")));
         }
+        let last = others.len() == 0;
         let reads = round.into_iter().map(|(i, s)| async move {
             let f = File {
                 disk: s.target.disk_id,
                 at: stripe.at,
                 whole: (*shard_len, s.digest.clone()),
             };
-            (i, f.disk, read_file(state, id, f, stripe.unit).await)
+            (i, f.disk, read_file(state, id, f, stripe.unit, last).await)
         });
         for (i, disk, r) in futures_util::future::join_all(reads).await {
             match r {
