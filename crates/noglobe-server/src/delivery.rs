@@ -15,7 +15,7 @@ use futures_util::{FutureExt, StreamExt};
 use noglobe_core::bucket::TAGGING;
 use noglobe_core::checksum::Checksum;
 use noglobe_core::manifest::{
-    ObjectData, ObjectVersion, SEALED_KEY, VersionBody, VersioningState, plain_len,
+    EXPIRES_AT, ObjectData, ObjectVersion, SEALED_KEY, VersionBody, VersioningState, plain_len,
 };
 use noglobe_core::name::BucketName;
 use noglobe_core::time::Timestamp;
@@ -726,7 +726,7 @@ async fn send_tags(
 }
 
 /// Headers that describe the object at the other server.
-fn describe(d: &ObjectData) -> Headers {
+fn describe(d: &ObjectData, now: i64) -> Headers {
     let mut h: Headers = vec![(REPLICA.into(), "REPLICA".into())];
     if let Some(t) = &d.content_type {
         h.push(("content-type".into(), t.clone()));
@@ -735,6 +735,11 @@ fn describe(d: &ObjectData) -> Headers {
         match k.as_str() {
             SEALED_KEY => h.push(("x-amz-server-side-encryption".into(), "AES256".into())),
             REPLICA => {}
+            // Understood by noglobe; other servers keep the copy.
+            EXPIRES_AT => {
+                let left = v.parse::<i64>().unwrap_or(0) - now;
+                h.push((crate::s3::EXPIRES_IN.into(), left.max(60).to_string()));
+            }
             TAGGING => h.push((k.clone(), v.clone())),
             _ => h.push((k.clone(), v.clone())),
         }
@@ -772,7 +777,7 @@ async fn send_object(
     let parts = &d.manifest.parts;
     let multipart = d.etag.contains('-') && !parts.is_empty();
     if !multipart {
-        let mut h = describe(d);
+        let mut h = describe(d, now);
         if let Some(p) = parts.first() {
             h.push(md5(&p.md5));
         }
@@ -786,7 +791,7 @@ async fn send_object(
             Method::POST,
             key,
             &[("uploads", "")],
-            describe(d),
+            describe(d, now),
             None,
             now,
         )

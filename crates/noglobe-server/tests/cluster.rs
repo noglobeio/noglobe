@@ -590,3 +590,41 @@ async fn strangers_cannot_talk_to_the_cluster_port() {
         n.stop().await;
     }
 }
+
+/// Every node refuses an object whose time is over, also before the leader has
+/// deleted it, and afterwards nothing of it is left on any of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 8)]
+async fn an_object_ends_on_every_node() {
+    let lab = Lab::new().await;
+    let (n1, n2, n3) = tokio::join!(lab.start(1), lab.start(2), lab.start(3));
+    let nodes = [&n1, &n2, &n3];
+    let root = key(&n1.state, "root", None).await;
+    root.put("/bkt", b"").await;
+    let body = data(100_000);
+    let h = [("x-noglobe-expires-in", "60")];
+    let r = on(&root, &n2).send("PUT", "/bkt/a", &h, &body).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    for n in nodes {
+        assert!(on(&root, n).get("/bkt/a").await.body == body);
+        n.state.clock.advance_secs(61);
+    }
+    for n in nodes {
+        assert_eq!(on(&root, n).get("/bkt/a").await.code(), "NoSuchKey");
+    }
+    eventually("the leader deletes it", async || {
+        for n in nodes {
+            let _ = noglobe_server::lifecycle::end_objects(&n.state).await;
+        }
+        let (b, k) = (
+            BucketName::new("bkt").unwrap(),
+            ObjectKey::new("a").unwrap(),
+        );
+        let left = n1.state.meta.read(move |v| v.current_seq(&b, &k)).await;
+        matches!(left, Ok(None))
+    })
+    .await;
+    drop(root);
+    for n in [n1, n2, n3] {
+        n.stop().await;
+    }
+}

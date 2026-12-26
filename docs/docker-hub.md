@@ -2,7 +2,7 @@
 
 [noglobe](https://noglobe.io) is open-source object storage written in Rust. It speaks the S3 API, runs as **one server or as a cluster**, and brings its web console in the same program and on the same port.
 
-- **S3 API:** multipart uploads, versions, object lock, lifecycle rules, presigned URLs, policies, encryption, notifications
+- **S3 API:** multipart uploads, versions, object lock, lifecycle rules, presigned URLs, files that expire, policies, encryption, notifications
 - **Durable:** a write is confirmed when it is safely on disk; checksums on everything; copies and erasure coding
 - **Cluster:** three to seven nodes, strictly consistent, every node answers every request
 - **Web console:** buckets, files with preview, sharing links, users, groups, policies, access keys, cluster
@@ -14,7 +14,7 @@
 
 | Tag | Meaning |
 |---|---|
-| `0.4.0` | This version; does not change. Use it in production |
+| `0.5.0` | This version; does not change. Use it in production |
 | `latest` | The newest version |
 
 Architectures: `linux/amd64`, `linux/arm64`. Base: Debian slim. [Dockerfile](https://github.com/noglobeio/noglobe/blob/main/Dockerfile)
@@ -25,7 +25,7 @@ Set it up once. This prints the password of `root`, only this one time:
 
 ```sh
 docker run --rm -v noglobe-config:/etc/noglobe -v noglobe-data:/data \
-  --entrypoint noglobe noglobe/noglobe:0.4.0 \
+  --entrypoint noglobe noglobe/noglobe:0.5.0 \
   setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls
 ```
 
@@ -34,7 +34,7 @@ Start it:
 ```sh
 docker run -d --name noglobe --init --restart unless-stopped --stop-timeout 40 \
   -p 127.0.0.1:9000:9000 \
-  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.4.0
+  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.5.0
 ```
 
 Open <http://localhost:9000> and sign in as `root`. The first sign-in sets up the second factor. Create an access key under **My access keys** and use any S3 client:
@@ -66,14 +66,14 @@ All files are in [deploy/compose](https://github.com/noglobeio/noglobe/tree/main
 name: noglobe-single
 services:
   noglobe:
-    image: noglobe/noglobe:0.4.0
+    image: noglobe/noglobe:0.5.0
     init: true
     restart: unless-stopped
     stop_grace_period: 40s
     ports: ["127.0.0.1:9000:9000"]
     volumes: ["config:/etc/noglobe:ro", "data:/data"]
   setup:
-    image: noglobe/noglobe:0.4.0
+    image: noglobe/noglobe:0.5.0
     profiles: ["setup"]
     entrypoint: ["noglobe", "setup", "--disk", "/data/disk1", "--listen", "0.0.0.0:9000", "--without-tls"]
     volumes: ["config:/etc/noglobe", "data:/data"]
@@ -101,14 +101,14 @@ x-disks: &disks
   - ${DISKS:-/mnt}/disk4/noglobe:/disks/4
 services:
   noglobe:
-    image: noglobe/noglobe:0.4.0
+    image: noglobe/noglobe:0.5.0
     init: true
     restart: unless-stopped
     stop_grace_period: 40s
     ports: ["127.0.0.1:9000:9000"]
     volumes: *disks
   setup:
-    image: noglobe/noglobe:0.4.0
+    image: noglobe/noglobe:0.5.0
     profiles: ["setup"]
     entrypoint: ["noglobe", "setup", "--disk", "/disks/1", "--disk", "/disks/2", "--disk", "/disks/3", "--disk", "/disks/4", "--listen", "0.0.0.0:9000", "--without-tls"]
     volumes: *disks
@@ -130,7 +130,7 @@ volumes:
 name: noglobe-https
 services:
   noglobe:
-    image: noglobe/noglobe:0.4.0
+    image: noglobe/noglobe:0.5.0
     init: true
     restart: unless-stopped
     stop_grace_period: 40s
@@ -145,7 +145,7 @@ services:
     depends_on:
       noglobe: { condition: service_healthy }
   setup:
-    image: noglobe/noglobe:0.4.0
+    image: noglobe/noglobe:0.5.0
     profiles: ["setup"]
     entrypoint: ["noglobe", "setup", "--disk", "/data/disk1", "--listen", "0.0.0.0:9000", "--without-tls"]
     volumes: ["config:/etc/noglobe", "data:/data"]
@@ -182,7 +182,7 @@ Three machines or more, one node on each, so that a machine may fail. Make the c
 name: noglobe
 services:
   noglobe:
-    image: noglobe/noglobe:0.4.0
+    image: noglobe/noglobe:0.5.0
     init: true
     restart: unless-stopped
     stop_grace_period: 40s
@@ -223,7 +223,7 @@ In a cluster, one node after the other: [Upgrades](https://noglobe.io/docs/insta
 - [Quick start](https://noglobe.io/docs/quick-start.html) · [Installation](https://noglobe.io/docs/installation.html) · [Configuration](https://noglobe.io/docs/configuration.html)
 - [Cluster](https://noglobe.io/docs/cluster.html) · [Disks and file systems](https://noglobe.io/docs/disks-and-file-systems.html) · [Limits](https://noglobe.io/docs/limits.html)
 - [Buckets and objects](https://noglobe.io/docs/buckets-and-objects.html) · [Users and policies](https://noglobe.io/docs/users-and-policies.html) · [Single sign-on](https://noglobe.io/docs/single-sign-on.html) · [Security](https://noglobe.io/docs/security.html)
-- [S3 API](https://noglobe.io/docs/s3-api.html) · [Console API](https://noglobe.io/docs/console-api.html) · [Command line](https://noglobe.io/docs/command-line.html)
+- [S3 API](https://noglobe.io/docs/s3-api.html) · [Management API](https://noglobe.io/docs/console-api.html) · [Command line](https://noglobe.io/docs/command-line.html)
 - [Monitoring](https://noglobe.io/docs/monitoring.html) · [Backup and recovery](https://noglobe.io/docs/backup-and-recovery.html) · [Performance](https://noglobe.io/docs/performance.html) · [Troubleshooting](https://noglobe.io/docs/troubleshooting.html)
 - [Kubernetes manifest](https://github.com/noglobeio/noglobe/blob/main/deploy/kubernetes/noglobe.yaml)
 

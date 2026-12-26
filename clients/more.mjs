@@ -21,16 +21,19 @@ ${x.fields.map((f) => {
   return `    /// <summary>${esc(f.note || cap(words(f.key).join(" ")))}.</summary>
     [JsonPropertyName("${f.key}")]
     public ${f.optional ? "" : "required "}${T(f.type)}${f.optional ? "?" : ""} ${name} { get; init; }`.replace("..</", ".</");
-}).join("\n\n")}
+}).join("\n\n")}${x.fields.some((f) => ["secret_key", "client_secret"].includes(f.key)) ? `
+
+    /// <summary>The first field only: a secret must not get into a log.</summary>
+    public override string ToString() => $"${x.name} {{ ${pascal(x.fields[0].key)} = {${pascal(x.fields[0].key)}} }}";` : ""}
 }`;
   const fn = (c) => {
     const must = c.args.filter((a) => !a.optional), may = c.args.filter((a) => a.optional);
-    const p = [...c.inPath.map((x) => `string ${arg(x)}`), ...(c.sends ? ["Stream data"] : []), ...must.map((a) => `${T(a.type)}${a.type.optional ? "?" : ""} ${arg(a.key)}`), ...may.map((a) => `${T(a.type)}? ${arg(a.key)} = null`), "CancellationToken cancel = default"];
-    const out = c.receives ? "Stream" : c.response ? T(c.response) : null;
+    const p = [...c.inPath.map((x) => `string ${arg(x)}`), ...must.map((a) => `${T(a.type)}${a.type.optional ? "?" : ""} ${arg(a.key)}`), ...may.map((a) => `${T(a.type)}? ${arg(a.key)} = null`), "CancellationToken cancel = default"];
+    const out = c.response ? T(c.response) : null;
     const at = c.inPath.length ? `Path("${c.path}", ${c.inPath.map(arg).join(", ")})` : `"${c.path}"`;
     const q = query(c).length ? ` + Query(${query(c).map((a) => `("${a.key}", ${arg(a.key)})`).join(", ")})` : "";
     const b = c.hasBody ? `Body(${body(c).map((a) => `("${a.key}", ${arg(a.key)})`).join(", ")})` : "null";
-    const run = c.receives ? `OpenAsync("${c.method}", ${at}${q}, cancel)` : c.sends ? `SendAsync<${out}>("${c.method}", ${at}${q}, data, cancel)` : `CallAsync${out ? `<${out}>` : ""}("${c.method}", ${at}${q}, ${b}, cancel)`;
+    const run = `CallAsync${out ? `<${out}>` : ""}("${c.method}", ${at}${q}, ${b}, cancel)`;
     return `    /// <summary>${esc(c.summary)}.</summary>
     public Task${out ? `<${out}>` : ""} ${pascal(c.name)}Async(${p.join(", ")}) =>
         ${run};`;
@@ -44,7 +47,7 @@ namespace Noglobe;
 
 ${types.map(type).join("\n\n")}
 
-public sealed partial class NoglobeClient
+public sealed partial class NoglobeAdmin
 {
 ${calls.map(fn).join("\n\n")}
 }
@@ -73,14 +76,14 @@ ${x.fields.map((f) => `        case ${name(f.key)} = "${f.key}"`).join("\n")}
   const fn = (c) => {
     const must = c.args.filter((a) => !a.optional), may = c.args.filter((a) => a.optional);
     // Names in the path come without a label, like in the other libraries.
-    const p = [...c.inPath.map((x) => `_ ${name(x)}: String`), ...(c.sends ? ["data: Payload"] : []), ...must.map((a) => `${name(a.key)}: ${T(a.type)}`), ...may.map((a) => `${name(a.key)}: ${T(a.type)}? = nil`)];
-    const out = c.receives ? "URL" : c.response ? T(c.response) : null;
+    const p = [...c.inPath.map((x) => `_ ${name(x)}: String`), ...must.map((a) => `${name(a.key)}: ${T(a.type)}`), ...may.map((a) => `${name(a.key)}: ${T(a.type)}? = nil`)];
+    const out = c.response ? T(c.response) : null;
     const at = c.inPath.length ? `Self.path("${c.path}", ${c.inPath.map(name).join(", ")})` : `"${c.path}"`;
     const q = query(c).length ? `[${query(c).map((a) => `("${a.key}", ${a.optional ? `${name(a.key)}.map { "\\($0)" }` : `"\\(${name(a.key)})"`})`).join(", ")}]` : "[]";
     const b = c.hasBody ? (body(c).length ? `[${body(c).map((a) => `"${a.key}": ${name(a.key)}`).join(", ")}]` : "[:]") : "nil";
-    const run = c.receives ? `download("${c.method}", ${at}, ${q})` : c.sends ? `upload("${c.method}", ${at}, ${q}, data)` : `call${out ? "" : "Empty"}("${c.method}", ${at}, ${q}, ${b})`;
+    const run = `call${out ? "" : "Empty"}("${c.method}", ${at}, ${q}, ${b})`;
     return `    /// ${c.summary}.
-${c.receives ? "    /// The result is a temporary file: move or delete it.\n" : ""}    ${out && !c.receives ? "@discardableResult\n    " : ""}public func ${name(c.name)}(${p.join(", ")}) async throws${out ? ` -> ${out}` : ""} {
+    ${out ? "@discardableResult\n    " : ""}public func ${name(c.name)}(${p.join(", ")}) async throws${out ? ` -> ${out}` : ""} {
         try await ${run}
     }`;
   };
@@ -89,7 +92,7 @@ import Foundation
 
 ${types.map(type).join("\n\n")}
 
-extension Noglobe {
+extension NoglobeAdmin {
 ${calls.map(fn).join("\n\n")}
 }
 `;
@@ -104,17 +107,15 @@ function php({ calls }, head) {
   const dict = (as, f) => (as.length ? `[${as.map((a) => `'${a.key}' => ${f(a)}`).join(", ")}]` : "[]");
   const fn = (c) => {
     const must = c.args.filter((a) => !a.optional), may = c.args.filter((a) => a.optional);
-    const p = [...c.inPath.map((x) => `string $${camel(x)}`), ...(c.sends ? ["$data"] : []), ...must.map((a) => `${O(a)} $${camel(a.key)}`), ...may.map((a) => `${O(a)} $${camel(a.key)} = null`)];
-    const known = !c.receives && c.response;
-    const out = c.receives ? null : known ? "array" : "void";
+    const arg = (a) => `${T(a.type) === "string" && /(password|secret)$/.test(a.key) ? "#[\\SensitiveParameter] " : ""}${O(a)} $${camel(a.key)}`;
+    const p = [...c.inPath.map((x) => `string $${camel(x)}`), ...must.map(arg), ...may.map((a) => `${arg(a)} = null`)];
+    const out = c.response ? "array" : "void";
     const run = [`'${c.method}'`, `$this->path('${c.path}'${c.inPath.map((x) => `, $${camel(x)}`).join("")})`, dict(query(c), (a) => `$${camel(a.key)}`)];
-    if (c.receives) run.push("null", "null", "true");
-    else if (c.sends) run.push("null", "$data");
-    else if (c.hasBody) run.push(dict(body(c), value));
+    if (c.hasBody) run.push(dict(body(c), value));
     return `    /**
-     * ${c.summary}.${c.sends ? "\n     *\n     * @param string|resource $data" : ""}${c.receives ? "\n     *\n     * @return resource a stream; close it with fclose()" : ""}
+     * ${c.summary}.
      */
-    public function ${c.name}(${p.join(", ")})${out ? `: ${out}` : ""}
+    public function ${c.name}(${p.join(", ")}): ${out}
     {
         ${out === "void" ? "" : "return "}$this->call(${run.join(", ")});
     }`;
@@ -127,7 +128,7 @@ declare(strict_types=1);
 
 namespace Noglobe;
 
-/** The calls of the API; see {@see Client}. */
+/** The calls of the API; see {@see Admin}. */
 trait Calls
 {
 ${calls.map(fn).join("\n\n")}
@@ -139,14 +140,12 @@ ${calls.map(fn).join("\n\n")}
 function ruby({ calls }, head) {
   const fn = (c) => {
     const must = c.args.filter((a) => !a.optional), may = c.args.filter((a) => a.optional);
-    const p = [...c.inPath.map(snake), ...(c.sends ? ["data"] : []), ...must.map((a) => `${snake(a.key)}:`), ...may.map((a) => `${snake(a.key)}: nil`), ...(c.receives ? ["&block"] : [])];
+    const p = [...c.inPath.map(snake), ...must.map((a) => `${snake(a.key)}:`), ...may.map((a) => `${snake(a.key)}: nil`)];
     const hash = (as) => `{ ${as.map((a) => `"${a.key}" => ${snake(a.key)}`).join(", ")} }`.replace("{  }", "{}");
     const run = [`"${c.method}"`, `path("${c.path}"${c.inPath.map((x) => `, ${snake(x)}`).join("")})`];
     if (query(c).length) run.push(`query: ${hash(query(c))}`);
     if (c.hasBody) run.push(`body: ${hash(body(c))}`);
-    if (c.sends) run.push("data: data");
-    if (c.receives) run.push("raw: true", "&block");
-    return `# ${c.summary}.${c.receives ? "\n# With a block, it gets the content piece by piece; otherwise it is returned." : ""}
+    return `# ${c.summary}.
 def ${snake(c.name)}${p.length ? `(${p.join(", ")})` : ""}
   call(${run.join(", ")})
 end`;
@@ -155,7 +154,7 @@ end`;
 
 # ${head}
 module Noglobe
-  # The calls of the API; see Client.
+  # The calls of the API; see Admin.
   module Calls
 ${calls.map((c) => lines(fn(c), "    ").replace(/^ +$/gm, "")).join("\n\n")}
   end

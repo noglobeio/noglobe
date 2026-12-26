@@ -1,9 +1,9 @@
 {
  "openapi": "3.1.0",
  "info": {
-  "title": "noglobe console API",
-  "version": "0.4.0",
-  "description": "Management API used by the web console. Applications store objects through the S3 API."
+  "title": "noglobe management API",
+  "version": "0.5.0",
+  "description": "Buckets, people, keys and the cluster. The web console uses it with a session, programs with an access key whose own policy allows it. Applications store objects through the S3 API."
  },
  "servers": [
   {
@@ -13,6 +13,9 @@
  "security": [
   {
    "session": []
+  },
+  {
+   "accessKey": []
   }
  ],
  "tags": [
@@ -314,6 +317,11 @@
     ],
     "summary": "Who is signed in, and what they may administer",
     "operationId": "getAuthSession",
+    "security": [
+     {
+      "session": []
+     }
+    ],
     "responses": {
      "2XX": {
       "description": "Success",
@@ -612,6 +620,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -684,6 +695,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -793,6 +807,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -831,6 +848,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -889,6 +909,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -947,6 +970,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -1032,6 +1058,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -1143,6 +1172,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -1204,6 +1236,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -1265,6 +1300,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -1383,6 +1421,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -1501,6 +1542,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -1560,6 +1604,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -1673,6 +1720,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -1752,6 +1802,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -1790,6 +1843,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -1830,6 +1886,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -1919,6 +1978,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -2052,6 +2114,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -2209,6 +2274,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -2428,6 +2496,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -2509,6 +2580,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -2563,6 +2637,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -2656,6 +2733,15 @@
       "schema": {
        "type": "string"
       }
+     },
+     {
+      "name": "expires_in",
+      "in": "query",
+      "required": false,
+      "description": "Seconds to keep the object, 60 to 315360000; then it is deleted. Without it, it stays",
+      "schema": {
+       "type": "string"
+      }
      }
     ],
     "requestBody": {
@@ -2673,6 +2759,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -2823,7 +2912,7 @@
     "tags": [
      "Objects"
     ],
-    "summary": "Delete keys or a whole prefix, up to 500 objects per call",
+    "summary": "Delete up to 1000 keys, or a folder: repeat it while more is true",
     "operationId": "postBucketsBucketDelete",
     "parameters": [
      {
@@ -2850,7 +2939,8 @@
           }
          },
          "prefix": {
-          "type": "string"
+          "type": "string",
+          "description": "Folder, ending in /"
          }
         }
        }
@@ -2861,11 +2951,33 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
      "2XX": {
-      "description": "Success"
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "deleted",
+          "more"
+         ],
+         "properties": {
+          "deleted": {
+           "type": "integer"
+          },
+          "more": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
      },
      "4XX": {
       "description": "Refused",
@@ -2947,6 +3059,10 @@
          },
          "overwrite": {
           "type": "boolean"
+         },
+         "expires_in": {
+          "type": "integer",
+          "description": "Seconds to keep the object"
          }
         }
        }
@@ -2957,6 +3073,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -3028,6 +3147,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -3106,6 +3228,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -3205,6 +3330,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -3323,6 +3451,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -3402,6 +3533,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -3464,6 +3598,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -3522,6 +3659,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -3562,6 +3702,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -3620,6 +3763,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -3668,6 +3814,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -3742,6 +3891,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -3854,6 +4006,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -3923,6 +4078,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -3963,6 +4121,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -4051,6 +4212,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -4130,6 +4294,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -4188,6 +4355,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -4236,6 +4406,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -4294,6 +4467,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -4342,6 +4518,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -4417,6 +4596,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -4489,6 +4671,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -4538,6 +4723,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -4648,6 +4836,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -4736,6 +4927,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -4825,6 +5019,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -4863,6 +5060,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -4911,6 +5111,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -5104,6 +5307,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -5144,6 +5350,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -5174,6 +5383,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -5222,6 +5434,9 @@
      {
       "session": [],
       "csrf": []
+     },
+     {
+      "accessKey": []
      }
     ],
     "responses": {
@@ -6307,6 +6522,12 @@
     "type": "apiKey",
     "in": "header",
     "name": "X-CSRF-Token"
+   },
+   "accessKey": {
+    "type": "apiKey",
+    "in": "header",
+    "name": "Authorization",
+    "description": "AWS Signature Version 4 for the service s3, over the full path /_noglobe/v1/…, with the SHA-256 of the body in x-amz-content-sha256. What administers people or the deployment needs a key with a policy of its own that allows the iam: or admin: action"
    }
   }
  }

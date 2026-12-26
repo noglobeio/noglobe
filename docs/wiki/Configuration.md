@@ -38,7 +38,7 @@ format = "text"                  # or "json"
 |---|---|---|---|
 | **9000** | **S3 API**, at `http://HOST:9000`: the endpoint for tools and applications | clients | `[s3] listen` |
 | 9000 | Web console, at `/_noglobe/console/`; browsers get there from `/` | people | the same |
-| 9000 | Console API, at `/_noglobe/v1/` | your scripts for users and settings | the same |
+| 9000 | Management API, at `/_noglobe/v1/` | your scripts for users and settings | the same |
 | 9001 | Health and [metrics](Monitoring.md), without sign-in | your monitoring only | `[admin] listen` |
 | 9100 | Traffic between the nodes of a [cluster](Cluster.md#network-and-firewall), with certificates of its own | the other nodes only | `[cluster] listen` |
 
@@ -144,6 +144,11 @@ Only with `mode = "distributed"`. See [Cluster](Cluster.md).
 | `[[cluster.peer]]` with `id` and `address` | Every node, this one included; the same list on every node |
 
 ## Behind a reverse proxy
+
+The proxy must pass on the `Host` header, the path and all headers unchanged, because clients sign
+them. nginx and Caddy drop headers with `_` or `.` in their name; metadata such as
+`x-amz-meta-my_name` then ends in `SignatureDoesNotMatch`. Use `-` in names of metadata, or in
+nginx `underscores_in_headers on;`.
 
 Pass the original `Host` header and do not change paths or decode them: S3
 signatures cover both. Do not limit body sizes, and turn off request buffering.

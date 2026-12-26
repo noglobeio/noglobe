@@ -39,11 +39,11 @@ single server or on a cluster of three to seven, and is an open-source alternati
 
 ```sh
 docker run --rm -v noglobe-config:/etc/noglobe -v noglobe-data:/data \
-  --entrypoint noglobe noglobe/noglobe:0.4.0 \
+  --entrypoint noglobe noglobe/noglobe:0.5.0 \
   setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls     # prints the password
 
 docker run -d --name noglobe --init --stop-timeout 40 -p 127.0.0.1:9000:9000 \
-  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.4.0
+  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.5.0
 ```
 
 **Debian, Ubuntu, RHEL, Rocky Linux, Fedora, SUSE** (x86-64 and ARM64)
@@ -70,6 +70,7 @@ Three nodes, also on one computer to try it: [cluster](docs/wiki/Cluster.md).
 | | |
 |---|---|
 | **S3 API** | Multipart uploads, presigned URLs, conditional writes, checksums, versioning, object lock, lifecycle rules, tags, CORS. Tested with the AWS CLI, boto3, the AWS SDKs for JavaScript and Go, and rclone. [All operations](docs/wiki/S3-API.md) |
+| **Files for people** | Links that open one private file without an account and end by themselves, files that the server deletes when their time is over. [Send a file to a customer](docs/wiki/Clients.md#send-a-file-to-a-customer) |
 | **Survives failures** | Three copies, or erasure coding for large objects from four nodes. Raft for the metadata, automatic failover and repair, regular checks of all stored data. [How a cluster works](docs/wiki/Cluster.md) |
 | **Consistent and durable** | A confirmed write is on stable storage and visible on every node, listings included. There is no switch to turn that off. [Details](docs/architecture/consistency-and-durability.md) |
 | **Access control** | Users, groups, service accounts and JSON policies in the AWS format, a policy simulator, OpenID Connect, two-factor sign-in, an audit log. [Users and policies](docs/wiki/Users-and-policies.md) |
@@ -129,8 +130,15 @@ once the metadata is confirmed, so there are no half-written objects.
 
 ## Client libraries
 
-Use an S3 SDK for objects. For users, policies, keys and buckets there is an
-[HTTP API](docs/wiki/Console-API.md) ([OpenAPI](docs/api/openapi.json)) with libraries for
+Store a file, keep it for 90 days, and mail a link that works for 30. The customer opens it
+without an account:
+
+```js
+await storage.upload("statements", "2026/customer-1842.pdf", pdf, { expiresIn: 90 * DAY });
+const link = await storage.createLink("statements", "2026/customer-1842.pdf", 30 * DAY);
+```
+
+The libraries also administer the storage. [All about them](docs/wiki/Clients.md). They exist for
 [JavaScript](https://github.com/noglobeio/noglobe-js),
 [Python](https://github.com/noglobeio/noglobe-python),
 [Go](https://github.com/noglobeio/noglobe-go),
@@ -139,7 +147,8 @@ Use an S3 SDK for objects. For users, policies, keys and buckets there is an
 [C#](https://github.com/noglobeio/noglobe-csharp),
 [PHP](https://github.com/noglobeio/noglobe-php),
 [Ruby](https://github.com/noglobeio/noglobe-ruby) and
-[Swift](https://github.com/noglobeio/noglobe-swift).
+[Swift](https://github.com/noglobeio/noglobe-swift). Every S3 tool and SDK works as well, and there
+is a [management API](docs/wiki/Console-API.md) ([OpenAPI](docs/api/openapi.json)).
 
 ## Take part
 

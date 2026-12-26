@@ -7,7 +7,7 @@ to a bucket on another S3 server. Both work the same way: an administrator adds 
 ## Targets
 
 On the **Targets** page of the console, or with the
-[console API](Console-API.md#notifications-and-replication):
+[management API](Console-API.md#notifications-and-replication):
 
 | Kind | Needs |
 |---|---|

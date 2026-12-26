@@ -21,12 +21,13 @@ rate limits for each key, and a separate sink for audit events (they go to the l
 
 ## 3. Authentication
 
-- AWS SigV4: `Authorization` header, query-string presign (max 7 days),
+- AWS SigV4: `Authorization` header, query-string presign (max 366 days to read, 7 to write),
   `STREAMING-AWS4-HMAC-SHA256-PAYLOAD` (per-chunk signature verified before
   the chunk is committed), `UNSIGNED-PAYLOAD`, trailing-checksum variants.
 - Signature comparison in constant time. Clock skew ≤ 15 min.
 - Region from `s3.region` config.
-- Console API: session cookie with CSRF token.
+- Management API: session cookie with CSRF token, or an access key with SigV4 over the whole
+  body (ADR-026).
 
 ## 4. Authorization
 

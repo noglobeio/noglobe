@@ -43,7 +43,8 @@ In a standalone server one restart at the end is enough.
 - [ ] Master key backed up, mode 0600, not on a data disk
 - [ ] `ca.key` stored offline
 - [ ] Root has no access keys; a second administrator exists
-- [ ] Every application has its own user or service account with the least rights
+- [ ] Every application has its own service account with the least rights
+- [ ] Links in mails live as short as the case allows, and the files behind them end too
 - [ ] Logs collected; events with target `audit` kept
 - [ ] The server runs as its own user, not as root
 - [ ] The **Security center** shows nothing under "Fix now"

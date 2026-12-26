@@ -380,6 +380,53 @@ export function Select({ label, value, onChange, options, hint, placeholder }: {
   );
 }
 
+const DAY = 86_400;
+const LIFETIMES: [number, string][] = [
+  [DAY / 24, "1 hour"],
+  [DAY, "1 day"],
+  [7 * DAY, "7 days"],
+  [30 * DAY, "30 days"],
+  [90 * DAY, "90 days"],
+  [365 * DAY, "1 year"],
+];
+
+/** How long something lasts, in seconds; null: for ever (only with `forever`), NaN: not valid. */
+export function LifetimeSelect({ label, initial, onChange, maxDays, forever, hint }: { label: string; initial: number | null; onChange: (seconds: number | null) => void; maxDays: number; forever?: string; hint?: ReactNode }) {
+  const [choice, setChoice] = useState(initial === null ? "" : String(initial));
+  const [days, setDays] = useState("60");
+  const custom = (v: string) => {
+    const n = Number(v);
+    return v.trim() && Number.isInteger(n) && n >= 1 && n <= maxDays ? n * DAY : NaN;
+  };
+  return (
+    <>
+      <Select
+        label={label}
+        value={choice}
+        onChange={(v) => {
+          setChoice(v);
+          onChange(v === "" ? null : v === "days" ? custom(days) : Number(v));
+        }}
+        options={[...(forever ? [{ value: "", label: forever }] : []), ...LIFETIMES.map(([s, l]) => ({ value: String(s), label: l })), { value: "days", label: "Another number of days" }]}
+        hint={hint}
+      />
+      {choice === "days" ? (
+        <Field
+          label="Days"
+          type="number"
+          min={1}
+          max={maxDays}
+          value={days}
+          onChange={(e) => {
+            setDays(e.target.value);
+            onChange(custom(e.target.value));
+          }}
+        />
+      ) : null}
+    </>
+  );
+}
+
 /** A text field with suggestions: any text is possible, the list helps to find it. */
 export function Combobox({ label, value, onChange, options, hint, placeholder, required, className }: { label: string; value: string; onChange: (v: string) => void; options: string[]; hint?: ReactNode; placeholder?: string; required?: boolean; className?: string }) {
   const id = useId();

@@ -61,13 +61,23 @@ async fn may_share(c: &Call, b: &BucketName, key: &str) -> ApiResult<bool> {
     let on = format!("{}/{key}", arn(b));
     let context = request_context(&c.state, &c.who.user.name, None, false);
     let user = &c.who.user;
-    allowed_s3(&c.state, user, None, Some(b), "s3:GetObject", &on, &context).await
+    allowed_s3(
+        &c.state,
+        user,
+        c.who.key_policy(),
+        Some(b),
+        "s3:GetObject",
+        &on,
+        &context,
+    )
+    .await
 }
 
 fn link_json(c: &Call, b: &BucketName, id: &str, l: &Link) -> Value {
     let user = &c.who.user;
     let mine = user.name == l.by;
-    let address = (mine || user.is_root).then(|| sharing::link_address(&c.state, b, id, l));
+    let address = (mine || (user.is_root && c.who.key.is_none()))
+        .then(|| sharing::link_address(&c.state, b, id, l));
     json!({
         "id": id,
         "key": l.key,

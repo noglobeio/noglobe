@@ -31,6 +31,10 @@ pub const SEALED_KEY: &str = "x-noglobe-sealed-key";
 /// Header of objects whose key is sealed with a key only the client has
 /// (SSE-C): the MD5 of that key, as the client names it.
 pub const CUSTOMER_KEY: &str = "x-noglobe-customer-key";
+/// When the object ends by itself: seconds since 1970, in decimal, among
+/// [`ObjectData::headers`]. From then on nobody can read it, and the server
+/// deletes it.
+pub const EXPIRES_AT: &str = "x-noglobe-expires-at";
 /// Encrypted payloads consist of frames of this many bytes (on-disk format).
 pub const FRAME: u64 = 64 * 1024;
 /// Bytes that follow each frame.
@@ -113,6 +117,18 @@ impl ObjectData {
     #[must_use]
     pub fn needs_customer_key(&self) -> bool {
         self.headers.contains_key(CUSTOMER_KEY)
+    }
+
+    /// When the object ends by itself.
+    #[must_use]
+    pub fn expires_at(&self) -> Option<Timestamp> {
+        let seconds: i64 = self.headers.get(EXPIRES_AT)?.parse().ok()?;
+        Some(Timestamp(seconds.saturating_mul(1_000_000_000)))
+    }
+
+    #[must_use]
+    pub fn has_expired(&self, now: Timestamp) -> bool {
+        self.expires_at().is_some_and(|t| t <= now)
     }
 
     /// Bytes of the object as clients see it.

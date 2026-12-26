@@ -31,7 +31,7 @@ use noglobe_core::bucket::{Lock, TAGGING};
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::{UploadId, VersionId};
 use noglobe_core::manifest::{
-    BucketRecord, CUSTOMER_KEY, MultipartUpload, ObjectData, SEALED_KEY, VersionBody,
+    BucketRecord, CUSTOMER_KEY, EXPIRES_AT, MultipartUpload, ObjectData, SEALED_KEY, VersionBody,
     VersioningState, plain_len,
 };
 use noglobe_core::name::{BucketName, ObjectKey};
@@ -119,7 +119,7 @@ async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
     }
     let request_id = Uuid::now_v7().simple().to_string();
     let origin = req.headers().get(header::ORIGIN).cloned();
-    let visitor = is_visitor(&method, &uri, req.headers());
+    let visitor = is_visitor(&method, req.headers());
     let work = async {
         if req.method() != Method::OPTIONS {
             return dispatch(&state, req).await;
@@ -132,7 +132,9 @@ async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
         Err(e) => {
             tracing::debug!(%method, path = uri.path(), %request_id, code = e.code.as_str(), "S3 request failed");
             let headers = e.headers.clone();
-            let shared = uri.query().is_some_and(|q| q.contains("share="));
+            let shared = uri
+                .query()
+                .is_some_and(|q| q.contains("share=") || q.contains(PRESIGNED));
             let page = Some(()).filter(|()| visitor);
             let page = page.and_then(|()| visitor_page(&e, shared));
             let mut r = page.unwrap_or_else(|| {
@@ -215,16 +217,25 @@ struct Loaded {
 }
 
 /// Verify the signature and load the identity behind it.
-async fn authenticate(
-    state: &Arc<AppState>,
+/// Whoever signed a request with an access key, which is checked.
+pub(crate) struct Signer {
+    pub key: AccessKeyRecord,
+    pub user: UserRecord,
+    pub payload: Signed,
+    pub presigned: bool,
+    chunks: ChunkSigner,
+}
+
+/// `None` if the request has no signature.
+pub(crate) async fn signer(
+    state: &AppState,
     method: &Method,
     target: &Uri,
-    headers: HeaderMap,
-    ip: Option<IpAddr>,
-) -> Outcome<Call> {
-    let query = Query::parse(target.query().unwrap_or(""))?;
+    headers: &HeaderMap,
+    query: &Query,
+) -> Outcome<Option<Signer>> {
     let mut list: Vec<(String, String)> = Vec::with_capacity(headers.len() + 1);
-    for (k, v) in &headers {
+    for (k, v) in headers {
         let v = std::str::from_utf8(v.as_bytes())
             .map_err(|_| Failure::new(Code::InvalidArgument, format!("header {k} is not UTF-8")))?;
         list.push((k.as_str().to_string(), v.to_string()));
@@ -238,7 +249,7 @@ async fn authenticate(
     let signed = SignedRequest {
         method: method.as_str(),
         raw_path: target.path(),
-        query: &query,
+        query,
         headers: &list,
     };
     let now = state.clock.now();
@@ -248,7 +259,7 @@ async fn authenticate(
         now.0.div_euclid(1_000_000_000),
     )?
     else {
-        return sharing::visitor(state, method, target, headers, query, ip).await;
+        return Ok(None);
     };
     let id = auth.access_key.clone();
     let found = state
@@ -269,7 +280,7 @@ async fn authenticate(
         &key.sealed_secret,
     )
     .map_err(internal)?;
-    let signer = auth.verify(&signed, &plain)?;
+    let chunks = auth.verify(&signed, &plain)?;
     // Reported only to holders of the secret.
     if key.expires_at.is_some_and(|t| t <= now) {
         return Err(Code::ExpiredToken.into());
@@ -280,19 +291,40 @@ async fn authenticate(
             "the access key or its owner is disabled",
         ));
     }
+    Ok(Some(Signer {
+        key,
+        user,
+        payload: auth.payload,
+        presigned: auth.presigned,
+        chunks,
+    }))
+}
+
+async fn authenticate(
+    state: &Arc<AppState>,
+    method: &Method,
+    target: &Uri,
+    headers: HeaderMap,
+    ip: Option<IpAddr>,
+) -> Outcome<Call> {
+    let query = Query::parse(target.query().unwrap_or(""))?;
+    let Some(by) = signer(state, method, target, &headers, &query).await? else {
+        return sharing::visitor(state, method, target, headers, query, ip).await;
+    };
+    let user = by.user;
     let mut context = describe_client(state, &user.name, ip, &headers);
     if let Some(t) = headers.get(TAGGING).and_then(|t| t.to_str().ok()) {
         context = tags::with_tags(context, &tagging::from_query(t)?);
     }
     Ok(Call {
         state: state.clone(),
-        session_policy: key.session_policy,
+        session_policy: by.key.session_policy,
         user,
         context,
         headers,
         query,
-        signed: auth.payload,
-        signer: Some(signer),
+        signed: by.payload,
+        signer: Some(by.chunks),
         by: By::Signature,
         private: is_private(state, ip),
     })
@@ -415,7 +447,15 @@ impl Call {
             });
         };
         let version = versioned.then(|| version_name(v.version_id));
+        let now = self.state.clock.now();
         match v.body {
+            // Its time has come, and it is only not deleted yet. A version
+            // that a lock keeps can still be read by its id.
+            VersionBody::Data(d)
+                if d.has_expired(now) && (which.is_none() || lock.permits_deletion(now, false)) =>
+            {
+                Err(self.missing_key(b).await)
+            }
             VersionBody::Data(d) => Ok(Loaded {
                 at: v.created_at,
                 data: *d,
@@ -625,6 +665,9 @@ impl Call {
                 a.headers.insert((*name).to_string(), v);
             }
         }
+        if let Some(at) = self.expiry()? {
+            a.headers.insert(EXPIRES_AT.into(), at);
+        }
         let mut size = 0;
         for (k, v) in &self.headers {
             let Some(name) = k.as_str().strip_prefix("x-amz-meta-") else {
@@ -644,6 +687,13 @@ impl Call {
             return Err(Code::MetadataTooLarge.into());
         }
         Ok(a)
+    }
+
+    /// When the object is to end, if the client says how long to keep it.
+    fn expiry(&self) -> Outcome<Option<String>> {
+        self.header(EXPIRES_IN)
+            .map(|v| expiry(&self.state, v.parse().ok()))
+            .transpose()
     }
 
     fn write_condition(&self) -> Outcome<Option<WriteCondition>> {
@@ -744,19 +794,39 @@ pub(crate) async fn bucket(state: &AppState, b: &BucketName) -> Outcome<BucketRe
         .ok_or_else(|| Code::NoSuchBucket.into())
 }
 
+/// Request header: seconds to keep the object.
+pub(crate) const EXPIRES_IN: &str = "x-noglobe-expires-in";
+const MAX_KEEP: i64 = 3650 * 86_400;
+
+/// The value of [`EXPIRES_AT`] for an object to be kept for `seconds`.
+pub(crate) fn expiry(state: &AppState, seconds: Option<i64>) -> Outcome<String> {
+    let seconds = seconds
+        .filter(|s| (60..=MAX_KEEP).contains(s))
+        .ok_or_else(|| {
+            Failure::new(
+                Code::InvalidArgument,
+                "an object can be kept for 60 seconds at least and 3650 days at most",
+            )
+        })?;
+    versions::require_same_version(state)?;
+    let now = state.clock.now().0.div_euclid(1_000_000_000);
+    Ok((now + seconds).to_string())
+}
+
 /// Current data of an object.
 pub(crate) async fn current(
     state: &AppState,
     b: &BucketName,
     k: &ObjectKey,
 ) -> Outcome<Option<(Timestamp, ObjectData)>> {
-    let (b, k) = (b.clone(), k.clone());
+    let (b, k, now) = (b.clone(), k.clone(), state.clock.now());
     let v = state
         .meta
         .read(move |v| v.object(&b, &k))
         .await
         .map_err(meta_error)?;
     Ok(v.and_then(|v| match v.body {
+        VersionBody::Data(d) if d.has_expired(now) => None,
         VersionBody::Data(d) => Some((v.created_at, *d)),
         VersionBody::DeleteMarker => None,
     }))
@@ -1306,6 +1376,8 @@ pub(crate) async fn restore_version(
     let mut headers = d.headers.clone();
     headers.remove(SEALED_KEY);
     headers.remove(REPLICA);
+    // Restored to stay.
+    headers.remove(EXPIRES_AT);
     mark_copy(state, &mut headers);
     let attributes = Attributes {
         content_type: d.content_type.clone(),
@@ -1395,6 +1467,7 @@ async fn put_object(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Outc
     let payload = c.payload(body, MAX_PUT)?;
     c.check_early(b, k, condition.as_ref()).await?;
     let source = Source::Client(Box::new(payload));
+    let ends = attributes.headers.get(EXPIRES_AT).cloned();
     let w = objects::put(
         c.state.clone(),
         rec,
@@ -1404,7 +1477,21 @@ async fn put_object(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Outc
         source,
     )
     .await?;
-    Ok(etag_response(&w))
+    let mut r = etag_response(&w);
+    if let Some(at) = ends {
+        expiry_headers(r.headers_mut(), &at);
+    }
+    Ok(r)
+}
+
+/// When the object ends: in seconds, and as S3 says it.
+fn expiry_headers(h: &mut HeaderMap, at: &str) {
+    put_header(h, EXPIRES_AT, at);
+    let seconds = at.parse::<i64>().unwrap_or(0);
+    let date = Timestamp(seconds.saturating_mul(1_000_000_000)).as_system_time();
+    let date = httpdate::fmt_http_date(date);
+    let value = format!("expiry-date=\"{date}\", rule-id=\"object\"");
+    put_header(h, "x-amz-expiration", &value);
 }
 
 /// Descriptive headers of an object, shared by S3 and console downloads.
@@ -1414,6 +1501,7 @@ pub(crate) fn object_headers(h: &mut HeaderMap, at: Timestamp, d: &ObjectData) {
     for (k, v) in &d.headers {
         match k.as_str() {
             SEALED_KEY | CUSTOMER_KEY => {}
+            EXPIRES_AT => expiry_headers(h, v),
             // Has a permission of its own.
             TAGGING => {}
             _ => put_header(h, k, v),
@@ -1499,7 +1587,7 @@ async fn get_object(c: &Call, b: &BucketName, k: &ObjectKey, with_body: bool) ->
             put_header(h, name, v);
         }
     }
-    if c.by != By::Signature {
+    if c.by != By::Signature || c.query.has(PRESIGNED) {
         for_visitors(c.by, k, &d, h);
     }
     let ByteRange { start, len } = apply_range(&mut resp, range, size);
@@ -1512,9 +1600,11 @@ async fn get_object(c: &Call, b: &BucketName, k: &ObjectKey, with_body: bool) ->
 
 /// People open these in a browser.
 fn for_visitors(by: By, k: &ObjectKey, d: &ObjectData, h: &mut HeaderMap) {
-    if by == By::Link {
+    if by != By::Everybody {
         // The end of a link should be the end, also for caches and searches.
-        put_header(h, "cache-control", "private, no-cache");
+        if by == By::Link || !h.contains_key(header::CACHE_CONTROL) {
+            put_header(h, "cache-control", "private, no-cache");
+        }
         put_header(h, "x-robots-tag", "noindex");
         put_header(h, "referrer-policy", "no-referrer");
     }
@@ -1535,11 +1625,13 @@ fn for_visitors(by: By, k: &ObjectKey, d: &ObjectData, h: &mut HeaderMap) {
     }
 }
 
-/// Is this an address without a signature, opened in a browser?
-fn is_visitor(method: &Method, uri: &Uri, headers: &HeaderMap) -> bool {
+/// The query parameter that makes an address a presigned one.
+const PRESIGNED: &str = "X-Amz-Signature";
+
+/// Is this an address, with or without a signature, opened in a browser?
+fn is_visitor(method: &Method, headers: &HeaderMap) -> bool {
     method == Method::GET
         && !headers.contains_key(header::AUTHORIZATION)
-        && !uri.query().is_some_and(|q| q.contains("X-Amz-"))
         && headers
             .get(header::ACCEPT)
             .and_then(|v| v.to_str().ok())
@@ -1549,11 +1641,22 @@ fn is_visitor(method: &Method, uri: &Uri, headers: &HeaderMap) -> bool {
 /// Why a visitor sees nothing, as a page instead of XML.
 fn visitor_page(e: &Failure, shared: bool) -> Option<Response> {
     let (title, text) = match e.code {
-        Code::NoSuchKey => ("There is nothing here", "The file was deleted or renamed."),
-        Code::AccessDenied if shared => (
-            "This link does not work any more",
-            "It has ended, or a part of it is missing. Ask whoever sent it for a new one.",
+        Code::NoSuchKey => (
+            "There is nothing here",
+            "The file was deleted or renamed, or its time is over.",
         ),
+        Code::AccessDenied
+        | Code::AuthorizationQueryParametersError
+        | Code::ExpiredToken
+        | Code::InvalidAccessKeyId
+        | Code::SignatureDoesNotMatch
+            if shared =>
+        {
+            (
+                "This link does not work any more",
+                "It has ended, or a part of it is missing. Ask whoever sent it for a new one.",
+            )
+        }
         Code::AccessDenied => (
             "This file is not public",
             "Ask its owner for a link that lets you open it.",
@@ -1684,6 +1787,11 @@ async fn copy_object(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
     attributes.encrypt |= d.is_encrypted() || versions::encryption(&c.state, b).await?;
     attributes.headers.remove(REPLICA);
     attributes.headers.remove(TAGGING);
+    // How long the copy stays is said for the copy.
+    attributes.headers.remove(EXPIRES_AT);
+    if let Some(at) = c.expiry()? {
+        attributes.headers.insert(EXPIRES_AT.into(), at);
+    }
     c.lock_settings(b, k, &mut attributes.headers).await?;
     if !new_tags {
         attributes.headers.remove(TAGGING);

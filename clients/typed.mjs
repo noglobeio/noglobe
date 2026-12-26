@@ -54,7 +54,7 @@ function model(api, calls) {
     // Answers that the description leaves open come as JSON.
     const open = c.method === "GET" || c.result;
     const known = c.result && (c.result.$ref || c.result.properties || c.result.allOf);
-    return { ...c, args, request: args.length ? `${name}Request` : null, response: c.receives ? null : known ? type(c.result, `${name}Result`) : open ? { kind: "any" } : null };
+    return { ...c, args, request: args.length ? `${name}Request` : null, response: known ? type(c.result, `${name}Result`) : open ? { kind: "any" } : null };
   });
   return { types: [...types.values()], calls: list };
 }
@@ -71,21 +71,16 @@ function go({ types, calls }, head) {
   const fn = (c) => {
     const p = ["ctx context.Context", ...c.inPath.map((x) => `${camel(x)} string`)];
     if (c.request) p.push(`req ${c.request}`);
-    if (c.sends) p.push("data io.Reader", "size int64");
-    const out = c.receives ? "io.ReadCloser" : c.response ? `*${T(c.response)}` : null;
+    const out = c.response ? `*${T(c.response)}` : null;
     const at = c.inPath.length ? `path("${c.path.replace(/\{\w+\}/g, "%s")}", ${c.inPath.map(camel).join(", ")})` : `"${c.path}"`;
     const query = c.args.filter((a) => a.query);
     const lines = [];
     if (query.length) lines.push("q := query{}", ...query.map((a) => (a.optional ? `if req.${up(a.key)} != nil {\n\t\tq.set("${a.key}", *req.${up(a.key)})\n\t}` : `q.set("${a.key}", req.${up(a.key)})`)));
     const call = [`"${c.method}"`, at, query.length ? "q" : "nil"];
-    if (c.receives) lines.push(`return c.stream(ctx, ${call.join(", ")})`);
-    else if (c.sends) lines.push(`out := new(${T(c.response)})`, `return out, c.upload(ctx, ${call.join(", ")}, data, size, out)`);
-    else {
-      const body = c.hasBody ? (c.request ? "req" : "struct{}{}") : "nil";
-      if (out) lines.push(`out := new(${T(c.response)})`, `return out, c.Do(ctx, ${call.join(", ")}, ${body}, out)`);
-      else lines.push(`return c.Do(ctx, ${call.join(", ")}, ${body}, nil)`);
-    }
-    return `// ${up(c.name)}: ${c.summary}.\nfunc (c *Client) ${up(c.name)}(${p.join(", ")}) ${out ? `(${out}, error)` : "error"} {\n\t${lines.join("\n\t")}\n}`;
+    const body = c.hasBody ? (c.request ? "req" : "struct{}{}") : "nil";
+    if (out) lines.push(`out := new(${T(c.response)})`, `return out, a.Do(ctx, ${call.join(", ")}, ${body}, out)`);
+    else lines.push(`return a.Do(ctx, ${call.join(", ")}, ${body}, nil)`);
+    return `// ${up(c.name)}: ${c.summary}.\nfunc (a *Admin) ${up(c.name)}(${p.join(", ")}) ${out ? `(${out}, error)` : "error"} {\n\t${lines.join("\n\t")}\n}`;
   };
   const NOTE = "is part of an answer or a request of the API.";
   return `// Code generated from the API description of noglobe. DO NOT EDIT.
@@ -95,14 +90,13 @@ package noglobe
 import (
 	"context"
 	"encoding/json"
-	"io"
 )
 
 var _ json.RawMessage
 
 ${types.map((x) => struct(x.name, x.fields, NOTE)).join("\n\n")}
 
-${calls.filter((c) => c.request).map((c) => struct(c.request, c.args, `holds the arguments of [Client.${up(c.name)}].`, true)).join("\n\n")}
+${calls.filter((c) => c.request).map((c) => struct(c.request, c.args, `holds the arguments of [Admin.${up(c.name)}].`, true)).join("\n\n")}
 
 ${calls.map(fn).join("\n\n")}
 `;
@@ -119,20 +113,22 @@ function rust({ types, calls }, head) {
     const doc = f.note ? `    /// ${f.note.replace(/[[\]<>]/g, "\\$&")}\n` : "";
     return `${doc}${attrs.length ? `    #[serde(${attrs.join(", ")})]\n` : ""}    pub ${name(f.key)}: ${f.optional ? `Option<${T(f.type)}>` : T(f.type)},`;
   };
-  const struct = (n, fs, doc, req) => `/// ${doc}\n#[derive(Debug, Clone, Default, ${req ? "Serialize" : "Serialize, Deserialize"})]\npub struct ${n} {\n${fs.map((f) => field(f, req)).join("\n")}\n}`;
+  // Secrets do not show up when a struct is printed.
+  const SECRETS = ["secret", "secret_key", "client_secret", "password"];
+  const debug = (n, fs) => `\n\nimpl std::fmt::Debug for ${n} {\n    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {\n        f.debug_struct("${n}")\n${fs.map((f) => `            .field("${f.key}", ${SECRETS.includes(f.key) ? '&"***"' : `&self.${name(f.key)}`})`).join("\n")}\n            .finish()\n    }\n}`;
+  const struct = (n, fs, doc, req) => {
+    const hide = fs.some((f) => SECRETS.includes(f.key));
+    return `/// ${doc}\n#[derive(${hide ? "" : "Debug, "}Clone, Default, ${req ? "Serialize" : "Serialize, Deserialize"})]\npub struct ${n} {\n${fs.map((f) => field(f, req)).join("\n")}\n}${hide ? debug(n, fs) : ""}`;
+  };
   const fn = (c) => {
     const p = ["&self", ...c.inPath.map((x) => `${name(x)}: &str`)];
     if (c.request) p.push(`req: &${c.request}`);
-    if (c.sends) p.push("data: impl Into<reqwest::Body>");
-    const out = c.receives ? "reqwest::Response" : c.response ? T(c.response) : "()";
+    const out = c.response ? T(c.response) : "()";
     const query = c.args.filter((a) => a.query);
     const q = query.length ? `&[${query.map((a) => `("${a.key}", ${a.optional ? `req.${name(a.key)}.as_ref().map(ToString::to_string)` : `Some(req.${name(a.key)}.to_string())`})`).join(", ")}]` : "&[]";
     const at = c.inPath.length ? `&path("${c.path}", &[${c.inPath.map(name).join(", ")}])` : `"${c.path}"`;
     const m = `Method::${c.method}`;
-    let body;
-    if (c.receives) body = `self.stream(${m}, ${at}, ${q}).await`;
-    else if (c.sends) body = `self.upload(${m}, ${at}, ${q}, data.into()).await`;
-    else body = `self.${c.response ? "call" : "call_empty"}(${m}, ${at}, ${q}, ${c.hasBody ? (c.request ? "Some(req)" : "Some(&serde_json::json!({}))") : "None::<&()>"}).await`;
+    const body = `self.${c.response ? "call" : "call_empty"}(${m}, ${at}, ${q}, ${c.hasBody ? (c.request ? "Some(req)" : "Some(&serde_json::json!({}))") : "None::<&()>"}).await`;
     return `    /// ${c.summary}.\n    pub async fn ${name(c.name)}(${p.join(", ")}) -> Result<${out}, Error> {\n        ${body}\n    }`;
   };
   return `// ${head}
@@ -143,13 +139,13 @@ use std::collections::BTreeMap;
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 
-use crate::{Client, Error, path};
+use crate::{Admin, Error, path};
 
 ${types.map((x) => struct(x.name, x.fields, "Part of an answer or a request.")).join("\n\n")}
 
-${calls.filter((c) => c.request).map((c) => struct(c.request, c.args, `Arguments of [\`Client::${snake(c.name)}\`].`, true)).join("\n\n")}
+${calls.filter((c) => c.request).map((c) => struct(c.request, c.args, `Arguments of [\`Admin::${snake(c.name)}\`].`, true)).join("\n\n")}
 
-impl Client {
+impl Admin {
 ${calls.map(fn).join("\n\n")}
 }
 `;
@@ -164,6 +160,14 @@ function java({ types, calls }, head) {
   const DIR = "java/src/main/java/io/noglobe/client";
   const top = (more = "") => `// ${head}\npackage io.noglobe.client;\n\nimport com.fasterxml.jackson.annotation.JsonIgnoreProperties;\nimport com.fasterxml.jackson.annotation.JsonInclude;\nimport com.fasterxml.jackson.annotation.JsonProperty;\nimport com.fasterxml.jackson.databind.JsonNode;\nimport java.util.List;\nimport java.util.Map;\n${more}\n`;
   const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  // A secret does not get into a log with the record.
+  const quiet = (x) => (x.fields.some((f) => f.type.kind === "string" && /secret|password/.test(f.key)) ? `{
+  /** Without the secret. */
+  @Override
+  public String toString() {
+    return "${x.name}[${name(x.fields[0].key)}=" + ${name(x.fields[0].key)} + ", ...]";
+  }
+}` : "{}");
   const record = (x) => [`${DIR}/${x.name}.java`, `${top()}/**
  * Part of an answer or a request. What the server may leave out is {@code null}.
 ${x.fields.map((f) => ` *\n * @param ${name(f.key)} ${esc(f.note || words(f.key).join(" "))}`).join("\n")}
@@ -171,11 +175,11 @@ ${x.fields.map((f) => ` *\n * @param ${name(f.key)} ${esc(f.note || words(f.key)
 @JsonIgnoreProperties(ignoreUnknown = true)
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public record ${x.name}(
-${x.fields.map((f) => `    @JsonProperty("${f.key}") ${prim(f)} ${name(f.key)}`).join(",\n")}) {}
+${x.fields.map((f) => `    @JsonProperty("${f.key}") ${prim(f)} ${name(f.key)}`).join(",\n")}) ${quiet(x)}
 `];
   const request = (c) => {
     const must = c.args.filter((a) => !a.optional), may = c.args.filter((a) => a.optional);
-    return [`${DIR}/${c.request}.java`, `${top()}/** Arguments of {@link Noglobe#${name(c.name)}}. */
+    return [`${DIR}/${c.request}.java`, `${top()}/** Arguments of {@link NoglobeAdmin#${name(c.name)}}. */
 @JsonInclude(JsonInclude.Include.NON_NULL)
 public final class ${c.request} {
 ${c.args.map((a) => `${a.query ? "" : `  @JsonProperty("${a.key}")\n`}  ${a.optional ? "" : "final "}${a.query ? "transient " : ""}${T(a.type)} ${name(a.key)};`).join("\n")}
@@ -190,16 +194,12 @@ ${may.map((a) => `\n  /** ${esc(a.note || `Optional: ${words(a.key).join(" ")}`)
   const fn = (c) => {
     const p = c.inPath.map((x) => `String ${name(x)}`);
     if (c.request) p.push(`${c.request} request`);
-    if (c.sends) p.push("HttpRequest.BodyPublisher data");
-    const out = c.receives ? "InputStream" : c.response ? T(c.response) : "void";
+    const out = c.response ? T(c.response) : "void";
     const query = c.args.filter((a) => a.query);
     const at = c.inPath.length ? `path("${c.path}", ${c.inPath.map(name).join(", ")})` : `"${c.path}"`;
     const q = query.length ? `query(${query.map((a) => `"${a.key}", request.${name(a.key)}`).join(", ")})` : `""`;
-    let body;
-    if (c.receives) body = `return stream("${c.method}", ${at} + ${q});`;
-    else if (c.sends) body = `return upload("${c.method}", ${at} + ${q}, data, ${T(c.response)}.class);`;
-    else body = `${c.response ? "return " : ""}call("${c.method}", ${at} + ${q}, ${c.hasBody ? (c.request ? "request" : "Map.of()") : "null"}, ${c.response ? `${T(c.response)}.class` : "Void.class"});`;
-    return `  /** ${esc(c.summary)}. */\n  public ${out} ${name(c.name)}(${p.join(", ")}) throws IOException, InterruptedException {\n    ${body}\n  }`.replace(` + ""`, "");
+    const body = `${c.response ? "return " : ""}call("${c.method}", ${at} + ${q}, ${c.hasBody ? (c.request ? "request" : "Map.of()") : "null"}, ${c.response ? `${T(c.response)}.class` : "Void.class"});`;
+    return `  /** ${esc(c.summary)}. */\n  public ${out} ${name(c.name)}(${p.join(", ")}) {\n    ${body}\n  }`.replace(` + ""`, "");
   };
   // Only the imports that a file needs.
   const tidy = ([at, text]) => [at, text.replace(/^import .*\.(\w+);\n/gm, (line, n) => (text.split(new RegExp(`\\b${n}\\b`)).length > 2 ? line : "")).replace(/\n{3,}/g, "\n\n")];
@@ -209,19 +209,11 @@ ${may.map((a) => `\n  /** ${esc(a.note || `Optional: ${words(a.key).join(" ")}`)
 package io.noglobe.client;
 
 import com.fasterxml.jackson.databind.JsonNode;
-import java.io.IOException;
-import java.io.InputStream;
-import java.net.http.HttpRequest;
 import java.util.Map;
 
-/** The calls of the API; see {@link Noglobe}. */
+/** The calls of the API; see {@link NoglobeAdmin}. */
 abstract class Calls {
-  abstract <T> T call(String method, String path, Object body, Class<T> type) throws IOException, InterruptedException;
-
-  abstract <T> T upload(String method, String path, HttpRequest.BodyPublisher data, Class<T> type)
-      throws IOException, InterruptedException;
-
-  abstract InputStream stream(String method, String path) throws IOException, InterruptedException;
+  abstract <T> T call(String method, String path, Object body, Class<T> type);
 
   abstract String path(String template, String... values);
 

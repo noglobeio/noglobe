@@ -3,22 +3,35 @@
 How changes get in, who decides, and what the repository enforces. For contributors:
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
+## The branches
+
+| Branch | Holds | Changes through |
+|---|---|---|
+| `develop` | what the next release will be; always tested, never published | pull requests, each squashed into one commit |
+| `main` | what is released; packages, image, wiki, website and libraries come from here | a pull request from `develop`, or an urgent fix from `hotfix/…`, as a merge commit |
+
+So nothing on the website or on Docker Hub speaks of something that nobody can install yet.
+After a `hotfix/…`, merge `main` back into `develop` on the same day. Tags are made by the
+release workflow, never by hand. The libraries have the same two branches. The website has only
+`main`.
+
 ## What GitHub enforces
 
 | Rule | Where |
 |---|---|
-| `main` changes through pull requests only; no force pushes, no deletion | every public repository |
+| `main` and `develop` change through pull requests only; no force pushes, no deletion | every public repository |
 | One approval from an owner in [CODEOWNERS](.github/CODEOWNERS); new commits cancel it | every public repository |
 | All review conversations are resolved | every public repository |
 | `test (ubuntu-latest)`, `docs`, `version`, `libraries` and `agreement` have passed | noglobe |
-| Squash merge only: one pull request is one commit, its title the message | every public repository |
+| `main` takes only `develop` and `hotfix/…` (check `version`), as merge commits | noglobe and the libraries |
+| Squash merge only: one pull request is one commit, its title the message | `develop`, and `main` of the website |
 | Version tags (`v*`) are never moved or deleted | every public repository |
 | `version`: not lower than the last release; in a library, changed code needs a higher one | every repository that publishes |
 | Workflows of outside contributors wait for a maintainer's click | every public repository |
 
 Administrators can pass these rules, because GitHub lets nobody approve their own pull
 request and there is one maintainer. **With a second maintainer, change the bypass of the
-ruleset `main` to "for pull requests only".** Until then: a change to stored data,
+rulesets `main` and `develop` to "for pull requests only".** Until then: a change to stored data,
 authentication or cryptography goes through a pull request even if the author is the
 maintainer, and is merged a day later at the earliest, after reading it again.
 
@@ -81,25 +94,29 @@ publishes nothing.
 
 **The server**
 
-1. `main` is green, the macOS tests included. Try the upgrade of a running cluster of the
+1. `develop` is green, the macOS tests included. Try the upgrade of a running cluster of the
    previous version, node by node. The workflow *Release*, started by hand with "try",
    builds everything and publishes nothing.
-2. A pull request raises the version with `node packaging/set-version.mjs 0.5.0`, which
+2. A pull request into `develop` raises the version with `node packaging/set-version.mjs 0.5.0`, which
    changes every file that names it, and says in [CHANGELOG.md](CHANGELOG.md) what changed
    and what an administrator has to do.
-3. Merge it. The workflow builds the packages, starts the image once, pushes it to Docker
+3. Open a pull request from `develop` to `main`, named "Release 0.5.0", and merge it with a merge
+   commit. The workflow builds the packages, starts the image once, pushes it to Docker
    Hub, makes the tag and the release, updates the page on Docker Hub and checks that
    `latest` is this version everywhere. If it stops halfway, "Re-run failed jobs" goes on.
 
-The page on Docker Hub is [docs/docker-hub.md](docs/docker-hub.md): every merge brings it up
-to date. Do not edit it on Docker Hub.
+The page on Docker Hub is [docs/docker-hub.md](docs/docker-hub.md): every merge into
+`main` brings it up to date. Do not edit it on Docker Hub.
 
 **A client library**
 
 1. Change it in `clients/`, and raise its version there in the same pull request. The check
    `libraries` fails if you forget.
-2. After the merge, noglobe-sync opens a pull request in the library's repository.
-3. Merge that one: it publishes the library.
+2. After the release of the server, noglobe-sync opens a pull request into `develop` of the
+   library's repository.
+3. Merge it when `test` is green. Then open one from `develop` to `main`, named "Release 0.5.0",
+   and merge it with a merge commit: that publishes the library. The workflows of
+   a library live only in its own repository, the sync leaves them alone.
 
 | Repository | Version in | Goes to |
 |---|---|---|

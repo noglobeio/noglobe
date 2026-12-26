@@ -19,6 +19,7 @@ use crate::command::Setting;
 use crate::events::{Event, EventId, QueueId, QueueState};
 use crate::keys;
 use crate::payloads::Payloads;
+use crate::versions::ObjectExpiry;
 use noglobe_iam::model::{
     AccessKeyRecord, ExternalIdentityRecord, GroupRecord, IdentityProviderRecord, PolicyRecord,
     SessionRecord, UserRecord,
@@ -804,6 +805,39 @@ impl ReadView {
         let prefix = keys::gc_prefix();
         let end = [prefix.as_slice(), &keys::ts_be(now), &[0xFF; 17]].concat();
         self.scan(&prefix, &end, limit)
+    }
+
+    /// Versions whose own time has come, soonest first. `after`: the last one
+    /// of the page before.
+    pub fn expired_objects(
+        &self,
+        now: Timestamp,
+        after: Option<&ObjectExpiry>,
+        limit: usize,
+    ) -> io::Result<Vec<ObjectExpiry>> {
+        let start = match after {
+            None => keys::object_expiry_prefix(),
+            Some(e) => {
+                let mut k = keys::object_expiry(e.at, &e.bucket, &e.key, e.seq);
+                k.push(0);
+                k
+            }
+        };
+        let end = [
+            keys::object_expiry_prefix().as_slice(),
+            &keys::ts_be(Timestamp(now.0.saturating_add(1))),
+        ]
+        .concat();
+        self.scan(&start, &end, limit)
+    }
+
+    /// Where the current version of a key is, and whether it is a delete marker.
+    pub fn current_seq(&self, b: &BucketName, k: &ObjectKey) -> io::Result<Option<(u64, bool)>> {
+        let Some(p) = self.get::<LatestPointer>(&keys::latest(b, k))? else {
+            return Ok(None);
+        };
+        let v = self.get::<ObjectVersion>(&keys::version(b, k, p.inv_seq))?;
+        Ok(v.map(|v| (p.inv_seq, matches!(v.body, VersionBody::DeleteMarker))))
     }
 
     /// All queued GC entries regardless of due time.

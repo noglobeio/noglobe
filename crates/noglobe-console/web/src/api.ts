@@ -392,6 +392,8 @@ export interface ObjectEntry {
   /** How the console can show it; null when it can only be downloaded. */
   preview: PreviewKind | null;
   public: boolean;
+  /** When the server deletes it by itself. */
+  expires_at: number | null;
 }
 
 export type PreviewKind = "image" | "video" | "audio" | "pdf" | "text";
@@ -425,6 +427,8 @@ export interface UnfinishedUpload {
 const at = (b: string) => `/buckets/${enc(b)}`;
 
 export interface UploadOptions {
+  /** Seconds to keep the file; null: until somebody deletes it. */
+  keep: number | null;
   overwrite: boolean;
   signal: AbortSignal;
   onProgress: (sent: number) => void;
@@ -568,11 +572,11 @@ export const buckets = {
   /** Large files go in parts: several at a time, and a broken connection costs one part, not everything. */
   upload: async (b: string, key: string, file: File, o: UploadOptions): Promise<void> => {
     if (file.size <= PART) {
-      await sendBlob(`${at(b)}/object?key=${enc(key)}&overwrite=${o.overwrite}`, file, o.signal, o.onProgress);
+      await sendBlob(`${at(b)}/object?key=${enc(key)}&overwrite=${o.overwrite}${o.keep === null ? "" : `&expires_in=${o.keep}`}`, file, o.signal, o.onProgress);
       return;
     }
     const type = file.type || "application/octet-stream";
-    const { id } = await request<{ id: string }>("POST", `${at(b)}/uploads`, { key, content_type: type, overwrite: o.overwrite });
+    const { id } = await request<{ id: string }>("POST", `${at(b)}/uploads`, { key, content_type: type, overwrite: o.overwrite, expires_in: o.keep ?? undefined });
     try {
       const parts = await sendParts(`${at(b)}/uploads/part?key=${enc(key)}&id=${enc(id)}`, file, o);
       await request<unknown>("POST", `${at(b)}/uploads/complete`, { key, id, parts, overwrite: o.overwrite });

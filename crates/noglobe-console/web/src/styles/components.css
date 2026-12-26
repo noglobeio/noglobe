@@ -397,6 +397,8 @@
 .stage--audio svg, .stage--none svg { width: 44px; height: 44px; }
 .stage--audio audio { width: min(480px, 100%); }
 .stage--pdf { height: 70vh; }
+.code-sample { margin: 0; padding: var(--space-4); max-height: 46vh; overflow: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg); font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.6; tab-size: 4; }
+.code-sample:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .code-view { display: grid; grid-template-columns: auto minmax(0, 1fr); max-height: 62vh; overflow-y: auto; border: 1px solid var(--border); border-radius: var(--radius-lg); background: var(--bg); font-family: var(--font-mono); font-size: var(--text-sm); line-height: 1.6; }
 .code-view pre { margin: 0; padding: var(--space-4); font: inherit; }
 .code-view__lines { text-align: right; color: var(--text-faint); border-right: 1px solid var(--border); user-select: none; }

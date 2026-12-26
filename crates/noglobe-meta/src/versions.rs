@@ -29,6 +29,15 @@ use crate::keys;
 
 type Found = Option<(u64, ObjectVersion)>;
 
+/// A version that ends by itself.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ObjectExpiry {
+    pub at: Timestamp,
+    pub bucket: BucketName,
+    pub key: ObjectKey,
+    pub seq: u64,
+}
+
 fn load(kv: &Kv<'_>, b: &BucketName, k: &ObjectKey, inv: u64) -> io::Result<ObjectVersion> {
     get(kv, &keys::version(b, k, inv))?
         .ok_or_else(|| invalid("a pointer refers to a missing version"))
@@ -86,10 +95,13 @@ fn release(
     kv: &mut Kv<'_>,
     b: &BucketName,
     k: &ObjectKey,
-    version: &ObjectVersion,
+    (inv, version): (u64, &ObjectVersion),
     at: Timestamp,
 ) -> io::Result<()> {
     if let VersionBody::Data(d) = &version.body {
+        if let Some(t) = d.expires_at() {
+            del(kv, &keys::object_expiry(t, b, k, inv))?;
+        }
         let due = Timestamp(at.0.saturating_add(GC_DELAY_NANOS));
         for p in &d.manifest.parts {
             queue_chunks(kv, b, k, &p.chunks, due)?;
@@ -107,7 +119,7 @@ fn remove(
     (inv, version): (u64, &ObjectVersion),
     at: Timestamp,
 ) -> io::Result<()> {
-    release(kv, b, k, version, at)?;
+    release(kv, b, k, (inv, version), at)?;
     del(kv, &keys::version(b, k, inv))?;
     let latest = keys::latest(b, k);
     let was_current = get::<LatestPointer>(kv, &latest)?.is_some_and(|p| p.inv_seq == inv);
@@ -185,7 +197,7 @@ fn make_room(
         let Some((inv, old)) = current(kv, b, k)? else {
             return Ok(None);
         };
-        release(kv, b, k, &old, at)?;
+        release(kv, b, k, (inv, &old), at)?;
         del(kv, &keys::version(b, k, inv))?;
         del(kv, &keys::latest(b, k))?;
         return Ok(Some((inv, old)));
@@ -206,6 +218,17 @@ fn add(
     let (b, k, inv_seq) = (&rec.name, &version.key, u64::MAX - log_index);
     put(kv, &keys::version(b, k, inv_seq), version)?;
     put(kv, &keys::latest(b, k), &LatestPointer { inv_seq })?;
+    if let VersionBody::Data(d) = &version.body
+        && let Some(at) = d.expires_at()
+    {
+        let entry = ObjectExpiry {
+            at,
+            bucket: b.clone(),
+            key: k.clone(),
+            seq: inv_seq,
+        };
+        put(kv, &keys::object_expiry(at, b, k, inv_seq), &entry)?;
+    }
     if rec.versioning != VersioningState::Unversioned {
         put(kv, &keys::version_index(b, k, version.version_id), &inv_seq)?;
     }

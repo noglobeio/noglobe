@@ -126,7 +126,7 @@ function find(path: string, session: Session, onSessionChanged: () => void): { p
   if ((m = match("/iam/groups/:name", path))) return { page: p("/iam/groups"), body: <GroupDetailPage key={m.name} name={m.name!} /> };
   if (path === "/iam/new-policy") return { page: p("/iam/policies"), body: <PolicyEditor key="new" name={null} /> };
   if ((m = match("/iam/policies/:name", path))) return { page: p("/iam/policies"), body: <PolicyEditor key={m.name} name={m.name!} /> };
-  if ((m = match("/buckets/:name", path))) return { page: p("/buckets"), body: <BucketPage key={m.name} name={m.name!} /> };
+  if ((m = match("/buckets/:name", path))) return { page: p("/buckets"), body: <BucketPage key={m.name} name={m.name!} user={session.user} /> };
   if (path === "/security/new-sso") return { page: p(SSO), body: <ProviderEditor key="new" id={null} /> };
   if ((m = match("/security/sso/:id", path))) return { page: p(SSO), body: <ProviderEditor key={m.id} id={m.id!} /> };
   switch (path) {

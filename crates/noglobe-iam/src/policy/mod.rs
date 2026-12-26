@@ -8,7 +8,7 @@ pub mod document;
 pub mod eval;
 pub mod glob;
 
-pub use document::{Effect, Policy, PolicyError, PolicyKind};
+pub use document::{Effect, Policy, PolicyError, PolicyKind, Spec};
 pub use eval::{
     Context, Decision, Named, PolicySet, Principal, Reason, Request, Rights, evaluate, holds,
     rights,

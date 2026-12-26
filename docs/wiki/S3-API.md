@@ -12,7 +12,7 @@ accepts a setting and then ignores it.
 | | |
 |---|---|
 | Signature version 4, `Authorization` header | yes |
-| Presigned addresses (up to 7 days) | yes |
+| Presigned addresses | yes; `GET` and `HEAD` up to 366 days, others up to 7 |
 | Signed and unsigned streaming (`aws-chunked`), with trailing checksums | yes |
 | `UNSIGNED-PAYLOAD` | yes |
 | Signature version 2, version 4A, POST policies | no |
@@ -65,6 +65,9 @@ accepts a setting and then ignores it.
 - **Reading:** `Range` (one range), `If-Match`, `If-None-Match`,
   `If-Modified-Since`, `If-Unmodified-Since`, and the `response-*` parameters.
 - **Writing:** `If-None-Match: *` and `If-Match` for conditional writes.
+- **Kept for a time:** `x-noglobe-expires-in: <seconds>` on PutObject, CreateMultipartUpload and
+  CopyObject, from 60 to 315360000. Answers carry `x-noglobe-expires-at` (Unix seconds) and
+  `x-amz-expiration`. [How files end](Buckets-and-objects.md#files-that-end-by-themselves).
 - **Stored with the object:** `Content-Type`, `Cache-Control`,
   `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`,
   `x-amz-meta-*` (2 KiB in total).
