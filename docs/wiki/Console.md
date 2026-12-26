@@ -7,7 +7,7 @@ there is nothing else to install.
 |---|---|
 | **Overview** | Version, disks and health of this node |
 | **Cluster** | Nodes, leader, disks, copies waiting for repair; remove a node, declare a disk lost |
-| **Buckets** | Create buckets, browse folders, upload, preview, download, delete, bucket policy, unfinished uploads |
+| **Buckets** | Create buckets, browse folders, upload, preview, download, delete, bucket policy, unfinished uploads, versions and deleted objects, lifecycle rules, encryption, object lock |
 | **My access keys** | Credentials for your S3 tools |
 | **Users, Groups, Policies** | Who may do what; JSON editor that checks as you type |
 | **Policy simulator** | Why something is allowed or refused |

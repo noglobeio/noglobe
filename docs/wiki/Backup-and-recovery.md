@@ -1,12 +1,13 @@
 # Backup and recovery
 
 Copies on several disks or nodes protect against failing hardware. They do not
-protect against deleting the wrong thing. Keep a real backup of what matters.
+protect against deleting the wrong thing;
+[versioning](Buckets-and-objects.md#versioning) does, as long as the cluster exists. Keep a real backup of what matters.
 
 ## What to back up
 
-1. **The master key file.** Without it, access keys and two-factor secrets are
-   unreadable. Store it apart from the data. It is the same on all nodes.
+1. **The master key file.** Without it, access keys, two-factor secrets **and all
+   encrypted objects** are lost for good. Store it apart from the data. It is the same on all nodes.
 2. **Objects.** Copy them to another place with an S3 tool, for example
    `rclone sync noglobe:photos backup:photos`.
 3. **A standalone server's first disk.** It holds the metadata: without it, the

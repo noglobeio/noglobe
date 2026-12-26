@@ -105,14 +105,13 @@ Footer (64 bytes):
 The logical length is stored only in the footer, so the header can be
 written before the length is known (streaming). Readers accept block sizes
 that are powers of two in 4 KiB..=16 MiB; format v1 writers set flags = 0 and
-readers reject other flags until encryption/EC are implemented.
+readers reject other flags. Shards (ADR-006) and encrypted payloads (ADR-019) are
+ordinary chunk files: the metadata knows what they contain.
 ```
 
 Properties:
 - Range read of `[a, b)`: read blocks `⌊a/B⌋..⌈b/B⌉` at
   `4096 + i·(B+4)`, verify each CRC, return the slice. No whole-file read.
-- With encryption, `data_i` is AES-256-GCM ciphertext and the 16-byte tag
-  follows it (block record length `B + 16 + 4`); flag bit0 set.
 - A file without a valid footer is incomplete and never referenced.
 - File length must equal `4096 + L + 4·⌈L/B⌉ + 64`; mismatches are
   corruption. The header must name the chunk id the file is stored under.

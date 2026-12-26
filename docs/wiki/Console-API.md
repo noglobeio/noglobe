@@ -77,6 +77,13 @@ The permissions are those of the matching S3 operations.
 | `GET /buckets/{bucket}/download` | `?key=` | the content as a file |
 | `GET /buckets/{bucket}/preview` | `?key=` | the content for safe display |
 | `POST /buckets/{bucket}/delete` | `keys` or `prefix` | up to 500 per call; repeat while told that more is left |
+| `GET /buckets/{bucket}/versions` | `?key=` | versions of one object, newest first |
+| `POST /buckets/{bucket}/versions` | `key`, `id`, `action`: `restore` or `delete` | restoring writes the version again as the current one |
+| `GET /buckets/{bucket}/deleted` | `?prefix=&after=` | objects hidden by a delete marker |
+| `POST /buckets/{bucket}/undelete` | `key`, `id` of the marker | bring one back |
+| `PUT /buckets/{bucket}/versioning`, `/encryption` | `enabled` | |
+| `PUT /buckets/{bucket}/object-lock` | `default`: `null`, or `mode`, `period`, `years` | cannot be turned off |
+| `GET`, `PUT /buckets/{bucket}/lifecycle` | `rules` | an empty list removes them |
 | `GET /buckets/{bucket}/uploads` | | unfinished multipart uploads |
 | `DELETE /buckets/{bucket}/uploads` | `?key=&id=` | abort one |
 

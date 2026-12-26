@@ -5,9 +5,11 @@ the hard way.
 
 **Not there yet**
 
-- Versioning, object lock, lifecycle rules, tagging, CORS, encryption at rest,
-  replication between deployments, notifications
-- Erasure coding. Copies are full copies: in a cluster three times the space
+- Object tags, and lifecycle rules that use them; transitions to other storage
+  classes; CORS; replication between deployments; notifications
+- Encryption with keys from a KMS or from the client (SSE-C), and a command to
+  change the master key
+- MFA delete
 - Metadata sharding. All metadata is on every node, so the number of objects is
   limited by one node's disk and write speed
 - A background check of all stored data, and online backup of the metadata

@@ -16,7 +16,7 @@ nodes.
 
 - [Console](Console.md): the web interface
 - [Clients and SDKs](Clients.md): AWS CLI, boto3, JavaScript, Go, Rust, rclone
-- [Buckets and objects](Buckets-and-objects.md): names, uploads, previews, sharing
+- [Buckets and objects](Buckets-and-objects.md): names, uploads, versions, object lock, lifecycle rules, encryption
 - [Users and policies](Users-and-policies.md): who may do what
 - [Single sign-on](Single-sign-on.md): OpenID Connect
 

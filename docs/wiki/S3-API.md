@@ -25,7 +25,11 @@ accepts a setting and then ignores it.
 | HeadBucket | `HEAD /B` | `s3:ListBucket` |
 | DeleteBucket (must be empty) | `DELETE /B` | `s3:DeleteBucket` |
 | GetBucketLocation | `GET /B?location` | `s3:GetBucketLocation` |
-| GetBucketVersioning (always "off") | `GET /B?versioning` | `s3:GetBucketVersioning` |
+| Get / PutBucketVersioning | `?versioning` | `s3:GetBucketVersioning`, `s3:PutBucketVersioning` |
+| ListObjectVersions | `GET /B?versions` | `s3:ListBucketVersions` |
+| Get / PutObjectLockConfiguration | `?object-lock` | `s3:GetBucketObjectLockConfiguration`, `s3:PutBucketObjectLockConfiguration` |
+| Get / Put / DeleteBucketLifecycleConfiguration | `?lifecycle` | `s3:GetLifecycleConfiguration`, `s3:PutLifecycleConfiguration` |
+| Get / Put / DeleteBucketEncryption (`AES256`) | `?encryption` | `s3:GetEncryptionConfiguration`, `s3:PutEncryptionConfiguration` |
 | Get / Put / DeleteBucketPolicy | `?policy` | `s3:GetBucketPolicy`, `s3:PutBucketPolicy`, `s3:DeleteBucketPolicy` |
 | ListObjectsV2, ListObjects | `GET /B?list-type=2`, `GET /B` | `s3:ListBucket` |
 | ListMultipartUploads (no delimiter) | `GET /B?uploads` | `s3:ListBucketMultipartUploads` |
@@ -38,6 +42,9 @@ accepts a setting and then ignores it.
 | PutObject | `PUT /B/K` | `s3:PutObject` |
 | GetObject, HeadObject | `GET`, `HEAD /B/K` | `s3:GetObject` |
 | DeleteObject | `DELETE /B/K` | `s3:DeleteObject` |
+| One version of an object | the same with `?versionId=` | `s3:GetObjectVersion`, `s3:DeleteObjectVersion` |
+| Get / PutObjectRetention | `?retention` | `s3:GetObjectRetention`, `s3:PutObjectRetention`; to shorten governance also `s3:BypassGovernanceRetention` |
+| Get / PutObjectLegalHold | `?legal-hold` | `s3:GetObjectLegalHold`, `s3:PutObjectLegalHold` |
 | CopyObject | `PUT` with `x-amz-copy-source` | read on the source, `s3:PutObject` on the target |
 | CreateMultipartUpload | `POST /B/K?uploads` | `s3:PutObject` |
 | UploadPart, UploadPartCopy | `PUT /B/K?partNumber&uploadId` | `s3:PutObject` |
@@ -53,6 +60,9 @@ accepts a setting and then ignores it.
 - **Stored with the object:** `Content-Type`, `Cache-Control`,
   `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`,
   `x-amz-meta-*` (2 KiB in total).
+- **Protection:** `x-amz-server-side-encryption: AES256`,
+  `x-amz-object-lock-mode`, `-retain-until-date` and `-legal-hold`,
+  `x-amz-bypass-governance-retention`.
 - **Integrity:** `Content-MD5` and `x-amz-checksum-*`, checked before the object
   becomes visible.
 - `x-amz-acl: private` and `x-amz-storage-class: STANDARD` are accepted because
@@ -63,8 +73,8 @@ accepts a setting and then ignores it.
 
 ## Not implemented
 
-Versioning, lifecycle rules, object lock, tagging, ACLs, CORS, server-side
-encryption, replication between deployments, notifications, inventory, static
+Tagging, lifecycle rules with tags or transitions, ACLs, CORS, encryption with
+KMS or client keys (SSE-C), MFA delete, replication between deployments, notifications, inventory, static
 websites, `SelectObjectContent`, browser form uploads, virtual-hosted-style
 addresses, and reading a single part with `partNumber`.
 

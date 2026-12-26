@@ -49,8 +49,8 @@ NodeDescriptor 1──* DiskDescriptor
 `name`, `created_at`, `versioning` (`Unversioned | Enabled | Suspended`),
 `default_policy` (`DurabilityPolicy`), `generation` (bumped on delete +
 recreate so stale references to an old incarnation are detectable).
-Planned fields: owner, lifecycle rules, bucket policy, object lock config,
-CORS, encryption default.
+Lifecycle rules, object lock and default encryption are records of their own next
+to the bucket (ADR-019, ADR-020). Planned: CORS.
 
 ### ObjectVersion
 `bucket`, `key`, `version_id` (`None` = S3 "null" version), `created_at`,

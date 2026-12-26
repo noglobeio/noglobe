@@ -160,8 +160,9 @@ Planned crates, added only when their implementation starts:
 | Cluster: automatic joining, failover, three copies, repair, lost disks, removing nodes | **Done** (ADR-016), one metadata group |
 | Moving data to new nodes, draining, background check of all data | Planned |
 | Splitting the metadata (Multi-Raft) | Planned (ADR-014 P4) |
-| Erasure coding | Planned (ADR-006) |
-| Versioning, lifecycle, tagging, CORS, object lock, encryption at rest | Planned |
+| Erasure coding | **Done** (ADR-006) |
+| Versioning, object lock, lifecycle rules (ADR-020), encryption at rest (ADR-019) | **Done** |
+| Tagging, CORS, KMS and SSE-C | Planned |
 
 ## 8. Document map
 

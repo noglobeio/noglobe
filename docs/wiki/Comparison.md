@@ -8,7 +8,7 @@ what is wrong. Speed is on its own page: [Performance](Performance.md).
 
 | You need | Look at |
 |---|---|
-| Versioning, object lock, erasure coding, encryption at rest today | RustFS, SeaweedFS, Ceph |
+| Replication between sites, notifications, tags, a KMS | RustFS, SeaweedFS, Ceph |
 | Petabytes, block and file storage as well, a team to run it | Ceph |
 | Nodes in several places with slow links between them, little memory | Garage |
 | Billions of small files, a file system as well | SeaweedFS |
@@ -22,19 +22,18 @@ what is wrong. Speed is on its own page: [Performance](Performance.md).
 | Written in | Rust | Rust | Go | Rust | Go | C++ |
 | Licence | not decided | Apache 2.0 | AGPLv3 | AGPLv3 | Apache 2.0 | LGPL |
 | Maintained | yes, young | yes | **no**, archived April 2026 | yes | yes | yes |
-| Copies | up to 3 full copies | erasure coding | erasure coding | full copies | copies; erasure coding for warm data | both |
-| Versioning | no | yes | yes | no | yes | yes |
-| Object lock | no | yes | yes | no | yes | yes |
-| Lifecycle rules | no | yes | yes | expiration only | yes | yes |
-| Encryption at rest | no | yes | yes | with the client's key | yes | yes |
+| Copies | 3 copies; erasure coding over 1 MiB from 4 nodes | erasure coding | erasure coding | full copies | copies; erasure coding for warm data | both |
+| Versioning | yes | yes | yes | no | yes | yes |
+| Object lock | yes | yes | yes | no | yes | yes |
+| Lifecycle rules | expiration only | yes | yes | expiration only | yes | yes |
+| Encryption at rest | yes, no KMS | yes | yes | with the client's key | yes | yes |
 | Policies in JSON | yes | yes | yes | no, permissions per key | yes | yes |
 | Single sign-on (OIDC) | yes | yes | yes | no | yes | yes |
 | Web console | yes, with MFA | yes | object browser only | no | yes | yes, dashboard |
 | Metadata | Raft, flushed | with the data | with the data | CRDTs, quorum | filer database | RADOS |
 
-noglobe misses more than it has. The [list of what is missing](Limits.md) is
-long, and the first four gaps in this table are the reason to choose something
-else today.
+Most of the features of noglobe are new, and nobody has run them for years. Read
+the [list of what is missing](Limits.md) before you decide.
 
 ## Is a confirmed write on the disk?
 

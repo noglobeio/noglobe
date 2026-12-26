@@ -15,7 +15,7 @@ separate sink for audit events (they go to the log with the target `audit`).
 | Authenticated client exceeding rights | Yes | IAM + bucket policy evaluation, default deny |
 | Network eavesdropper / MITM | Yes | TLS for clients, mTLS internally |
 | Rogue host joining cluster | Yes | mTLS with cluster CA; cluster id checks |
-| Stolen disk | Yes | Encryption at rest (planned; use disk encryption until then) |
+| Stolen disk | Yes, if turned on | Encryption at rest (ADR-019); names and metadata need disk encryption |
 | Compromised node with root | Partially | Can read data it stores and keys in its memory; limited by per-object data keys and KEK not stored on disks |
 | Operator mistake | Yes | Guarded destructive ops, quarantine, delayed GC, audit |
 | Denial of service | Partially | Admission control, request size limits, per-key rate limits (planned) |
@@ -76,12 +76,11 @@ because most providers default to it, ECDSA/EdDSA recommended).
 
 ## 6. Encryption at rest
 
-Envelope encryption (ADR-009): per object version data key (DEK, 256-bit,
-random) → AES-256-GCM per block, nonce = `chunk_id[0..8] ‖ block_index(u32)`
-(unique per DEK since chunk ids are unique and blocks are never rewritten).
-DEK wrapped by KEK (keyring id + version) and stored in `ObjectData`. KEK
-rotation re-wraps DEKs (metadata-only). SSE-C: DEK derived from the client
-key is never stored; only a salted HMAC of the key is stored for validation.
+ADR-019: a random 256-bit key per object, sealed with the master key and bound to
+the object id; from it a key per part (HKDF-SHA384); AES-256-GCM in frames of 64 KiB
+whose nonce is the frame number with a mark on the last. Everything after that,
+digests, copies, shards and the network between nodes, sees only ciphertext. Not
+built: KMS, SSE-C, changing the master key.
 
 ## 7. Transport
 
@@ -120,7 +119,8 @@ hashes, so 256-bit symmetric keys keep a 128-bit post-quantum margin.
 | Purpose | Algorithm | Post-quantum status |
 |---|---|---|
 | Console passwords | Argon2id (m = 64 MiB, t = 3, p = 1, 16-byte salt), parameters stored per hash | Not affected (memory-hard hash) |
-| Secrets at rest (access-key secrets, TOTP secrets), object data | AES-256-GCM, 96-bit random nonce, AAD binds purpose + owner; keys identified for rotation | 128-bit margin under Grover |
+| Secrets at rest (access-key secrets, TOTP secrets, object keys) | AES-256-GCM, 96-bit random nonce, AAD binds purpose + owner; keys identified for rotation | 128-bit margin under Grover |
+| Object data, if turned on | AES-256-GCM, a key per object and part, nonce = frame number (ADR-019) | 128-bit margin under Grover |
 | Session tokens, recovery codes | 256-bit CSPRNG tokens; only SHA-256 digests stored | Not affected |
 | Integrity of on-disk formats | CRC32C (accidental corruption) + BLAKE3 (chunk content digest) | Not affected |
 | TLS key exchange | **X25519MLKEM768** (hybrid: classical X25519 + NIST ML-KEM, FIPS 203) preferred; X25519 fallback | Hybrid is quantum-resistant against harvest-now-decrypt-later |

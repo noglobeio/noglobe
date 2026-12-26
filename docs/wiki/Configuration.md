@@ -68,6 +68,8 @@ See [Backup and recovery](Backup-and-recovery.md).
 | Setting | Default | Meaning |
 |---|---|---|
 | `keep_deleted_hours` | 24 | Hours until the space of deleted and overwritten objects is freed, 1 to 24. Running downloads of a deleted object can finish in this time. Use the same value on every node |
+| `erasure_coding` | `true` | Store objects over 1 MiB as shards when four or more nodes are online; `false` always writes copies |
+| `encrypt` | `false` | Encrypt all new objects on disk. Use the same value on every node, and back up the master key: without it they are lost |
 
 ## `[auth]`
 

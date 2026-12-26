@@ -12,12 +12,16 @@
 | S3 requests | Signature version 4, compared in constant time |
 | S3 connections | TLS 1.2 or 1.3 with post-quantum hybrid key exchange, if you configure a certificate |
 | Between nodes | mutual TLS 1.3 with the cluster's own authority; a node without its certificate is refused |
+| Objects on disk, if turned on | AES-256-GCM with a random key per object, sealed with the master key ([details](../adr/ADR-019-encryption-at-rest.md)) |
+| Objects against deletion | [object lock](Buckets-and-objects.md#object-lock), checked by every node |
 | Stored data | CRC32C for each block and BLAKE3 for each chunk, checked on reading |
 | Files of the server | readable only for the account it runs as |
 | Uploaded files in the browser | served in a sandbox, so scripts in them do not run |
 
-**Objects are not encrypted on disk.** Use disk encryption (LUKS) if a stolen
-disk is a concern.
+**Objects are encrypted on disk only if you turn it on**, for a bucket or for the
+[whole server](Configuration.md#storage). Names, sizes and metadata of objects are
+never encrypted, so use disk encryption (LUKS) as well if a stolen disk is a
+concern.
 
 ## Checklist before going live
 

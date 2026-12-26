@@ -253,9 +253,10 @@ handling, drain, superblock repair command. Console: jobs with progress
 - [x] Benchmarks against RustFS, MinIO, Garage and SeaweedFS (`bench/`)
 - [x] Client libraries for the console API (`clients/`)
 
-## M8 — Erasure coding
+## M8 — Erasure coding *(done)*
 
-Library spike, EC write/read/degraded read/repair, range reads on EC.
+- [x] 2+2 and 4+2 by the number of nodes, write, read, range, degraded read, repair
+  (ADR-006; `noglobe-server/tests/cluster.rs`)
 
 ## M8.5 — Multi-Raft scale-out (phase P4)
 
@@ -270,11 +271,14 @@ CPU and network.
 
 ## M9 — S3 completeness
 
-Versioning, lifecycle, tagging, CORS, UploadPartCopy, ListObjectVersions.
+- [x] Versioning, ListObjectVersions, object lock, lifecycle expiration (ADR-020;
+  `noglobe-meta/tests/versions.rs`, `noglobe-server/tests/versions.rs`)
+- [ ] Tagging, CORS
 
 ## M10 — Encryption at rest
 
-SSE-S3, SSE-C, keyring, KEK rotation.
+- [x] SSE-S3 per request, bucket or server (ADR-019; `noglobe-server/tests/encryption.rs`)
+- [ ] SSE-C, KMS, changing the master key
 
 ## M11 — Operations
 

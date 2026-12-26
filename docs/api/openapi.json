@@ -580,6 +580,15 @@
         "properties": {
          "name": {
           "type": "string"
+         },
+         "versioning": {
+          "type": "boolean"
+         },
+         "object_lock": {
+          "type": "boolean"
+         },
+         "encryption": {
+          "type": "boolean"
          }
         }
        }
@@ -828,6 +837,608 @@
     }
    }
   },
+  "/buckets/{bucket}/versioning": {
+   "put": {
+    "tags": [
+     "Buckets"
+    ],
+    "summary": "Turn versioning on or suspend it",
+    "operationId": "putBucketsBucketVersioning",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "enabled"
+        ],
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/encryption": {
+   "put": {
+    "tags": [
+     "Buckets"
+    ],
+    "summary": "Encrypt new objects on disk",
+    "operationId": "putBucketsBucketEncryption",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "enabled"
+        ],
+        "properties": {
+         "enabled": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/object-lock": {
+   "put": {
+    "tags": [
+     "Buckets"
+    ],
+    "summary": "Turn object lock on, or change the default retention",
+    "operationId": "putBucketsBucketObjectLock",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "default"
+        ],
+        "properties": {
+         "default": {
+          "oneOf": [
+           {
+            "type": "null"
+           },
+           {
+            "type": "object",
+            "required": [
+             "mode",
+             "period",
+             "years"
+            ],
+            "properties": {
+             "mode": {
+              "type": "string",
+              "enum": [
+               "GOVERNANCE",
+               "COMPLIANCE"
+              ]
+             },
+             "period": {
+              "type": "integer"
+             },
+             "years": {
+              "type": "boolean"
+             }
+            }
+           }
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/lifecycle": {
+   "get": {
+    "tags": [
+     "Buckets"
+    ],
+    "summary": "Read the lifecycle rules",
+    "operationId": "getBucketsBucketLifecycle",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "rules"
+         ],
+         "properties": {
+          "rules": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/LifecycleRule"
+           }
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "put": {
+    "tags": [
+     "Buckets"
+    ],
+    "summary": "Replace the lifecycle rules; an empty list removes them",
+    "operationId": "putBucketsBucketLifecycle",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "rules"
+        ],
+        "properties": {
+         "rules": {
+          "type": "array",
+          "items": {
+           "$ref": "#/components/schemas/LifecycleRule"
+          }
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/versions": {
+   "get": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "Versions of one object, newest first",
+    "operationId": "getBucketsBucketVersions",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "key",
+      "in": "query",
+      "required": true,
+      "description": "Object key",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "versions",
+          "more"
+         ],
+         "properties": {
+          "versions": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/ObjectVersion"
+           }
+          },
+          "more": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "post": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "Make a version the current one, or delete it for good",
+    "operationId": "postBucketsBucketVersions",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "key",
+         "id",
+         "action"
+        ],
+        "properties": {
+         "key": {
+          "type": "string"
+         },
+         "id": {
+          "type": "string"
+         },
+         "action": {
+          "type": "string",
+          "enum": [
+           "restore",
+           "delete"
+          ]
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/deleted": {
+   "get": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "Objects hidden by a delete marker",
+    "operationId": "getBucketsBucketDeleted",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "prefix",
+      "in": "query",
+      "required": false,
+      "description": "Only keys that begin with this",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "after",
+      "in": "query",
+      "required": false,
+      "description": "Continue after this key",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "entries",
+          "next"
+         ],
+         "properties": {
+          "entries": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "required": [
+             "key",
+             "id",
+             "deleted_at"
+            ],
+            "properties": {
+             "key": {
+              "type": "string"
+             },
+             "id": {
+              "type": "string"
+             },
+             "deleted_at": {
+              "type": "integer",
+              "description": "Unix seconds"
+             }
+            }
+           }
+          },
+          "next": {
+           "type": [
+            "string",
+            "null"
+           ]
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/undelete": {
+   "post": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "Bring a deleted object back",
+    "operationId": "postBucketsBucketUndelete",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "key",
+         "id"
+        ],
+        "properties": {
+         "key": {
+          "type": "string"
+         },
+         "id": {
+          "type": "string",
+          "description": "Id of the delete marker"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
   "/buckets/{bucket}/objects": {
    "get": {
     "tags": [
@@ -1026,6 +1637,15 @@
       "in": "query",
       "required": true,
       "description": "Object key",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "version",
+      "in": "query",
+      "required": false,
+      "description": "Version id; without it, the current one",
       "schema": {
        "type": "string"
       }
@@ -1625,10 +2245,10 @@
        "schema": {
         "type": "object",
         "required": [
-         "policy"
+         "name"
         ],
         "properties": {
-         "policy": {
+         "name": {
           "type": "string"
          }
         }
@@ -2193,10 +2813,10 @@
        "schema": {
         "type": "object",
         "required": [
-         "user"
+         "name"
         ],
         "properties": {
-         "user": {
+         "name": {
           "type": "string"
          }
         }
@@ -2299,10 +2919,10 @@
        "schema": {
         "type": "object",
         "required": [
-         "policy"
+         "name"
         ],
         "properties": {
-         "policy": {
+         "name": {
           "type": "string"
          }
         }
@@ -3400,6 +4020,141 @@
      }
     }
    },
+   "LifecycleRule": {
+    "type": "object",
+    "required": [
+     "id",
+     "enabled",
+     "prefix"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "enabled": {
+      "type": "boolean"
+     },
+     "prefix": {
+      "type": "string"
+     },
+     "larger_than": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "smaller_than": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "expire_days": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "expire_date": {
+      "type": [
+       "integer",
+       "null"
+      ],
+      "description": "Unix seconds, midnight UTC"
+     },
+     "expire_markers": {
+      "type": "boolean"
+     },
+     "noncurrent_days": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "noncurrent_keep": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "abort_days": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     }
+    }
+   },
+   "ObjectVersion": {
+    "type": "object",
+    "required": [
+     "id",
+     "latest",
+     "marker",
+     "size",
+     "etag",
+     "modified",
+     "legal_hold",
+     "retention"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "latest": {
+      "type": "boolean"
+     },
+     "marker": {
+      "type": "boolean"
+     },
+     "size": {
+      "type": [
+       "integer",
+       "null"
+      ]
+     },
+     "etag": {
+      "type": [
+       "string",
+       "null"
+      ]
+     },
+     "modified": {
+      "type": "integer",
+      "description": "Unix seconds"
+     },
+     "legal_hold": {
+      "type": "boolean"
+     },
+     "retention": {
+      "oneOf": [
+       {
+        "type": "null"
+       },
+       {
+        "type": "object",
+        "required": [
+         "mode",
+         "until"
+        ],
+        "properties": {
+         "mode": {
+          "type": "string",
+          "enum": [
+           "GOVERNANCE",
+           "COMPLIANCE"
+          ]
+         },
+         "until": {
+          "type": "integer",
+          "description": "Unix seconds"
+         }
+        }
+       }
+      ]
+     }
+    }
+   },
    "Provider": {
     "type": "object",
     "required": [
@@ -3408,8 +4163,7 @@
      "issuer",
      "client_id",
      "scopes",
-     "username_claim",
-     "create_users"
+     "username_claim"
     ],
     "properties": {
      "id": {
@@ -3454,20 +4208,6 @@
         "type": "string"
        }
       }
-     },
-     "default_groups": {
-      "type": "array",
-      "items": {
-       "type": "string"
-      }
-     },
-     "create_users": {
-      "type": "boolean",
-      "description": "Create an account at the first sign-in"
-     },
-     "remove_client_secret": {
-      "type": "boolean",
-      "description": "Only when changing a provider"
      }
     }
    },

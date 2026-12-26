@@ -11,7 +11,7 @@ supersede an earlier one. Status values: *Proposed*, *Accepted*, *Superseded*.
 | [ADR-003](ADR-003-consistency-model.md) | Consistency model | Accepted |
 | [ADR-004](ADR-004-transactional-publication.md) | Transactional object publication | Accepted |
 | [ADR-005](ADR-005-replication.md) | Replication and write quorums | Accepted |
-| [ADR-006](ADR-006-erasure-coding.md) | Erasure coding | Proposed |
+| [ADR-006](ADR-006-erasure-coding.md) | Erasure coding | Accepted |
 | [ADR-007](ADR-007-placement.md) | Placement and failure domains | Accepted |
 | [ADR-008](ADR-008-networking.md) | Networking and RPC | Accepted |
 | [ADR-009](ADR-009-security.md) | Security model | Accepted |
@@ -24,3 +24,5 @@ supersede an earlier one. Status values: *Proposed*, *Accepted*, *Superseded*.
 | [ADR-016](ADR-016-cluster-transport-and-membership.md) | Cluster transport, membership and repair | Accepted |
 | [ADR-017](ADR-017-small-objects-and-write-path.md) | Small objects in the metadata, fewer flushes per write | Accepted |
 | [ADR-018](ADR-018-packs.md) | Packs: many small chunks share a file and a flush | Accepted |
+| [ADR-019](ADR-019-encryption-at-rest.md) | Encryption at rest | Accepted |
+| [ADR-020](ADR-020-versioning-lock-lifecycle.md) | Versioning, object lock and lifecycle rules | Accepted |

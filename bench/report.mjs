@@ -20,6 +20,7 @@ const steps = (file, setup, test) => {
   }
 };
 steps("ramp.jsonl", "1 node", "limit");
+steps("many.jsonl", "1 node", "reads from 100,000 objects");
 steps("cluster.jsonl", "4 nodes", "speed");
 steps("cluster-kill.jsonl", "4 nodes", "one node killed");
 

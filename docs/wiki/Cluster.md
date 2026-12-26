@@ -11,6 +11,10 @@ survive two failures; up to seven are supported.
 - **Larger objects** are cut into chunks. Each chunk is stored on **three
   different nodes**; a write is confirmed when at least two of them have it
   safely on disk. With five nodes, each object lives on three of the five.
+- **Objects over 1 MiB** are erasure-coded as soon as there are four nodes: cut
+  into data and parity shards on different nodes, of which any two may be lost. That
+  takes less space than copies. With fewer than four nodes online, new objects are
+  written as copies.
 - **Every node answers every request.** Clients can use any address, or a load
   balancer in front. A finished write is visible on all nodes immediately.
 - If the leader fails, the others elect a new one, usually within one to three
@@ -22,7 +26,9 @@ survive two failures; up to seven are supported.
 |---|---|---|
 | 1 | 0 | all of it (half with two or more disks) |
 | 3 | 1 | one third |
-| 5 | 2 for metadata; objects have 3 copies | one third |
+| 4 | 1 | half for objects over 1 MiB, one third for smaller ones |
+| 5 | 2 | half, one third |
+| 6, 7 | 2, 3 for metadata; 2 for objects | two thirds, one third |
 
 ## Set it up
 
@@ -138,5 +144,5 @@ to keep.
 
 With two of three nodes gone, the remaining one refuses reads and writes,
 because it cannot know whether its state is the latest. Bring one of the others
-back. There is no command yet to force a single node to continue; see
+back. Copies and shards on the missing nodes are not lost by this. There is no command yet to force a single node to continue; see
 [Limits](Limits.md).

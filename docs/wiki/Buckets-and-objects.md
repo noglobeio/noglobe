@@ -40,10 +40,70 @@ simultaneous requests wins; the others get `412 PreconditionFailed`.
 
 ## Deleting
 
-There is no trash and no versioning yet: a deleted object is gone for users at
-once. The space of large objects is freed after 24 hours, or sooner with
+Without versioning, a deleted object is gone for users at once. The space of large objects is freed after 24 hours, or sooner with
 [`keep_deleted_hours`](Configuration.md#storage); until then the chunk
 files still exist on disk, which can help in an emergency but is not a backup.
+
+## Versioning
+
+Turn it on in the **Settings** of a bucket, when you create it, or with
+
+```sh
+aws --profile noglobe s3api put-bucket-versioning --bucket documents \
+  --versioning-configuration Status=Enabled
+```
+
+From then on an overwritten object stays as an older version, and a deleted one is
+only hidden behind a delete marker. In the console, the panel of an object shows
+its versions, and **Deleted objects** brings back what was deleted.
+
+- Every version takes up its full space. A lifecycle rule can remove old ones.
+- Deleting a single version is final.
+- Versioning can be suspended, not removed: existing versions stay.
+- A bucket can only be deleted when all versions are gone.
+
+Versioning is no backup: it does not help against a lost cluster.
+
+## Object lock
+
+A locked version cannot be deleted or replaced until its time is over (write once,
+read many). Turn it on for a bucket, with a default time for new objects if you
+like. This cannot be undone, and versioning stays on.
+
+| | |
+|---|---|
+| Governance | users with `s3:BypassGovernanceRetention` can delete or shorten |
+| Compliance | **nobody** can delete or shorten before the time is over, not even root |
+| Legal hold | no end date; stays until somebody with `s3:PutObjectLegalHold` removes it |
+
+Try it with governance and a short time first. A mistake in compliance mode costs
+the space until the date has passed.
+
+## Lifecycle rules
+
+Rules delete by themselves, once a day after midnight UTC:
+
+- objects some days after they were written, or from a date on
+- old versions some days after they were replaced, keeping the newest few
+- delete markers with nothing behind them
+- unfinished multipart uploads
+
+A rule applies to a prefix, and if you want to objects of a certain size. In the
+console they are on the **Lifecycle** tab. A new rule starts within a minute, for
+everything that is old enough already.
+
+## Encryption
+
+With encryption on, new objects are encrypted on disk with AES-256-GCM and a key
+of their own. Turn it on for a bucket, for a single upload with
+`x-amz-server-side-encryption: AES256`, or for everything with
+[`encrypt = true`](Configuration.md#storage). Existing objects stay as they are;
+copy an object onto itself to encrypt it.
+
+> The keys are sealed with the master key. **If the master key is lost, encrypted
+> objects are lost.** [Back it up](Backup-and-recovery.md) first.
+
+Names, sizes, dates and metadata of objects are not encrypted.
 
 ## Previews
 

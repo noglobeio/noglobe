@@ -5,13 +5,14 @@ Rust, contains the storage engine, the replicated metadata store, the S3 API and
 the web console. It runs on one server or on a cluster of three to seven.
 
 - **Works with S3 tools:** AWS CLI, boto3 and other SDKs, multipart uploads,
-  presigned addresses, conditional writes, checksums
-- **Keeps working when a machine fails:** three copies on different nodes, Raft for
+  presigned addresses, conditional writes, checksums, versioning, object lock,
+  lifecycle rules
+- **Keeps working when a machine fails:** three copies or erasure coding, Raft for
   the metadata, automatic failover and repair, every node serves every request
 - **Consistent:** a finished write is on stable storage and visible everywhere
 - **Safe by default:** no default password, two-factor authentication for
   administrators, AWS-style policies, OpenID Connect, no anonymous access,
-  mutual TLS between nodes
+  mutual TLS between nodes, encryption on disk if you turn it on
 - **A console that is part of the server:** buckets, uploads, previews, users,
   policies with a simulator, security findings, cluster state
 
