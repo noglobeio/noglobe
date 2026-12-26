@@ -4,6 +4,9 @@ description = "Noglobe server (noglobed): startup, configuration, S3 and admin H
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
 publish.workspace = true
 
 [[bin]]

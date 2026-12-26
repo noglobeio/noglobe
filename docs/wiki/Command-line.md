@@ -16,6 +16,7 @@ seconds first.
 
 | Command | Purpose |
 |---|---|
+| `setup --disk DIR [--disk DIR] [--listen IP:PORT] [--tls-cert FILE --tls-key FILE] [--config FILE]` | Set up a new single server: configuration, disks and the root user. It takes only empty directories and replaces no file |
 | `disk format PATH --confirm PATH [--cluster-id ID]` | Prepare an empty directory. Refuses anything that is not empty |
 | `disk inspect PATH [--json]` | Show both copies of the superblock. Safe on a running server |
 | `disk verify PATH [--quarantine]` | Check every chunk on a disk; the server must be stopped. `--quarantine` moves damaged chunks aside, it never deletes. Exit code 4 means damage was found |

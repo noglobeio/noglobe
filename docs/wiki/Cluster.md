@@ -108,8 +108,7 @@ of the console shows when all three are online.
 Three nodes on one computer, for evaluation:
 
 ```sh
-docker build -t noglobe:dev .
-cd deploy/compose
+git clone https://github.com/noglobeio/noglobe && cd noglobe/deploy/compose
 docker compose run --rm setup     # prints the root password once
 docker compose up -d
 ```

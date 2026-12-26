@@ -38,6 +38,13 @@ publishing {
                 name = "noglobe client"
                 description = "Client for the management API of noglobe, a self-hosted object store"
                 url = "https://github.com/noglobeio/noglobe-java"
+                licenses {
+                    license {
+                        name = "Apache-2.0"
+                        url = "https://www.apache.org/licenses/LICENSE-2.0"
+                    }
+                }
+                scm { url = "https://github.com/noglobeio/noglobe-java" }
             }
         }
     }

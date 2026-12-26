@@ -32,3 +32,9 @@ c.logout().await?;
 
 `src/calls.rs` is generated in the noglobe repository (`node clients/generate.mjs`).
 Tests against a fresh server: `NOGLOBE_TEST_ADDRESS=... NOGLOBE_TEST_PASSWORD=... cargo test`
+
+## Licence
+
+[Apache-2.0](LICENSE). The code is written in the
+[noglobe repository](https://github.com/noglobeio/noglobe/tree/main/clients); please open
+issues and pull requests there.

@@ -1,0 +1,21 @@
+# The published image: the programs of a release, see build.sh. The Dockerfile
+# at the top of the repository builds everything from source instead.
+FROM debian:trixie-slim
+ARG TARGETARCH
+ARG VERSION
+LABEL org.opencontainers.image.title="noglobe" \
+      org.opencontainers.image.description="Self-hosted object storage with an S3-compatible API" \
+      org.opencontainers.image.version="$VERSION" \
+      org.opencontainers.image.licenses="AGPL-3.0-only" \
+      org.opencontainers.image.source="https://github.com/noglobeio/noglobe" \
+      org.opencontainers.image.url="https://noglobe.io" \
+      org.opencontainers.image.documentation="https://noglobe.io/docs/"
+# Numeric user, so orchestrators can verify it is not root.
+RUN install -d -o 10001 -g 10001 -m 0700 /data /etc/noglobe
+COPY linux-${TARGETARCH}/noglobed linux-${TARGETARCH}/noglobe /usr/local/bin/
+COPY linux-${TARGETARCH}/LICENSE linux-${TARGETARCH}/THIRD-PARTY-LICENSES.txt /usr/share/doc/noglobe/
+USER 10001:10001
+EXPOSE 9000 9100
+HEALTHCHECK --interval=10s --timeout=4s --start-period=20s CMD ["noglobe", "admin", "ready"]
+ENTRYPOINT ["noglobed"]
+CMD ["--config", "/etc/noglobe/noglobe.toml"]

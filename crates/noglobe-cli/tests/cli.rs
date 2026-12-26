@@ -140,3 +140,52 @@ fn inspect_unformatted_exits_nonzero() {
         .unwrap();
     assert_eq!(out.status.code(), Some(3));
 }
+
+#[test]
+fn setup_does_everything_once() {
+    let d = tempfile::tempdir().unwrap();
+    let at = |p: &str| d.path().join(p);
+    let run = |disks: &[&str], more: &[&str]| {
+        let mut c = noglobe();
+        c.arg("setup").arg("--config").arg(at("noglobe.toml"));
+        for p in disks {
+            c.arg("--disk").arg(at(p));
+        }
+        let out = c.args(more).output().unwrap();
+        let text = [out.stdout, out.stderr].concat();
+        (
+            out.status.success(),
+            String::from_utf8_lossy(&text).into_owned(),
+        )
+    };
+    // Nothing is left behind when something is wrong.
+    std::fs::create_dir(at("used")).unwrap();
+    std::fs::write(at("used/photo.jpg"), "x").unwrap();
+    for (disks, more, why) in [
+        (&["d1", "used"][..], &[][..], "is not empty"),
+        (&["d1"], &["--listen", "0.0.0.0:9000"], "--tls-cert"),
+        (&["none/d1"], &[], "creating"),
+        (&["d1", "d1"], &[], ""),
+    ] {
+        let (ok, text) = run(disks, more);
+        assert!(!ok && text.contains(why), "{text}");
+        assert!(!at("noglobe.toml").exists() && !at("d1").exists(), "{text}");
+    }
+
+    let (ok, text) = run(
+        &["d1", "d2"],
+        &["--listen", "0.0.0.0:9000", "--without-tls"],
+    );
+    assert!(ok, "{text}");
+    assert!(text.contains("Generated root password"), "{text}");
+    let config = noglobe_server::Config::load(&at("noglobe.toml")).unwrap();
+    assert_eq!(config.disks.len(), 2);
+    assert!(config.auth.console_without_tls);
+    assert!(at("master.key").exists());
+
+    let before = std::fs::read(at("noglobe.toml")).unwrap();
+    let (ok, text) = run(&["d3"], &[]);
+    assert!(!ok && text.contains("noglobe.toml"), "{text}");
+    assert_eq!(std::fs::read(at("noglobe.toml")).unwrap(), before);
+    assert!(!at("d3").exists());
+}

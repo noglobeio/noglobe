@@ -4,6 +4,7 @@
 //! via the admin API is planned (see docs/implementation/roadmap.md).
 
 mod certs;
+mod setup;
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -28,6 +29,13 @@ struct Cli {
 enum Command {
     /// Print version information.
     Version,
+    /// Set up a new single server: writes the configuration, formats the disks
+    /// and creates the root user.
+    ///
+    /// Run it once, as the user the server runs as. It only takes empty
+    /// directories and never replaces a file. For a cluster, see
+    /// https://noglobe.io/docs/cluster/
+    Setup(setup::Args),
     /// Local disk management.
     #[command(subcommand)]
     Disk(DiskCommand),
@@ -189,6 +197,16 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
         Command::Version => {
             println!("noglobe {}", noglobe_core::VERSION);
             Ok(ExitCode::SUCCESS)
+        }
+        Command::Setup(a) => {
+            a.prepare()?;
+            bootstrap(&a.config, "root", a.password_stdin).with_context(|| {
+                format!(
+                    "the disks are ready, but there is no root user yet; repeat this step with \
+                     `noglobe admin bootstrap --generate-password --config {}`",
+                    a.config.display()
+                )
+            })
         }
         Command::Disk(DiskCommand::Format {
             path,

@@ -1,71 +1,141 @@
-# noglobe
+<div align="center">
 
-Self-hosted object storage with an S3-compatible API. One program, written in
-Rust, contains the storage engine, the replicated metadata store, the S3 API and
-the web console. It runs on one server or on a cluster of three to seven.
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/logo-dark.svg">
+  <img src="docs/assets/logo-light.svg" alt="noglobe" width="300">
+</picture>
 
-- **Works with S3 tools:** AWS CLI, boto3 and other SDKs, multipart uploads,
-  presigned addresses, conditional writes, checksums, versioning, object lock,
-  lifecycle rules, tags, CORS
-- **Connects to the rest:** signed web hooks for changes, replication to another site
-- **Keeps working when a machine fails:** three copies or erasure coding, Raft for
-  the metadata, automatic failover and repair, regular checks of all stored data, every
-  node serves every request
-- **Consistent:** a finished write is on stable storage and visible everywhere
-- **Safe by default:** no default password, two-factor authentication for
-  administrators, AWS-style policies, OpenID Connect, no anonymous access,
-  mutual TLS between nodes, encryption on disk if you turn it on, also with your own keys
-- **A console that is part of the server:** buckets, uploads, previews, users,
-  policies with a simulator, security findings, cluster state
+**Self-hosted, S3-compatible object storage, written in Rust**
 
-> **Status: early.** The features above work and are tested, but nobody has run
-> noglobe in production for years. Read [Limits](docs/wiki/Limits.md) first, and
-> keep a backup.
+[![CI](https://github.com/noglobeio/noglobe/actions/workflows/ci.yml/badge.svg)](https://github.com/noglobeio/noglobe/actions/workflows/ci.yml)
+[![Release](https://img.shields.io/github/v/release/noglobeio/noglobe?color=395B80)](https://github.com/noglobeio/noglobe/releases/latest)
+[![Docker](https://img.shields.io/docker/v/noglobe/noglobe?label=docker&sort=semver&color=395B80)](https://hub.docker.com/r/noglobe/noglobe)
+[![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-395B80)](LICENSING.md)
+
+[Website](https://noglobe.io) · [Documentation](https://noglobe.io/docs/) ·
+[Quick start](https://noglobe.io/docs/quick-start.html) ·
+[S3 compatibility](https://noglobe.io/docs/s3-api.html) ·
+[Benchmarks](https://noglobe.io/docs/performance.html) ·
+[Compare](https://noglobe.io/docs/comparison.html)
+
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="docs/assets/console-dark.webp">
+  <img src="docs/assets/console-light.webp" alt="The web console of noglobe with the files in a bucket" width="860">
+</picture>
+
+</div>
+
+noglobe stores files on your own servers behind the API of Amazon S3. The storage engine,
+the replicated metadata, the S3 API and a full web console are one program. It runs on a
+single server or on a cluster of three to seven, and is an open-source alternative to MinIO.
+
+> [!NOTE]
+> **Status: early.** What is described here works and is tested, also with killed nodes
+> and disks that lose power. But nobody has run noglobe in production for years. Read the
+> [limits](docs/wiki/Limits.md) first, and keep a backup.
 
 ## Start
 
-```sh
-npm --prefix crates/noglobe-console/web ci
-npm --prefix crates/noglobe-console/web run build
-cargo build --release
-```
-
-Then follow the [quick start](docs/wiki/Quick-start.md), or try a three-node cluster:
+**Docker**
 
 ```sh
-docker build -t noglobe:dev .
-cd deploy/compose
-docker compose run --rm setup     # prints the root password once
-docker compose up -d              # http://localhost:9101
+docker run --rm -v noglobe-config:/etc/noglobe -v noglobe-data:/data \
+  --entrypoint noglobe noglobe/noglobe:0.4.0 \
+  setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls     # prints the password
+
+docker run -d --name noglobe --init --stop-timeout 40 -p 127.0.0.1:9000:9000 \
+  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.4.0
 ```
 
-## Documentation
-
-- **Using and operating it:** [docs/wiki](docs/wiki/Home.md)
-- **APIs:** [S3 API](docs/wiki/S3-API.md), [console API](docs/wiki/Console-API.md)
-  ([OpenAPI](docs/api/openapi.json)); libraries for
-  [JavaScript](clients/js/README.md), [Python](clients/python/README.md),
-  [Go](clients/go/README.md), [Rust](clients/rust/README.md) and [Java](clients/java/README.md)
-- **How it works:** [overview](docs/architecture/overview.md),
-  [data model](docs/architecture/data-model.md),
-  [consistency and durability](docs/architecture/consistency-and-durability.md),
-  [storage format](docs/architecture/storage-format.md),
-  [recovery](docs/architecture/recovery.md),
-  [security](docs/architecture/security.md)
-- **Why it works that way:** [decision records](docs/adr/README.md)
-- **What comes next:** [roadmap](docs/implementation/roadmap.md)
-- **Measurements:** [performance](docs/wiki/Performance.md), made with [bench/](bench/README.md)
-
-## Development
+**Debian, Ubuntu, RHEL, Rocky Linux, Fedora, SUSE** (x86-64 and ARM64)
 
 ```sh
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
+curl -fsSL https://noglobe.io/install.sh | sudo sh
+sudo -u noglobe noglobe setup --disk /var/lib/noglobe/disk1        # prints the password
+sudo systemctl enable --now noglobed
 ```
 
-Linux is the target platform. macOS works for development.
+Open <http://localhost:9000>, sign in as `root`, create an access key, and use any S3 tool:
+
+```sh
+aws --endpoint-url http://localhost:9000 s3 mb s3://photos
+aws --endpoint-url http://localhost:9000 s3 cp cat.jpg s3://photos/
+```
+
+TLS, own disks, upgrades, building from source: [installation](docs/wiki/Installation.md).
+Three nodes, also on one computer to try it: [cluster](docs/wiki/Cluster.md).
+
+## What it does
+
+| | |
+|---|---|
+| **S3 API** | Multipart uploads, presigned URLs, conditional writes, checksums, versioning, object lock, lifecycle rules, tags, CORS. Tested with the AWS CLI, boto3, the AWS SDKs and rclone. [All operations](docs/wiki/S3-API.md) |
+| **Survives failures** | Three copies, or erasure coding for large objects from four nodes. Raft for the metadata, automatic failover and repair, regular checks of all stored data. [How a cluster works](docs/wiki/Cluster.md) |
+| **Consistent and durable** | A confirmed write is on stable storage and visible on every node, listings included. There is no switch to turn that off. [Details](docs/architecture/consistency-and-durability.md) |
+| **Access control** | Users, groups, service accounts and JSON policies in the AWS format, a policy simulator, OpenID Connect, two-factor sign-in, an audit log. [Users and policies](docs/wiki/Users-and-policies.md) |
+| **Encryption** | TLS 1.3 with a post-quantum key exchange, mutual TLS between nodes, AES-256 on disk, keys of the client (SSE-C), a KMS for the master key. [Security](docs/wiki/Security.md) |
+| **Connections** | Signed web hooks when objects change, replication to a second site. [Notifications and replication](docs/wiki/Notifications-and-replication.md) |
+| **Web console** | Files with previews, users, policies, security findings, state of the cluster. Same program, same port. [Console](docs/wiki/Console.md) |
+| **Operation** | Prometheus metrics, health checks, one configuration file. [Monitoring](docs/wiki/Monitoring.md) |
+
+## Speed
+
+One server with 4 CPUs and 4 GiB of memory, 32 parallel requests, requests per second. More
+is better, and bold is best.
+
+<!-- table:readme -->
+<!-- end -->
+
+noglobe, RustFS and MinIO flush every write to disk before they confirm it. Garage and
+SeaweedFS do not by default. These are measurements on one laptop, made by us:
+[all results, where others are faster, and how to repeat them](docs/wiki/Performance.md).
+
+## How it works
+
+```mermaid
+flowchart LR
+  C["S3 clients, SDKs,<br>browsers"] -->|any node| A
+  subgraph N1["Node 1"]
+    A["S3 API and console"] --> P["Users, policies,<br>signatures"]
+    P --> M["Metadata<br>Raft and a key-value store"]
+    P --> D["Object data<br>checksums, encryption"]
+  end
+  M <-->|mutual TLS| N2["Node 2"]
+  M <-->|mutual TLS| N3["Node 3"]
+  D -->|copies or<br>erasure-coded parts| N2
+  D --> N3
+```
+
+One server is a cluster of one: the same engine, the same formats. Objects up to 16 KiB
+travel with the metadata, larger ones are written to several disks first and appear only
+once the metadata is confirmed, so there are no half-written objects.
+
+[Overview](docs/architecture/overview.md) ·
+[data model](docs/architecture/data-model.md) ·
+[storage format](docs/architecture/storage-format.md) ·
+[recovery](docs/architecture/recovery.md) ·
+[security](docs/architecture/security.md) ·
+[why it is built this way](docs/adr/README.md)
+
+## Client libraries
+
+Use an S3 SDK for objects. For users, policies, keys and buckets there is an
+[HTTP API](docs/wiki/Console-API.md) ([OpenAPI](docs/api/openapi.json)) with libraries for
+[JavaScript](https://github.com/noglobeio/noglobe-js),
+[Python](https://github.com/noglobeio/noglobe-python),
+[Go](https://github.com/noglobeio/noglobe-go),
+[Rust](https://github.com/noglobeio/noglobe-rust) and
+[Java](https://github.com/noglobeio/noglobe-java).
+
+## Take part
+
+[Report a problem or a wish](https://github.com/noglobeio/noglobe/issues/new/choose) ·
+[contribute](CONTRIBUTING.md) ·
+[report a security problem in private](SECURITY.md) ·
+[roadmap](docs/implementation/roadmap.md)
 
 ## Licence
 
-Not chosen yet. Until then, all rights are reserved.
+[AGPL-3.0](LICENSE): free to use, also in companies. Your applications are not affected, and
+the client libraries are under Apache-2.0. Commercial licences are available for those who
+want to build noglobe into a closed product: [licensing](LICENSING.md).

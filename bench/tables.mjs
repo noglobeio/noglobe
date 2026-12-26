@@ -26,6 +26,7 @@ const conn = (r) => `${r.operation} ${size(r.object_size)}, ${r.connections}`;
 const tables = {
   k6: matrix((r) => r.tool === "k6", ALL),
   "k6-p99": matrix((r) => r.tool === "k6", ALL, "p99_ms"),
+  readme: matrix((r) => r.tool === "k6" && ["PUT", "GET"].includes(r.operation), FIVE),
   ab: matrix((r) => r.tool === "ApacheBench", ALL, "requests_per_second", conn),
   flushes: matrix((r) => r.tool === "ApacheBench" && r.operation === "PUT", ALL, "flushes_per_request", conn),
   many: matrix((r) => r.test === "reads from 100,000 objects", FIVE, "requests_per_second", conn),
@@ -45,13 +46,15 @@ for (const [op, s] of uniq(all.filter((r) => r.test === "limit").map((r) => `${r
   })]));
 }
 if (process.argv.includes("--write")) {
-  const file = new URL("../docs/wiki/Performance.md", import.meta.url);
   const used = new Set();
+  for (const name of ["../docs/wiki/Performance.md", "../README.md"]) {
+  const file = new URL(name, import.meta.url);
   const text = readFileSync(file, "utf8").replace(/<!-- table:(\S+) -->[^]*?<!-- end -->/g, (_, name) => {
     if (!tables[name]) throw new Error(`no table ${name}`);
     used.add(name);
     return `<!-- table:${name} -->\n\n${tables[name]}\n<!-- end -->`;
   });
   writeFileSync(file, text);
+  }
   for (const name of Object.keys(tables)) if (!used.has(name)) console.log(`not in the page: ${name}`);
 } else for (const [name, t] of Object.entries(tables)) console.log(`## ${name}\n\n${t}`);

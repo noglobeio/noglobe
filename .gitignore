@@ -12,3 +12,4 @@ crates/noglobe-console/web/src/icons.generated.tsx
 *.pem
 .env
 .env.*
+/dist/

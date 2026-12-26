@@ -1,0 +1,15 @@
+name: Something does not work
+description: A mistake in the server, the console, the command line tool or the documentation
+labels: [bug]
+body:
+  - type: input
+    attributes: { label: Version, description: "`noglobe version`, or the tag of the image" }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Setup, placeholder: "Ubuntu 24.04, package, three nodes, ext4" }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: What did you do, and what happened?, description: "Commands, the request id from the answer, lines of the log. Remove keys, passwords and private names." }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: What did you expect? }

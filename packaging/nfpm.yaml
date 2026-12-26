@@ -1,0 +1,39 @@
+# Makes the .deb and .rpm packages; see build.sh.
+name: noglobe
+arch: ${ARCH}
+platform: linux
+version: ${VERSION}
+section: net
+license: AGPL-3.0-only
+priority: optional
+maintainer: noglobe <packages@noglobe.io>
+homepage: https://noglobe.io
+description: |
+  Self-hosted object storage with an S3-compatible API.
+  One program contains the storage engine, the replicated metadata store, the
+  S3 API and the web console. It runs on one server or on a cluster.
+contents:
+  - src: ${BIN}/noglobed
+    dst: /usr/bin/noglobed
+    file_info: { mode: 0755 }
+  - src: ${BIN}/noglobe
+    dst: /usr/bin/noglobe
+    file_info: { mode: 0755 }
+  - src: packaging/noglobed.service
+    dst: /usr/lib/systemd/system/noglobed.service
+    file_info: { mode: 0644 }
+  - src: LICENSE
+    dst: /usr/share/doc/noglobe/LICENSE
+    file_info: { mode: 0644 }
+  - src: ${BIN}/THIRD-PARTY-LICENSES.txt
+    dst: /usr/share/doc/noglobe/THIRD-PARTY-LICENSES.txt
+    file_info: { mode: 0644 }
+scripts:
+  postinstall: packaging/postinstall.sh
+  preremove: packaging/preremove.sh
+  postremove: packaging/postremove.sh
+overrides:
+  deb:
+    depends: [libc6 (>= 2.31), libgcc-s1, passwd]
+  rpm:
+    depends: [glibc >= 2.31, libgcc, shadow-utils]

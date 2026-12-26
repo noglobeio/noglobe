@@ -1,70 +1,44 @@
 # Quick start
 
-This starts one server on your own computer. It listens on localhost only.
+One server on your own computer, in about two minutes. It listens on localhost only.
 
-## 1. Get the programs
+## 1. Start the server
 
-Build them from source (Rust 1.89 or newer, Node.js 24 or newer):
-
-```sh
-npm --prefix crates/noglobe-console/web ci
-npm --prefix crates/noglobe-console/web run build
-cargo build --release
-export PATH="$PWD/target/release:$PATH"
-```
-
-This gives you `noglobed` (the server) and `noglobe` (the administration tool).
-
-## 2. Prepare a disk
-
-noglobe never formats a disk on its own. Formatting needs an empty directory
-and the same path twice, so a typing mistake cannot destroy anything.
+**With Docker**, on any system:
 
 ```sh
-mkdir -p ~/noglobe/disk1
-noglobe disk format ~/noglobe/disk1 --confirm ~/noglobe/disk1
+docker run --rm -v noglobe-config:/etc/noglobe -v noglobe-data:/data \
+  --entrypoint noglobe noglobe/noglobe:0.4.0 \
+  setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls
+
+docker run -d --name noglobe --init --stop-timeout 40 -p 127.0.0.1:9000:9000 \
+  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.4.0
 ```
 
-## 3. Write the configuration
-
-`~/noglobe/noglobe.toml`:
-
-```toml
-[s3]
-listen = "127.0.0.1:9000"
-region = "us-east-1"
-
-[[disk]]
-path = "/home/me/noglobe/disk1"
-
-[security]
-master_key_file = "/home/me/noglobe/master.key"
-```
-
-## 4. Create the first user
-
-There is no default password. The server must not be running yet.
+**Or on Linux**, as a service:
 
 ```sh
-noglobe admin bootstrap --config ~/noglobe/noglobe.toml --generate-password
+curl -fsSL https://noglobe.io/install.sh | sudo sh
+sudo -u noglobe noglobe setup --disk /var/lib/noglobe/disk1
+sudo systemctl enable --now noglobed
 ```
 
-The password is shown once. The command also creates the master key. **Back up
-the master key** somewhere else: without it, access keys and two-factor secrets
-cannot be read any more.
+The setup prints the password of the user `root` once. Write it down.
 
-## 5. Start
+> It also creates the master key, `/etc/noglobe/master.key`. For anything but a test,
+> keep a copy of it somewhere else: without it, access keys and encrypted objects cannot
+> be read any more.
 
-```sh
-noglobed --config ~/noglobe/noglobe.toml
-```
+## 2. Sign in
 
-Open <http://localhost:9000>, sign in as `root`, and set up two-factor
-authentication when asked.
+Open <http://localhost:9000>, sign in as `root`, and set up two-factor authentication
+with an authenticator app when asked. Keep the recovery codes.
 
-## 6. Store something
+## 3. Store something
 
-Create an access key under **My access keys**, then:
+In the console: **Buckets**, **Create bucket**, and drop files into it.
+
+With S3 tools: create a key under **My access keys**, then
 
 ```sh
 export AWS_ACCESS_KEY_ID=NK... AWS_SECRET_ACCESS_KEY=... AWS_DEFAULT_REGION=us-east-1
@@ -75,3 +49,9 @@ aws --endpoint-url http://localhost:9000 s3 ls s3://photos
 
 For applications, create a separate user with a policy instead of using root:
 see [Users and policies](Users-and-policies.md).
+
+## Next
+
+- [Installation](Installation.md): packages, own disks, TLS, upgrades
+- [Cluster](Cluster.md): keep working when a machine fails
+- [Clients and SDKs](Clients.md): settings for common tools

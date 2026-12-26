@@ -30,3 +30,9 @@ await c.logout();
 - Meant for servers and scripts, not for browsers.
 
 The calls are generated: `node clients/generate.mjs` in the noglobe repository.
+
+## Licence
+
+[Apache-2.0](LICENSE). The code is written in the
+[noglobe repository](https://github.com/noglobeio/noglobe/tree/main/clients); please open
+issues and pull requests there.

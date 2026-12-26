@@ -22,6 +22,10 @@ the hard way.
 - Reusing the space of deleted small objects on macOS. On Linux it is free at
   once; elsewhere when everything in the same pack file (256 MiB) is deleted
 
+- Kubernetes: no operator, no Helm chart, no tested manifests. The image runs as a
+  normal container without root
+- Windows as a server
+
 **Fixed limits**
 
 | | |

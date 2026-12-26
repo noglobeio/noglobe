@@ -1,0 +1,68 @@
+#!/bin/bash
+# build.sh [amd64|arm64 ...]: everything of a release for Linux, in dist/VERSION.
+# Needs only Docker. The programs run with glibc 2.31 or newer: Debian 11,
+# Ubuntu 20.04, RHEL 9 and everything after them.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+archs=("${@:-amd64 arm64}"); read -ra archs <<< "${archs[*]}"
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+out=dist/$version
+rm -rf "$out"; mkdir -p "$out"
+
+if [ -z "${SKIP_CONSOLE:-}" ]; then
+  docker run --rm -v "$PWD/crates/noglobe-console/web:/web" -v /web/node_modules -w /web \
+    node:24-alpine sh -c 'npm ci --no-audit --no-fund --silent && npm run -s build'
+fi
+
+docker run --rm -v "$PWD:/src:ro" -v "$PWD/$out:/out" -v noglobe-release:/target \
+  -v noglobe-release-cargo:/usr/local/cargo/registry -w /src \
+  -e CARGO_TARGET_DIR=/target -e CARGO_HTTP_MULTIPLEXING=false \
+  rust:1-slim-bullseye bash -euc '
+    # An old system on purpose, for its glibc. Only compilers come from there,
+    # and its security updates are no longer published.
+    sed -i "/security\|updates/d" /etc/apt/sources.list
+    apt-get update -qq; apt-get install -y -qq make g++ >/dev/null
+    # The compiler of the image, not a download of the newest one.
+    export RUSTUP_TOOLCHAIN=$(ls /usr/local/rustup/toolchains | head -1)
+    own=$(dpkg --print-architecture)
+    for arch in "$@"; do
+      case $arch in
+        amd64) t=x86_64-unknown-linux-gnu g=x86-64-linux-gnu ;;
+        arm64) t=aarch64-unknown-linux-gnu g=aarch64-linux-gnu ;;
+        *) echo "unknown architecture $arch" >&2; exit 1 ;;
+      esac
+      if [ "$arch" != "$own" ]; then
+        apt-get install -y -qq "g++-$g" >/dev/null
+        rustup -q target add "$t"
+        u=${t//-/_}
+        export "CC_$u=${g/x86-64/x86_64}-gcc" "CXX_$u=${g/x86-64/x86_64}-g++" \
+          "AR_$u=${g/x86-64/x86_64}-ar" "CARGO_TARGET_${u^^}_LINKER=${g/x86-64/x86_64}-gcc"
+      fi
+      cargo build --release --locked --target "$t" -p noglobe-server -p noglobe-cli
+      cargo metadata --format-version 1 --locked --filter-platform "$t" > "/target/$arch.json"
+      install -Dt "/out/linux-$arch" "/target/$t/release/noglobed" "/target/$t/release/noglobe"
+    done' build "${archs[@]}"
+
+# The licences of everything inside.
+docker run --rm -v "$PWD:/src:ro" -v "$PWD/$out:/out" -v noglobe-release:/target:ro \
+  -v noglobe-release-cargo:/usr/local/cargo/registry:ro -w /web node:24-alpine sh -euc '
+    cp /src/crates/noglobe-console/web/package*.json .
+    npm ci --omit=dev --ignore-scripts --no-audit --no-fund --silent
+    for arch in "$@"; do
+      node /src/packaging/licences.mjs "/target/$arch.json" /web/node_modules "/out/linux-$arch/THIRD-PARTY-LICENSES.txt"
+    done' licences "${archs[@]}"
+
+for arch in "${archs[@]}"; do
+  bin=$out/linux-$arch
+  cp packaging/noglobed.service LICENSE "$bin/"
+  tar -C "$bin" --owner=0 --group=0 -czf "$out/noglobe-$version-linux-$arch.tar.gz" noglobed noglobe noglobed.service \
+    LICENSE THIRD-PARTY-LICENSES.txt
+  for kind in deb rpm; do
+    docker run --rm -v "$PWD:/src" -w /src -e ARCH="$arch" -e VERSION="$version" -e BIN="$bin" \
+      goreleaser/nfpm:latest package -f packaging/nfpm.yaml -p "$kind" \
+      -t "$out/noglobe-$version-linux-$arch.$kind" >/dev/null
+  done
+done
+cp packaging/install.sh "$out/"
+sums=sha256sum; command -v sha256sum >/dev/null || sums="shasum -a 256"
+(cd "$out" && $sums noglobe-* > SHA256SUMS && cat SHA256SUMS)

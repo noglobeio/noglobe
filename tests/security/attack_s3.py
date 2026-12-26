@@ -234,6 +234,49 @@ for r in ("bytes=99999999999999999999-", "bytes=-0", "bytes=5-2", "bytes=a-b"):
     s, _, data = call("GET", "/pentest/secret", extra={"range": r})
     report(f"range {r}", s in (200, 206, 400, 416) and len(data) < 1000, s)
 
+print("-- settings of a bucket, tags, keys of the client")
+bomb = '<!DOCTYPE x [<!ENTITY a "aaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;"><!ENTITY f SYSTEM "file:///etc/passwd">]>'
+ns = 'xmlns="http://s3.amazonaws.com/doc/2006-03-01/"'
+for what, root in (("tagging", "Tagging"), ("cors", "CORSConfiguration"), ("replication", "ReplicationConfiguration"), ("notification", "NotificationConfiguration")):
+    s, _, d = call("PUT", "/pentest", f"{bomb}<{root} {ns}><X>&f;&b;</X></{root}>".encode(), f"{what}=")
+    report(f"entities in a {what} document", s == 400 and b"root:" not in d, s)
+note = f"<NotificationConfiguration {ns}><QueueConfiguration><Id>x</Id><Queue>%s</Queue><Event>s3:ObjectCreated:*</Event></QueueConfiguration></NotificationConfiguration>"
+for what, to in (("an address of one's own", "http://169.254.169.254/latest"), ("a target that does not exist", "arn:noglobe:sqs:::nobody")):
+    s, _, _ = call("PUT", "/pentest", (note % to).encode(), "notification=")
+    report(f"notifications to {what}", s == 400, s)
+for tags in ("a=1&a=2", "=x", "&".join(f"k{i}=v" for i in range(11)), "a=" + "x" * 257, "a=%ff"):
+    s, _, _ = call("PUT", "/pentest/tagged", b"x", extra={"x-amz-tagging": tags})
+    report(f"tags {tags[:24]!r}", s == 400, s)
+s, _, _ = call("PUT", "/pentest/tagged", b"x", extra={"x-amz-tagging": "a=b%0d%0aX-Evil:%201"})
+_, h, _ = call("GET", "/pentest/tagged")
+report("line breaks in a tag", not any(k.lower() == "x-evil" for k in h), s)
+
+preflight = {"host": host, "origin": "https://evil.example", "access-control-request-method": "PUT"}
+a, b = send("OPTIONS", "/pentest/x", preflight), send("OPTIONS", "/no-such-bucket/x", preflight)
+allowed = lambda h: any("allow-origin" in k.lower() for k in h)
+report("other web sites without a CORS rule", a[0] == 403 and not allowed(a[1]), a[0])
+report("a preflight does not tell which buckets exist", a[0] == b[0] and a[2].count(b"<") == b[2].count(b"<"), (a[0], b[0]))
+s, h, _ = send("OPTIONS", "/_noglobe/v1/buckets", preflight)
+report("other web sites and the console API", not allowed(h), s)
+
+
+def customer(key, md5=None, prefix="x-amz-"):
+    p = prefix + "server-side-encryption-customer-"
+    return {p + "algorithm": "AES256", p + "key": base64.b64encode(key).decode(), p + "key-md5": md5 or base64.b64encode(hashlib.md5(key).digest()).decode()}
+
+
+mine = b"k" * 32
+s, h, _ = call("PUT", "/pentest/vault", SECRET, extra=customer(mine))
+report("the ETag does not give away content encrypted by the client's key", s == 200 and hashlib.md5(SECRET).hexdigest() not in str(h), s)
+for what, extra in (("without the key", {}), ("with another key", customer(b"z" * 32)), ("with a wrong checksum", customer(mine, "AAAAAAAAAAAAAAAAAAAAAA==")), ("with a short key", customer(b"k" * 16))):
+    s, _, d = call("GET", "/pentest/vault", extra=extra)
+    report(f"reading it {what}", s in (400, 403) and SECRET not in d, s)
+s, _, _ = call("PUT", "/pentest/stolen", extra={"x-amz-copy-source": "/pentest/vault"})
+report("copying it without the key", s in (400, 403), s)
+report("reading it with the key", call("GET", "/pentest/vault", extra=customer(mine))[2] == SECRET)
+for k in ("tagged", "vault", "stolen"):
+    call("DELETE", "/pentest/" + k)
+
 print("-- multipart")
 s, _, d = call("POST", "/pentest/mp", query="uploads=")
 upload = d.split(b"<UploadId>")[1].split(b"<")[0].decode()

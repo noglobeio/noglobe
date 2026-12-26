@@ -20,7 +20,7 @@ what is wrong. Speed is on its own page: [Performance](Performance.md).
 | | noglobe | RustFS | MinIO | Garage | SeaweedFS | Ceph RGW |
 |---|---|---|---|---|---|---|
 | Written in | Rust | Rust | Go | Rust | Go | C++ |
-| Licence | not decided | Apache 2.0 | AGPLv3 | AGPLv3 | Apache 2.0 | LGPL |
+| Licence | AGPLv3, or commercial | Apache 2.0 | AGPLv3 | AGPLv3 | Apache 2.0 | LGPL |
 | Maintained | yes, young | yes | **no**, archived April 2026 | yes | yes | yes |
 | Copies | 3 copies; erasure coding over 1 MiB from 4 nodes | erasure coding | erasure coding | full copies | copies; erasure coding for warm data | both |
 | Versioning | yes | yes | yes | no | yes | yes |

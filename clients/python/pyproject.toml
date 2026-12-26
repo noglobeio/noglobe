@@ -8,5 +8,8 @@ version = "0.3.0"
 description = "Client for the management API of noglobe object storage"
 readme = "README.md"
 requires-python = ">=3.9"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+keywords = ["noglobe", "s3", "object-storage", "self-hosted", "iam", "minio-alternative"]
 dependencies = []
 classifiers = ["Private :: Do Not Upload"]

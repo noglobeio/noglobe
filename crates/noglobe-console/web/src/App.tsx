@@ -194,6 +194,9 @@ function Shell({ session, onSignOut, onSessionChanged }: { session: Session; onS
             <span className="node-pill__dot" />
             Connected
           </div>
+          <a className="sidebar__source" href="https://github.com/noglobeio/noglobe" target="_blank" rel="noreferrer">
+            Open source, AGPL-3.0
+          </a>
         </div>
       </aside>
       <div className="main">
