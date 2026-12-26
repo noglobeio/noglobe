@@ -12,6 +12,10 @@ const DAY: i64 = 24 * 3600 * 1_000_000_000;
 pub const MAX_DAYS: u32 = 36_500;
 pub const MAX_RULES: usize = 1000;
 
+/// Tags of an object, encoded as in a query string, in
+/// [`ObjectData::headers`](crate::manifest::ObjectData).
+pub const TAGGING: &str = "x-amz-tagging";
+
 /// Names under which a client's lock settings travel in
 /// [`ObjectData::headers`](crate::manifest::ObjectData) until the object is
 /// published. They are then moved to a record of their own.
@@ -163,6 +167,24 @@ pub struct LifecycleRule {
     pub noncurrent: Option<NoncurrentExpiration>,
     /// Abort multipart uploads this many days after they began.
     pub abort_uploads: Option<u32>,
+    /// Only objects with all of these tags. Not in the binary form, which
+    /// cannot grow; see [`rules_to_json`].
+    #[serde(skip)]
+    pub tags: Tags,
+}
+
+pub type Tags = BTreeMap<String, String>;
+
+pub fn rules_to_json(rules: &[LifecycleRule]) -> Result<String, ValidationError> {
+    let all: Vec<_> = rules.iter().map(|r| (r, &r.tags)).collect();
+    serde_json::to_string(&all).map_err(|e| ValidationError::Bucket(e.to_string()))
+}
+
+pub fn rules_from_json(s: &str) -> Result<Vec<LifecycleRule>, ValidationError> {
+    let all: Vec<(LifecycleRule, Tags)> =
+        serde_json::from_str(s).map_err(|e| ValidationError::Bucket(e.to_string()))?;
+    let with = |(r, tags)| LifecycleRule { tags, ..r };
+    Ok(all.into_iter().map(with).collect())
 }
 
 /// Midnight (UTC) that follows `days` days after `from`, as in S3.
@@ -174,8 +196,9 @@ pub fn days_after(from: Timestamp, days: u32) -> Timestamp {
 
 impl LifecycleRule {
     #[must_use]
-    pub fn applies_to(&self, key: &str, size: u64) -> bool {
+    pub fn applies_to(&self, key: &str, size: u64, tags: &Tags) -> bool {
         self.enabled
+            && self.tags.iter().all(|(k, v)| tags.get(k) == Some(v))
             && key.starts_with(&self.prefix)
             && self.larger_than.is_none_or(|n| size > n)
             && self.smaller_than.is_none_or(|n| size < n)
@@ -307,6 +330,7 @@ mod tests {
             expiration: Some(Expiration::Days(3)),
             noncurrent: None,
             abort_uploads: None,
+            tags: Tags::default(),
         };
         assert!(check_rules(std::slice::from_ref(&ok)).is_ok());
         assert!(check_rules(&[]).is_err());
@@ -320,8 +344,15 @@ mod tests {
         assert!(with(|r| r.expiration = Some(Expiration::Days(0))).is_err());
         assert!(with(|r| r.expiration = Some(Expiration::Date(Timestamp(5)))).is_err());
         assert!(with(|r| (r.larger_than, r.smaller_than) = (Some(9), Some(10))).is_err());
-        assert!(ok.applies_to("logs/x", 1));
-        assert!(!ok.applies_to("log", 1));
+        let none = Tags::default();
+        assert!(ok.applies_to("logs/x", 1, &none));
+        let mut tagged = ok.clone();
+        tagged.tags.insert("tier".into(), "cold".into());
+        assert!(!tagged.applies_to("logs/x", 1, &none));
+        assert!(tagged.applies_to("logs/x", 1, &tagged.tags));
+        let json = rules_to_json(std::slice::from_ref(&tagged)).unwrap();
+        assert_eq!(rules_from_json(&json).unwrap(), [tagged]);
+        assert!(!ok.applies_to("log", 1, &none));
         assert!(!ok.has_expired(Timestamp(0), Timestamp(4 * DAY - 1)));
         assert!(ok.has_expired(Timestamp(0), Timestamp(4 * DAY)));
     }

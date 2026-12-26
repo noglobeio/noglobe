@@ -476,6 +476,7 @@ async fn expiry_deletes_only_what_it_was_shown() {
         expiration: Some(Expiration::Days(1)),
         noncurrent: None,
         abort_uploads: None,
+        tags: Default::default(),
     };
     let set = |rules| Command::SetLifecycle {
         bucket: bucket("bkt"),

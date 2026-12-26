@@ -135,7 +135,11 @@ impl Call {
             .map(str::to_string)
     }
 
-    async fn object(&self, name: &str, action: &str) -> ApiResult<(BucketName, ObjectKey)> {
+    pub(crate) async fn object(
+        &self,
+        name: &str,
+        action: &str,
+    ) -> ApiResult<(BucketName, ObjectKey)> {
         self.object_named(name, self.query.get("key").unwrap_or(""), action)
             .await
     }
@@ -417,8 +421,15 @@ async fn head(
         .iter()
         .map(|s| json!({"algorithm": s.algorithm, "value": noglobe_s3::checksum::to_base64(s)}))
         .collect();
+    let shown = |k: &str| k != SEALED_KEY && k != noglobe_core::bucket::TAGGING;
     let headers: std::collections::BTreeMap<_, _> =
-        d.headers.iter().filter(|(k, _)| *k != SEALED_KEY).collect();
+        d.headers.iter().filter(|(k, _)| shown(k)).collect();
+    let mine = format!("{}/{}", arn(&b), k.as_str());
+    let tags = c
+        .may(Some(&b), "GetObjectTagging", &mine)
+        .await?
+        .then(|| noglobe_s3::tagging::of(&d));
+    let may_tag = c.may(Some(&b), "PutObjectTagging", &mine).await?;
     ok(json!({
         "key": k.as_str(),
         "size": d.size(),
@@ -429,6 +440,8 @@ async fn head(
         "encrypted": d.is_encrypted(),
         "headers": headers,
         "metadata": d.user_metadata,
+        "tags": tags,
+        "may_tag": may_tag,
         "checksums": sums,
         "parts": d.manifest.parts.len(),
         "chunks": d.manifest.parts.iter().map(|p| p.chunks.len()).sum::<usize>(),
@@ -636,7 +649,7 @@ async fn delete_objects(
     }
     s3::bucket(&state, &b).await?;
     for k in &parsed {
-        s3::delete_object(&state, &c.who.user.name, &b, k).await?;
+        s3::delete_object(&state, &c.who.user.name, (&b, k), false).await?;
     }
     ok(json!({"deleted": parsed.len(), "more": more}))
 }

@@ -1674,6 +1674,7 @@ dependencies = [
  "noglobe-core",
  "proptest",
  "quick-xml",
+ "serde",
  "sha1",
  "sha2 0.11.3",
  "subtle",

@@ -10,6 +10,8 @@ use noglobe_core::id::{ChunkId, DiskId, IntentId, UploadId, VersionId};
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::time::Timestamp;
 
+use crate::command::Setting;
+
 /// P1 runs a single range (ADR-014).
 pub const RANGE_ID: u64 = 1;
 
@@ -20,6 +22,11 @@ pub const BUCKET_POLICY: &[u8] = b"c/bucket-policy/";
 pub const OBJECT_LOCK: &[u8] = b"c/object-lock/";
 pub const LIFECYCLE: &[u8] = b"c/lifecycle/";
 pub const ENCRYPTION: &[u8] = b"c/encryption/";
+/// `c/bucket-setting/{setting}/{bucket}` → JSON, whose form can grow.
+pub const BUCKET_SETTING: &[u8] = b"c/bucket-setting/";
+/// `c/server-setting/{name}` → JSON.
+pub const SERVER_SETTING: &[u8] = b"c/server-setting/";
+pub const ROUTES: &[u8] = b"c/routes/";
 pub const IAM_USER: &[u8] = b"c/iam/user/";
 pub const IAM_GROUP: &[u8] = b"c/iam/group/";
 pub const IAM_POLICY: &[u8] = b"c/iam/policy/";
@@ -203,6 +210,49 @@ pub fn lifecycle(b: &BucketName) -> Vec<u8> {
 #[must_use]
 pub fn encryption(b: &BucketName) -> Vec<u8> {
     join(ENCRYPTION, b.as_str().as_bytes())
+}
+
+#[must_use]
+pub fn bucket_setting(b: &BucketName, s: Setting) -> Vec<u8> {
+    [
+        BUCKET_SETTING,
+        s.name().as_bytes(),
+        b"/",
+        b.as_str().as_bytes(),
+    ]
+    .concat()
+}
+
+/// Which events of a bucket are queued.
+#[must_use]
+pub fn routes(b: &BucketName) -> Vec<u8> {
+    join(ROUTES, b.as_str().as_bytes())
+}
+
+/// `queue/{id}{log index BE}{number BE}` → [`Event`](crate::events::Event).
+#[must_use]
+pub fn queue(id: &[u8; 16]) -> Vec<u8> {
+    [range_local(b"queue").as_slice(), id].concat()
+}
+
+#[must_use]
+pub fn queued(id: &[u8; 16], (log_index, n): (u64, u32)) -> Vec<u8> {
+    [
+        queue(id).as_slice(),
+        &log_index.to_be_bytes(),
+        &n.to_be_bytes(),
+    ]
+    .concat()
+}
+
+#[must_use]
+pub fn queue_states() -> Vec<u8> {
+    range_local(b"queue-state")
+}
+
+#[must_use]
+pub fn queue_state(id: &[u8; 16]) -> Vec<u8> {
+    [queue_states().as_slice(), id].concat()
 }
 
 /// Object count and bytes of one bucket in this range.

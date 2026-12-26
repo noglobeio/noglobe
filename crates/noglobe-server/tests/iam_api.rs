@@ -840,7 +840,10 @@ async fn policy_catalogue_matches_the_engine() {
             .collect();
         docs.push(json!({"Effect": "Allow", "Action": actions, "Resource": "*"}));
     }
-    for key in strings(&c.json["condition_keys"]) {
+    for mut key in strings(&c.json["condition_keys"]) {
+        if key.ends_with('/') {
+            key.push_str("team");
+        }
         docs.push(json!({"Effect": "Allow", "Action": "*", "Resource": "*", "Condition": {"Null": {key: "true"}}}));
     }
     for op in strings(&c.json["operators"]) {

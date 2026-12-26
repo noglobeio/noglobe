@@ -82,7 +82,7 @@ pub fn timestamp(nanos: i64) -> String {
 #[derive(Debug, Default)]
 pub(crate) struct Node {
     pub(crate) name: String,
-    text: String,
+    pub text: String,
     pub(crate) children: Vec<Node>,
 }
 

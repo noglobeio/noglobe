@@ -8,12 +8,13 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use noglobe_core::bucket::{Expiration, LifecycleRule, days_after};
+use noglobe_core::bucket::{Expiration, LifecycleRule, Tags, days_after};
 use noglobe_core::manifest::{ObjectVersion, VersionBody};
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::time::Timestamp;
 use noglobe_meta::read::VersionEntry;
 use noglobe_meta::{Command, Expired, ExpiredKind, Outcome};
+use noglobe_s3::tagging;
 
 use crate::state::AppState;
 
@@ -107,12 +108,12 @@ struct Scan<'a> {
 
 impl Scan<'_> {
     fn see(&mut self, seq: u64, v: &ObjectVersion) {
-        let (size, is_marker) = match &v.body {
-            VersionBody::Data(d) => (d.size(), false),
-            VersionBody::DeleteMarker => (0, true),
+        let (size, tags, is_marker) = match &v.body {
+            VersionBody::Data(d) => (d.size(), tagging::of(d), false),
+            VersionBody::DeleteMarker => (0, Tags::new(), true),
         };
         let rules = self.rules.iter();
-        let mut rules = rules.filter(|r| r.applies_to(v.key.as_str(), size));
+        let mut rules = rules.filter(|r| r.applies_to(v.key.as_str(), size, &tags));
         let expired = |kind| Expired {
             key: v.key.clone(),
             seq,

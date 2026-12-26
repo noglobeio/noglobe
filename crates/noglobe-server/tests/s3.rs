@@ -610,7 +610,6 @@ async fn unimplemented_features_are_refused_not_ignored() {
     let c = root(&e).await;
     for h in [
         ("x-amz-server-side-encryption", "aws:kms"),
-        ("x-amz-tagging", "a=b"),
         ("x-amz-acl", "public-read"),
         ("x-amz-storage-class", "GLACIER"),
     ] {
@@ -620,7 +619,7 @@ async fn unimplemented_features_are_refused_not_ignored() {
             "{h:?}"
         );
     }
-    for t in ["/bkt?acl", "/bkt?replication", "/bkt/k?tagging"] {
+    for t in ["/bkt?acl", "/bkt?website", "/bkt/k?torrent"] {
         assert_eq!(c.get(t).await.code(), "NotImplemented", "{t}");
     }
     assert_eq!(c.get("/bkt/k").await.code(), "NoSuchKey");

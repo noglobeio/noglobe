@@ -8,15 +8,20 @@
 //! * [`uri`]: percent-encoding, query parsing, path-style addressing.
 //! * [`semantics`]: ranges and conditional requests.
 //! * [`xml`]: response writer and request documents.
+//! * [`tagging`], [`cors`]: tags, and access by web pages.
+//! * [`forwarding`]: notifications and replication.
 //! * [`error`]: S3 error codes.
 
 pub mod checksum;
 pub mod chunked;
+pub mod cors;
 pub mod error;
+pub mod forwarding;
 pub mod md5;
 pub mod semantics;
 pub mod settings;
 pub mod sigv4;
+pub mod tagging;
 pub mod uri;
 pub mod xml;
 

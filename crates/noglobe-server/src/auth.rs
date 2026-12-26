@@ -278,6 +278,7 @@ pub fn router() -> Router<Arc<AppState>> {
         .route("/v1/system/info", get(system_info))
         .merge(crate::iam_api::routes())
         .merge(crate::sso::routes())
+        .merge(crate::targets::routes())
         .merge(crate::buckets_api::routes())
         .merge(crate::security_api::routes())
         .merge(crate::cluster_api::routes())
@@ -796,6 +797,11 @@ pub(crate) async fn allowed_s3(
         session: session.as_ref().map(|p| named("session", p)),
         bucket: bucket_policy.as_ref().map(|p| named("bucket", p)),
     };
+    let tagged = match bucket {
+        Some(b) if set.asks_for(EXISTING_TAG) => existing_tags(state, b, resource, ctx).await?,
+        _ => None,
+    };
+    let ctx = tagged.as_ref().unwrap_or(ctx);
     let principal = Principal {
         user_name: user.name.clone(),
     };
@@ -809,6 +815,43 @@ pub(crate) async fn allowed_s3(
         },
     )
     .allowed)
+}
+
+/// Conditions about the tags of the object that a request is for.
+const EXISTING_TAG: &str = "s3:existingobjecttag/";
+
+/// `ctx` with the tags of the object, or version, that `resource` names.
+async fn existing_tags(
+    state: &AppState,
+    b: &noglobe_core::name::BucketName,
+    resource: &str,
+    ctx: &Context,
+) -> ApiResult<Option<Context>> {
+    use noglobe_core::manifest::VersionBody;
+    let key = resource.strip_prefix(&format!("arn:noglobe:s3:::{b}/"));
+    let Some(Ok(key)) = key.map(noglobe_core::name::ObjectKey::new) else {
+        return Ok(None);
+    };
+    let which = match ctx.get("s3:versionid").and_then(|v| v.first()) {
+        Some(v) => Some(crate::s3::versions::parse_version(v)?),
+        None => None,
+    };
+    let b = b.clone();
+    let found = state
+        .meta
+        .read(move |v| match which {
+            None => v.object(&b, &key),
+            Some(id) => v.object_version(&b, &key, id),
+        })
+        .await?;
+    let Some(VersionBody::Data(d)) = found.map(|v| v.body) else {
+        return Ok(None);
+    };
+    let mut ctx = ctx.clone();
+    for (k, v) in noglobe_s3::tagging::of(&d) {
+        ctx = ctx.with(&format!("{EXISTING_TAG}{k}"), v);
+    }
+    Ok(Some(ctx))
 }
 
 pub(crate) async fn allowed(

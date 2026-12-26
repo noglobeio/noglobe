@@ -52,6 +52,8 @@ pub const S3: &[&str] = &[
     "PutObjectTagging",
     "PutObjectVersionTagging",
     "PutReplicationConfiguration",
+    "ReplicateDelete",
+    "ReplicateObject",
 ];
 
 pub const IAM: &[&str] = &[

@@ -8,21 +8,27 @@ use axum::http::Method;
 use axum::routing::{get, post, put};
 use noglobe_core::bucket::{
     DefaultRetention, Expiration, LifecycleRule, Lock, NoncurrentExpiration, ObjectLock,
-    RetentionMode, check_rules,
+    RetentionMode, Tags, check_rules,
 };
 use noglobe_core::manifest::{VersionBody, VersioningState};
 use noglobe_core::name::BucketName;
 use noglobe_core::time::Timestamp;
+use noglobe_meta::events::QueueId;
 use noglobe_meta::read::{VersionEntry, VersionPosition};
-use noglobe_s3::{Code, S3Error};
+use noglobe_meta::{Setting, WhichVersion};
+use noglobe_s3::cors::{self, CorsRule};
+use noglobe_s3::forwarding::{NotificationRule, ReplicationRule};
+use noglobe_s3::{Code, S3Error, tagging};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::auth::{ApiError, ApiResult};
 use crate::buckets_api::{Call, arn, body_json, ok};
+use crate::delivery;
 use crate::iam_api::ts;
-use crate::s3::{self, versions};
+use crate::s3::{self, forward, tags, versions};
 use crate::state::AppState;
+use crate::targets::{self, Kind};
 
 /// Versions shown of one object, and deleted objects per page.
 const PAGE: usize = 500;
@@ -39,6 +45,21 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route(
             "/v1/buckets/{bucket}/versions",
             get(list_versions).post(change_version),
+        )
+        .route("/v1/buckets/{bucket}/tags", put(put_tags))
+        .route("/v1/buckets/{bucket}/object/tags", put(put_object_tags))
+        .route("/v1/buckets/{bucket}/cors", put(put_cors))
+        .route(
+            "/v1/buckets/{bucket}/notifications",
+            get(get_notifications).put(put_notifications),
+        )
+        .route(
+            "/v1/buckets/{bucket}/replication",
+            get(get_replication).put(put_replication),
+        )
+        .route(
+            "/v1/buckets/{bucket}/replication/sync",
+            post(sync_replication),
         )
         .route("/v1/buckets/{bucket}/deleted", get(list_deleted))
         .route("/v1/buckets/{bucket}/undelete", post(undelete))
@@ -82,8 +103,24 @@ pub(crate) async fn describe(
         ("list_versions", "ListBucketVersions", &bucket),
         ("read_versions", "GetObjectVersion", &objects),
         ("delete_versions", "DeleteObjectVersion", &objects),
+        ("read_tags", "GetBucketTagging", &bucket),
+        ("write_tags", "PutBucketTagging", &bucket),
+        ("read_cors", "GetBucketCors", &bucket),
+        ("write_cors", "PutBucketCors", &bucket),
+        ("read_notifications", "GetBucketNotification", &bucket),
+        ("write_notifications", "PutBucketNotification", &bucket),
+        ("read_replication", "GetReplicationConfiguration", &bucket),
+        ("write_replication", "PutReplicationConfiguration", &bucket),
     ] {
         can.insert(name.into(), c.may(Some(b), action, on).await?.into());
+    }
+    if can["read_tags"] == true {
+        let t: Option<Tags> = tags::setting(state, b, Setting::Tags).await?;
+        out.insert("tags".into(), json!(t.unwrap_or_default()));
+    }
+    if can["read_cors"] == true {
+        let r: Option<Vec<CorsRule>> = tags::setting(state, b, Setting::Cors).await?;
+        out.insert("cors".into(), json!(r.unwrap_or_default()));
     }
     Ok(())
 }
@@ -120,6 +157,63 @@ async fn put_encryption(
     let body: Switch = body_json(req).await?;
     versions::set_encryption(&state, &b, body.enabled).await?;
     audit(&c, "s3.bucket.encryption.put", &b);
+    ok(json!({}))
+}
+
+#[derive(Deserialize)]
+struct TagsBody {
+    tags: Tags,
+}
+
+async fn put_tags(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let b = c.bucket(&name, "PutBucketTagging").await?;
+    let body: TagsBody = body_json(req).await?;
+    let t = tagging::check(body.tags, tagging::MAX_BUCKET_TAGS)?;
+    let t = Some(&t).filter(|t| !t.is_empty());
+    tags::set_setting(&state, &b, Setting::Tags, t, Vec::new()).await?;
+    audit(&c, "s3.bucket.tags.put", &b);
+    ok(json!({}))
+}
+
+/// Tags of the current version of an object.
+async fn put_object_tags(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let (b, k) = c.object(&name, "PutObjectTagging").await?;
+    let body: TagsBody = body_json(req).await?;
+    let t = tagging::check(body.tags, tagging::MAX_OBJECT_TAGS)?;
+    let at = (&b, &k, WhichVersion::Current);
+    tags::set_object_tags(&state, &c.who.user.name, at, &t).await?;
+    ok(json!({}))
+}
+
+#[derive(Deserialize)]
+struct CorsBody {
+    rules: Vec<CorsRule>,
+}
+
+async fn put_cors(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let b = c.bucket(&name, "PutBucketCors").await?;
+    let body: CorsBody = body_json(req).await?;
+    let rules = (!body.rules.is_empty()).then_some(&body.rules);
+    if let Some(r) = rules {
+        cors::check(r)?;
+    }
+    tags::set_setting(&state, &b, Setting::Cors, rules, Vec::new()).await?;
+    audit(&c, "s3.bucket.cors.put", &b);
     ok(json!({}))
 }
 
@@ -177,6 +271,113 @@ async fn put_object_lock(
     ok(json!({}))
 }
 
+// --------------------------------------------- notifications, replication
+
+#[derive(Deserialize)]
+struct RulesBody<T> {
+    rules: Vec<T>,
+}
+
+/// A rule with the state of its queue.
+async fn with_queue(state: &AppState, rule: impl Serialize, q: QueueId) -> ApiResult<Value> {
+    let waiting = state.meta.read(move |v| v.queue(&q)).await?;
+    let status = delivery::status(state, &q)
+        .await
+        .map_err(ApiError::internal)?;
+    let mut v = json!(rule);
+    v["queue"] = targets::queue_json(waiting, status);
+    Ok(v)
+}
+
+async fn get_notifications(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let b = c.bucket(&name, "GetBucketNotification").await?;
+    let mut rules = Vec::new();
+    for r in forward::notifications(&state, &b).await? {
+        let q = delivery::notify_queue(&b, &r);
+        rules.push(with_queue(&state, r, q).await?);
+    }
+    let targets = targets::names(&state, Kind::Webhook).await?;
+    ok(json!({ "rules": rules, "targets": targets }))
+}
+
+async fn put_notifications(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let b = c.bucket(&name, "PutBucketNotification").await?;
+    let body: RulesBody<NotificationRule> = body_json(req).await?;
+    forward::set_notifications(&state, &b, &body.rules).await?;
+    audit(&c, "s3.bucket.notification.put", &b);
+    ok(json!({}))
+}
+
+async fn get_replication(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let b = c.bucket(&name, "GetReplicationConfiguration").await?;
+    let mut rules = Vec::new();
+    for r in forward::replication(&state, &b).await? {
+        let q = delivery::replicate_queue(&b, &r);
+        let mut v = with_queue(&state, r, q).await?;
+        let syncing = delivery::is_syncing(&state, &q).await;
+        v["queue"]["syncing"] = syncing.map_err(ApiError::internal)?.into();
+        rules.push(v);
+    }
+    let targets = targets::names(&state, Kind::S3).await?;
+    ok(json!({ "rules": rules, "targets": targets }))
+}
+
+async fn put_replication(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let b = c.bucket(&name, "PutReplicationConfiguration").await?;
+    let body: RulesBody<ReplicationRule> = body_json(req).await?;
+    forward::set_replication(&state, &b, &body.rules).await?;
+    audit(&c, "s3.bucket.replication.put", &b);
+    ok(json!({}))
+}
+
+#[derive(Deserialize)]
+struct SyncBody {
+    /// Of the rule.
+    id: String,
+}
+
+/// Send all objects of the bucket again.
+async fn sync_replication(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let b = c.bucket(&name, "PutReplicationConfiguration").await?;
+    let body: SyncBody = body_json(req).await?;
+    let rules = forward::replication(&state, &b).await?;
+    let mut rules = rules.iter().filter(|r| r.enabled);
+    let rule = rules
+        .find(|r| r.id == body.id)
+        .ok_or_else(|| ApiError::bad_request("there is no enabled rule with this id"))?;
+    let q = delivery::replicate_queue(&b, rule);
+    delivery::start_sync(&state, &b, q)
+        .await
+        .map_err(ApiError::internal)?;
+    audit(&c, "s3.bucket.replication.sync", &b);
+    ok(json!({}))
+}
+
 // -------------------------------------------------------------- lifecycle
 
 #[derive(Serialize, Deserialize)]
@@ -196,6 +397,8 @@ struct RuleBody {
     noncurrent_days: Option<u32>,
     noncurrent_keep: Option<u32>,
     abort_days: Option<u32>,
+    #[serde(default)]
+    tags: Tags,
 }
 
 impl From<LifecycleRule> for RuleBody {
@@ -219,6 +422,7 @@ impl From<LifecycleRule> for RuleBody {
             noncurrent_days: r.noncurrent.map(|n| n.days),
             noncurrent_keep: r.noncurrent.map(|n| n.keep),
             abort_days: r.abort_uploads,
+            tags: r.tags,
         }
     }
 }
@@ -253,6 +457,7 @@ impl TryFrom<RuleBody> for LifecycleRule {
                 keep: r.noncurrent_keep.unwrap_or(0),
             }),
             abort_uploads: r.abort_days,
+            tags: tagging::check(r.tags, tagging::MAX_OBJECT_TAGS)?,
         })
     }
 }

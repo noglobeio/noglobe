@@ -18,7 +18,8 @@ use redb::{ReadableTable, Table, TableDefinition, WriteTransaction};
 use serde::{Deserialize, Serialize};
 
 use crate::codec::{decode_value, encode_value};
-use crate::command::{Command, CommandError, CommandResult, Outcome, WriteCondition};
+use crate::command::{Command, CommandError, CommandResult, Outcome, Setting, WriteCondition};
+use crate::events::{self, Entry, EventKind};
 use crate::payloads::{self, PayloadRef};
 use crate::{keys, versions};
 
@@ -241,7 +242,15 @@ pub fn apply_command(
     place: Option<&PayloadRef>,
 ) -> io::Result<CommandResult> {
     let mut kv = txn.open_table(KV).map_err(store_err)?;
+    let (cmd, quiet) = match cmd {
+        Command::Quiet(c) => (&**c, true),
+        c => (c, false),
+    };
+    let entry = &Entry::new(log_index, quiet);
     match cmd {
+        Command::Quiet(_) => Ok(Err(CommandError::InvalidSetting(
+            "a command can only be quiet once".into(),
+        ))),
         Command::CreateBucket {
             name,
             created_at,
@@ -289,8 +298,12 @@ pub fn apply_command(
                 keys::object_lock(name),
                 keys::lifecycle(name),
                 keys::encryption(name),
+                keys::routes(name),
             ] {
                 del(&mut kv, &key)?;
+            }
+            for s in Setting::ALL {
+                del(&mut kv, &keys::bucket_setting(name, s))?;
             }
             Ok(Ok(Outcome::Done))
         }
@@ -352,7 +365,7 @@ pub fn apply_command(
             *created_at,
             data,
             condition.as_ref(),
-            log_index,
+            entry,
         ),
         Command::PutInline {
             bucket,
@@ -367,7 +380,7 @@ pub fn apply_command(
             *created_at,
             data,
             condition.as_ref(),
-            log_index,
+            entry,
             place,
         ),
         Command::MoveReplicas {
@@ -393,7 +406,7 @@ pub fn apply_command(
             Ok(Ok(Outcome::Done))
         }
         Command::DeleteObject { bucket, key, at } => with_bucket(&mut kv, bucket, |kv, rec| {
-            Ok(Ok(versions::delete(kv, rec, key, *at, log_index)?))
+            Ok(Ok(versions::delete(kv, rec, key, *at, (entry, false))?))
         }),
         Command::DeleteVersion {
             bucket,
@@ -402,7 +415,7 @@ pub fn apply_command(
             bypass,
             at,
         } => with_bucket(&mut kv, bucket, |kv, _| {
-            versions::delete_version(kv, bucket, key, *version, *at, *bypass)
+            versions::delete_version(kv, bucket, key, *version, (*at, *bypass), entry)
         }),
         Command::ChangeLock {
             bucket,
@@ -415,7 +428,7 @@ pub fn apply_command(
             versions::change_lock(kv, bucket, key, *version, *change, (*at, *bypass))
         }),
         Command::Expire { bucket, items, at } => with_bucket(&mut kv, bucket, |kv, rec| {
-            Ok(Ok(versions::expire(kv, rec, items, *at, log_index)?))
+            Ok(Ok(versions::expire(kv, rec, items, *at, entry)?))
         }),
         Command::SetVersioning { bucket, enabled } => with_bucket(&mut kv, bucket, |kv, rec| {
             if !enabled && get::<ObjectLock>(kv, &keys::object_lock(bucket))?.is_some() {
@@ -437,7 +450,49 @@ pub fn apply_command(
             put(kv, &keys::object_lock(bucket), lock)?;
             Ok(Ok(Outcome::Done))
         }),
+        Command::SetTags {
+            bucket,
+            key,
+            version,
+            tags,
+            at,
+        } => with_bucket(&mut kv, bucket, |kv, _| {
+            versions::set_tags(kv, (bucket, key, *version), tags.as_ref(), *at, entry)
+        }),
+        Command::SetBucketSetting {
+            bucket,
+            setting,
+            value,
+            routes,
+        } => with_bucket(&mut kv, bucket, |kv, _| {
+            let key = keys::bucket_setting(bucket, *setting);
+            match value {
+                Some(v) => put(kv, &key, v)?,
+                None => _ = del(kv, &key)?,
+            }
+            if *setting == Setting::Lifecycle {
+                del(kv, &keys::lifecycle(bucket))?;
+            }
+            events::set_routes(kv, bucket, *setting, routes)?;
+            Ok(Ok(Outcome::Done))
+        }),
+        Command::SetServerSetting { name, value } => {
+            let key = keys::join(keys::SERVER_SETTING, name.as_bytes());
+            match value {
+                Some(v) => put(&mut kv, &key, v)?,
+                None => _ = del(&mut kv, &key)?,
+            }
+            Ok(Ok(Outcome::Done))
+        }
+        Command::FinishEvents { queue, events } => events::finish(&mut kv, *queue, events),
+        Command::EnqueueExisting {
+            bucket,
+            queue,
+            items,
+            at,
+        } => events::enqueue(&mut kv, entry, bucket, *queue, items, *at),
         Command::SetLifecycle { bucket, rules } => with_bucket(&mut kv, bucket, |kv, _| {
+            del(kv, &keys::bucket_setting(bucket, Setting::Lifecycle))?;
             if rules.is_empty() {
                 del(kv, &keys::lifecycle(bucket))?;
             } else if let Err(e) = check_rules(rules) {
@@ -494,7 +549,7 @@ pub fn apply_command(
             etag,
             condition.as_ref(),
             *at,
-            log_index,
+            entry,
         ),
         Command::AbortUpload {
             bucket,
@@ -618,7 +673,7 @@ fn publish(
     created_at: Timestamp,
     data: &ObjectData,
     condition: Option<&WriteCondition>,
-    log_index: u64,
+    entry: &Entry,
 ) -> io::Result<CommandResult> {
     let Some(brec) = get::<BucketRecord>(kv, &keys::bucket(bucket))? else {
         return Ok(Err(CommandError::NoSuchBucket));
@@ -643,7 +698,14 @@ fn publish(
     for p in &data.manifest.parts {
         index_chunks(kv, bucket, key, &p.chunks, data.manifest.policy)?;
     }
-    let done = versions::publish(kv, &brec, key, created_at, (data, lock), log_index)?;
+    let done = versions::publish(
+        kv,
+        &brec,
+        key,
+        created_at,
+        (data, lock),
+        (entry, EventKind::Put),
+    )?;
     del(kv, &ikey)?;
     del(kv, &keys::intent_expiry(intent.expires_at, intent_id))?;
     Ok(Ok(done))
@@ -658,7 +720,7 @@ fn put_inline(
     created_at: Timestamp,
     data: &ObjectData,
     condition: Option<&WriteCondition>,
-    log_index: u64,
+    entry: &Entry,
     place: Option<&PayloadRef>,
 ) -> io::Result<CommandResult> {
     let Some(brec) = get::<BucketRecord>(kv, &keys::bucket(bucket))? else {
@@ -688,7 +750,14 @@ fn put_inline(
         Ok(l) => l,
         Err(e) => return Ok(Err(e)),
     };
-    let done = versions::publish(kv, &brec, key, created_at, (data, lock), log_index)?;
+    let done = versions::publish(
+        kv,
+        &brec,
+        key,
+        created_at,
+        (data, lock),
+        (entry, EventKind::Put),
+    )?;
     for (id, payload) in payloads {
         payloads::insert(kv, &keys::inline_data(bucket, key, id), &payload, place)?;
     }
@@ -934,7 +1003,7 @@ fn complete_upload(
     etag: &str,
     condition: Option<&WriteCondition>,
     at: Timestamp,
-    log_index: u64,
+    entry: &Entry,
 ) -> io::Result<CommandResult> {
     let object_id = MultipartUpload::object_id(upload_id);
     let Some(brec) = get::<BucketRecord>(kv, &keys::bucket(bucket))? else {
@@ -999,6 +1068,13 @@ fn complete_upload(
         checksums: Vec::new(),
         manifest,
     };
-    let done = versions::publish(kv, &brec, key, at, (data, lock), log_index)?;
+    let done = versions::publish(
+        kv,
+        &brec,
+        key,
+        at,
+        (data, lock),
+        (entry, EventKind::Multipart),
+    )?;
     Ok(Ok(done))
 }

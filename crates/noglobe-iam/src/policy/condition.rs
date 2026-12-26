@@ -69,6 +69,7 @@ const OPERATORS: &[(&str, Operator)] = &[
 ];
 
 /// Condition keys the server supplies, in display case (matched ignoring case).
+/// Those with a slash at the end are followed by the key of a tag.
 pub const KEYS: &[&str] = &[
     "aws:CurrentTime",
     "aws:EpochTime",
@@ -79,8 +80,11 @@ pub const KEYS: &[&str] = &[
     "aws:UserAgent",
     "aws:username",
     "s3:delimiter",
+    "s3:ExistingObjectTag/",
     "s3:max-keys",
     "s3:prefix",
+    "s3:RequestObjectTag/",
+    "s3:RequestObjectTagKeys",
     "s3:VersionId",
     "s3:x-amz-server-side-encryption",
 ];
@@ -130,7 +134,13 @@ impl Condition {
     /// Validate key and value formats for the operator.
     pub fn new(operator: Operator, key: &str, values: Vec<String>) -> Result<Self, String> {
         let lkey = key.to_ascii_lowercase();
-        if !KEYS.iter().any(|k| k.eq_ignore_ascii_case(key)) {
+        let known = |k: &&str| {
+            let named = key
+                .get(..k.len())
+                .is_some_and(|p| p.eq_ignore_ascii_case(k));
+            named && (key.len() > k.len()) == k.ends_with('/')
+        };
+        if !KEYS.iter().any(known) {
             return Err(format!("unknown condition key {key:?}"));
         }
         if values.is_empty() {

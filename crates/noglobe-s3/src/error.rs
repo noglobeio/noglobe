@@ -86,6 +86,10 @@ codes! {
     MissingContentLength 411 "You must provide the Content-Length HTTP header";
     NoSuchBucket 404 "The specified bucket does not exist";
     NoSuchBucketPolicy 404 "The bucket policy does not exist";
+    NoSuchCORSConfiguration 404 "The bucket has no CORS configuration";
+    NoSuchTagSet 404 "The bucket has no tags";
+    ReplicationConfigurationNotFoundError 404 "The bucket is not replicated";
+    InvalidTag 400 "The tags are not valid";
     NoSuchKey 404 "The specified key does not exist";
     NoSuchLifecycleConfiguration 404 "The lifecycle configuration does not exist";
     NoSuchObjectLockConfiguration 404 "The specified object does not have an object lock configuration";

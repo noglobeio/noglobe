@@ -4,7 +4,7 @@
 use std::io;
 
 use bytes::Bytes;
-use noglobe_core::bucket::{LifecycleRule, Lock, ObjectLock};
+use noglobe_core::bucket::{self, LifecycleRule, Lock, ObjectLock};
 use noglobe_core::id::{ChunkId, DiskId, IntentId, UploadId, VersionId};
 use noglobe_core::manifest::{
     BucketRecord, ChunkLayout, MultipartUpload, ObjectVersion, UploadedPart, VersionBody,
@@ -15,6 +15,8 @@ use redb::{ReadOnlyTable, ReadTransaction, ReadableTable};
 
 use crate::apply::{AbortedIntent, BucketUsage, DiskRef, GcEntry, KV, LatestPointer};
 use crate::codec::{decode_value, invalid};
+use crate::command::Setting;
+use crate::events::{Event, EventId, QueueId, QueueState};
 use crate::keys;
 use crate::payloads::Payloads;
 use noglobe_iam::model::{
@@ -155,6 +157,30 @@ impl ReadView {
         Ok(out)
     }
 
+    /// Values together with what `key` makes of the rest of their keys.
+    fn scan_keys<K, T: serde::de::DeserializeOwned>(
+        &self,
+        prefix: &[u8],
+        limit: usize,
+        key: impl Fn(&[u8]) -> Option<K>,
+    ) -> io::Result<Vec<(K, T)>> {
+        let Some(kv) = &self.kv else {
+            return Ok(Vec::new());
+        };
+        let end = keys::prefix_end(prefix);
+        let mut out = Vec::new();
+        for item in kv.range(prefix..end.as_slice()).map_err(store_err)? {
+            if out.len() >= limit {
+                break;
+            }
+            let (k, v) = item.map_err(store_err)?;
+            let k = k.value().get(prefix.len()..).and_then(&key);
+            let k = k.ok_or_else(|| invalid("malformed key"))?;
+            out.push((k, decode_value(v.value())?));
+        }
+        Ok(out)
+    }
+
     pub fn bucket(&self, name: &BucketName) -> io::Result<Option<BucketRecord>> {
         self.get(&keys::bucket(name))
     }
@@ -284,7 +310,44 @@ impl ReadView {
     }
 
     pub fn lifecycle(&self, bucket: &BucketName) -> io::Result<Vec<LifecycleRule>> {
+        if let Some(s) = self.bucket_setting(bucket, Setting::Lifecycle)? {
+            return bucket::rules_from_json(&s).map_err(|e| invalid(e.to_string()));
+        }
         Ok(self.get(&keys::lifecycle(bucket))?.unwrap_or_default())
+    }
+
+    /// JSON of a setting.
+    pub fn bucket_setting(&self, b: &BucketName, s: Setting) -> io::Result<Option<String>> {
+        self.get(&keys::bucket_setting(b, s))
+    }
+
+    /// JSON of a setting of the whole deployment.
+    pub fn server_setting(&self, name: &str) -> io::Result<Option<String>> {
+        self.get(&keys::join(keys::SERVER_SETTING, name.as_bytes()))
+    }
+
+    /// Settings whose name begins with `prefix`, by the rest of the name.
+    pub fn server_settings(&self, prefix: &str) -> io::Result<Vec<(String, String)>> {
+        let prefix = keys::join(keys::SERVER_SETTING, prefix.as_bytes());
+        self.scan_keys(&prefix, usize::MAX, |k| String::from_utf8(k.to_vec()).ok())
+    }
+
+    pub fn queue(&self, queue: &QueueId) -> io::Result<QueueState> {
+        Ok(self.get(&keys::queue_state(queue))?.unwrap_or_default())
+    }
+
+    /// The oldest events of a queue.
+    pub fn queued(&self, queue: &QueueId, limit: usize) -> io::Result<Vec<(EventId, Event)>> {
+        self.scan_keys(&keys::queue(queue), limit, |id| {
+            let (log, n) = id.split_at_checked(8)?;
+            let log = u64::from_be_bytes(log.try_into().ok()?);
+            Some((log, u32::from_be_bytes(n.try_into().ok()?)))
+        })
+    }
+
+    /// Queues that are not empty.
+    pub fn queues(&self) -> io::Result<Vec<(QueueId, QueueState)>> {
+        self.scan_keys(&keys::queue_states(), usize::MAX, |id| id.try_into().ok())
     }
 
     /// The version of `key` that `chunk` belongs to.

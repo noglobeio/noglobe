@@ -12,7 +12,7 @@ use noglobe_core::time::Timestamp;
 
 use crate::sigv4::days_from_civil;
 use crate::xml::{Node, Writer, parse, timestamp};
-use crate::{Code, S3Error};
+use crate::{Code, S3Error, tagging};
 
 fn malformed(m: impl Into<String>) -> S3Error {
     S3Error::new(Code::MalformedXML, m)
@@ -246,6 +246,7 @@ fn rule(r: &Node, id: String) -> Result<LifecycleRule, S3Error> {
             "Prefix",
             "ObjectSizeGreaterThan",
             "ObjectSizeLessThan",
+            "Tag",
             "And",
         ];
         only(f, &known)?;
@@ -253,7 +254,7 @@ fn rule(r: &Node, id: String) -> Result<LifecycleRule, S3Error> {
             return Err(malformed("several conditions must be inside And"));
         }
         if let Some(and) = f.all("And").next() {
-            only(and, &known[..3])?;
+            only(and, &known[..4])?;
             conditions = and;
         }
     }
@@ -300,12 +301,24 @@ fn rule(r: &Node, id: String) -> Result<LifecycleRule, S3Error> {
         expiration,
         noncurrent,
         abort_uploads,
+        tags: {
+            let all = conditions.all("Tag").map(tagging::one);
+            let all = all.collect::<Result<Vec<_>, _>>()?;
+            let n = all.len();
+            let tags = tagging::check(all.into_iter().collect(), tagging::MAX_OBJECT_TAGS)?;
+            if tags.len() < n {
+                return Err(malformed("a tag key is used twice"));
+            }
+            tags
+        },
     };
     // An upload has no size yet, so the rule could not be followed.
-    if rule.abort_uploads.is_some() && (rule.larger_than.or(rule.smaller_than)).is_some() {
+    if rule.abort_uploads.is_some()
+        && (rule.larger_than.or(rule.smaller_than).is_some() || !rule.tags.is_empty())
+    {
         return Err(S3Error::new(
             Code::InvalidRequest,
-            "AbortIncompleteMultipartUpload cannot be combined with object sizes",
+            "AbortIncompleteMultipartUpload cannot be combined with object sizes or tags",
         ));
     }
     Ok(rule)
@@ -340,10 +353,15 @@ pub fn write_lifecycle(rules: &[LifecycleRule]) -> String {
                     ("ObjectSizeGreaterThan", r.larger_than),
                     ("ObjectSizeLessThan", r.smaller_than),
                 ];
-                let given = sizes.iter().filter(|(_, v)| v.is_some()).count();
+                let given = sizes.iter().filter(|(_, v)| v.is_some()).count() + r.tags.len();
                 let conditions = |w: &mut Writer| {
                     if !r.prefix.is_empty() || given == 0 {
                         w.leaf("Prefix", &r.prefix);
+                    }
+                    for (k, v) in &r.tags {
+                        w.node("Tag", |w| {
+                            w.leaf("Key", k).leaf("Value", v);
+                        });
                     }
                     for (name, v) in sizes {
                         if let Some(v) = v {
@@ -494,11 +512,28 @@ mod tests {
         assert_eq!(code(format!("<Rule>{days}</Rule>")), Code::MalformedXML);
         for r in [
             "<Transition><Days>3</Days></Transition>",
-            "<Filter><Tag><Key>a</Key><Value>b</Value></Tag></Filter>",
-            "<Filter><And><Prefix>a</Prefix><Tag/></And></Filter>",
+            "<NoncurrentVersionTransition><NoncurrentDays>3</NoncurrentDays></NoncurrentVersionTransition>",
         ] {
             assert_eq!(code(rule(&format!("{r}{days}"))), Code::NotImplemented);
         }
+        // Rules by tag, alone and together with a prefix.
+        let tag = "<Tag><Key>a</Key><Value>b</Value></Tag>";
+        for f in [
+            tag.to_string(),
+            format!("<And><Prefix>p</Prefix>{tag}</And>"),
+        ] {
+            let rules = doc(&rule(&format!("<Filter>{f}</Filter>{days}"))).unwrap();
+            assert_eq!(rules[0].tags.get("a").map(String::as_str), Some("b"));
+            let again = lifecycle(write_lifecycle(&rules).as_bytes()).unwrap();
+            assert_eq!(again, rules);
+        }
+        // A tag without a key must not turn into a rule for everything.
+        assert!(
+            doc(&rule(&format!(
+                "<Filter><And><Prefix>a</Prefix><Tag/></And></Filter>{days}"
+            )))
+            .is_err()
+        );
         for r in [
             "<Expiration/>",
             "<Expiration><Days>-1</Days></Expiration>",

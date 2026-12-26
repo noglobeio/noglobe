@@ -84,6 +84,21 @@ pub struct PolicySet<'a> {
     pub bucket: Option<Named<'a>>,
 }
 
+impl PolicySet<'_> {
+    /// Does any condition use a key that begins with `prefix` (lower case)?
+    #[must_use]
+    pub fn asks_for(&self, prefix: &str) -> bool {
+        let all = self
+            .identity
+            .iter()
+            .chain(&self.session)
+            .chain(&self.bucket);
+        all.flat_map(|n| &n.policy.statements)
+            .flat_map(|s| &s.conditions)
+            .any(|c| c.key.starts_with(prefix))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Matched {
     pub policy: String,

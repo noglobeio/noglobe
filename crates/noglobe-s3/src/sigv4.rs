@@ -92,6 +92,67 @@ pub struct Auth {
     payload_text: String,
 }
 
+/// Credentials for requests to another server.
+#[derive(Clone)]
+pub struct Credentials {
+    pub access_key: String,
+    pub secret: String,
+    pub region: String,
+}
+
+impl std::fmt::Debug for Credentials {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Credentials")
+            .field("access_key", &self.access_key)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Sign a request to another server. All of its headers are signed; returned
+/// are those to add. `payload` is a SHA-256 in hex or [`UNSIGNED_PAYLOAD`].
+pub fn sign(
+    req: &Request<'_>,
+    c: &Credentials,
+    payload: &str,
+    now: i64,
+) -> Result<[(&'static str, String); 3], S3Error> {
+    let timestamp = format_timestamp(now);
+    let mut headers = req.headers.to_vec();
+    headers.push(("x-amz-date".into(), timestamp.clone()));
+    headers.push(("x-amz-content-sha256".into(), payload.into()));
+    let mut names: Vec<_> = headers.iter().map(|(k, _)| k.clone()).collect();
+    names.sort();
+    names.dedup();
+    let auth = Auth {
+        access_key: c.access_key.clone(),
+        payload: Payload::Unsigned,
+        presigned: false,
+        timestamp: timestamp.clone(),
+        region: c.region.clone(),
+        signed_headers: names,
+        signature: [0; 32],
+        payload_text: payload.into(),
+    };
+    let signed = Request {
+        headers: &headers,
+        ..*req
+    };
+    let to_sign = auth.to_sign(&signed)?;
+    let key = signing_key(c.secret.as_bytes(), &timestamp[..8], &c.region);
+    let value = format!(
+        "{ALGORITHM} Credential={}/{},SignedHeaders={},Signature={}",
+        c.access_key,
+        auth.scope(),
+        auth.signed_headers.join(";"),
+        hex(&mac(&key, to_sign.as_bytes()))
+    );
+    Ok([
+        ("x-amz-date", timestamp),
+        ("x-amz-content-sha256", payload.into()),
+        ("authorization", value),
+    ])
+}
+
 /// Everything needed to verify the chunks that follow the headers.
 #[derive(Clone)]
 pub struct ChunkSigner {
@@ -265,13 +326,8 @@ impl Auth {
 
     /// Check the signature against the secret of [`Self::access_key`].
     pub fn verify(&self, req: &Request<'_>, secret: &[u8]) -> Result<ChunkSigner, S3Error> {
-        let canonical = self.canonical_request(req)?;
+        let to_sign = self.to_sign(req)?;
         let scope = self.scope();
-        let to_sign = format!(
-            "{ALGORITHM}\n{}\n{scope}\n{}",
-            self.timestamp,
-            hex(&Sha256::digest(canonical.as_bytes()))
-        );
         let key = signing_key(secret, &self.timestamp[..8], &self.region);
         let expected = mac(&key, to_sign.as_bytes());
         if !bool::from(expected.ct_eq(&self.signature)) {
@@ -283,6 +339,16 @@ impl Auth {
             scope,
             previous: hex(&self.signature),
         })
+    }
+
+    fn to_sign(&self, req: &Request<'_>) -> Result<String, S3Error> {
+        let canonical = self.canonical_request(req)?;
+        Ok(format!(
+            "{ALGORITHM}\n{}\n{}\n{}",
+            self.timestamp,
+            self.scope(),
+            hex(&Sha256::digest(canonical.as_bytes()))
+        ))
     }
 
     fn canonical_request(&self, req: &Request<'_>) -> Result<String, S3Error> {
@@ -559,6 +625,29 @@ mod tests {
         check("GET", "/", "max-keys=2&prefix=J", &BASE, s, LIST_SIG, now()).unwrap();
         // The order of query parameters is irrelevant.
         check("GET", "/", "prefix=J&max-keys=2", &BASE, s, LIST_SIG, now()).unwrap();
+    }
+
+    #[test]
+    fn signed_requests_verify() {
+        let query = Query::parse("tagging&x=a b").unwrap();
+        let h = headers(&[("host", "s3.example.com"), ("x-amz-meta-a", "1  2")]);
+        let c = Credentials {
+            access_key: "AK".into(),
+            secret: "secret".into(),
+            region: "r1".into(),
+        };
+        let request = |h| Request {
+            method: "PUT",
+            raw_path: "/b/a%20b%C3%BC",
+            query: &query,
+            headers: h,
+        };
+        let add = sign(&request(&h), &c, UNSIGNED_PAYLOAD, now()).unwrap();
+        let mut h = h.clone();
+        h.extend(add.map(|(k, v)| (k.to_string(), v)));
+        let a = Auth::parse(&request(&h), "r1", now()).unwrap().unwrap();
+        assert!(a.verify(&request(&h), b"secret").is_ok());
+        assert!(a.verify(&request(&h), b"other").is_err());
     }
 
     #[test]

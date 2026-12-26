@@ -8,18 +8,19 @@ use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use noglobe_core::bucket::{
     LOCK_HOLD, LOCK_MODE, LOCK_UNTIL, LifecycleRule, Lock, ObjectLock, Retention, RetentionMode,
+    rules_to_json,
 };
 use noglobe_core::id::VersionId;
 use noglobe_core::manifest::{ObjectVersion, VersionBody, VersioningState};
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_meta::read::{VersionEntry, VersionPosition};
-use noglobe_meta::{Command, LockChange, WhichVersion};
+use noglobe_meta::{Command, LockChange, Setting, WhichVersion};
 use noglobe_s3::Code;
 use noglobe_s3::settings;
 use noglobe_s3::xml::{self, Writer};
 
 use super::{Call, Failure, Outcome, object_arn, owner, xml_response};
-use crate::objects::{commit, meta_error};
+use crate::objects::{commit, internal, meta_error};
 use crate::state::AppState;
 
 const MAX_SETTINGS: u64 = 1024 * 1024;
@@ -67,7 +68,7 @@ pub(crate) async fn load_version(
 }
 
 /// Nodes of an older version would not understand these settings.
-fn require_same_version(state: &AppState) -> Outcome<()> {
+pub(crate) fn require_same_version(state: &AppState) -> Outcome<()> {
     let peers = state.cluster.iter().flat_map(|c| c.peers.values());
     let same = |p: &std::sync::Arc<crate::cluster::Peer>| {
         p.info().is_some_and(|i| i.version == noglobe_core::VERSION)
@@ -101,14 +102,15 @@ impl Call {
         Ok(self.wants_bypass())
     }
 
-    /// Lock settings a client sent along with a new object, added to its
-    /// headers for the commit.
+    /// Lock settings and tags a client sent along with a new object, added to
+    /// its headers for the commit.
     pub(super) async fn lock_settings(
         &self,
         b: &BucketName,
         k: &ObjectKey,
         headers: &mut BTreeMap<String, String>,
     ) -> Outcome<()> {
+        self.tag_settings(b, k, headers).await?;
         let arn = object_arn(b, k.as_str());
         let bad = |m: &str| Failure::new(Code::InvalidArgument, m);
         match (self.header(LOCK_MODE), self.header(LOCK_UNTIL)) {
@@ -140,7 +142,7 @@ impl Call {
         Ok(())
     }
 
-    fn audit(&self, event: &str, b: &BucketName, key: Option<&ObjectKey>) {
+    pub(super) fn audit(&self, event: &str, b: &BucketName, key: Option<&ObjectKey>) {
         let key = key.map(ObjectKey::as_str);
         tracing::info!(target: "audit", event, user = %self.user.name, bucket = %b, key);
     }
@@ -484,8 +486,14 @@ pub(crate) async fn set_lifecycle(
     rules: Vec<LifecycleRule>,
 ) -> Outcome<()> {
     require_same_version(state)?;
-    let bucket = b.clone();
-    commit(state, Command::SetLifecycle { bucket, rules }).await?;
+    let json = rules_to_json(&rules).map_err(internal)?;
+    let cmd = Command::SetBucketSetting {
+        bucket: b.clone(),
+        setting: Setting::Lifecycle,
+        value: (!rules.is_empty()).then_some(json),
+        routes: Vec::new(),
+    };
+    commit(state, cmd).await?;
     Ok(())
 }
 

@@ -14,6 +14,8 @@ use noglobe_core::time::Timestamp;
 use noglobe_core::topology::PlacementTarget;
 use serde::{Deserialize, Serialize};
 
+use crate::events::{EventId, QueueId, Route};
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Command {
     CreateBucket {
@@ -183,6 +185,75 @@ pub enum Command {
         bucket: BucketName,
         enabled: bool,
     },
+    /// Replace the tags of a version, encoded as in a query string.
+    SetTags {
+        bucket: BucketName,
+        key: ObjectKey,
+        version: WhichVersion,
+        tags: Option<String>,
+        at: Timestamp,
+    },
+    SetBucketSetting {
+        bucket: BucketName,
+        setting: Setting,
+        /// JSON; `None` removes the setting.
+        value: Option<String>,
+        /// Events the setting asks for.
+        routes: Vec<Route>,
+    },
+    /// Events were delivered, or given up.
+    FinishEvents {
+        queue: QueueId,
+        events: Vec<EventId>,
+    },
+    /// Queue versions that existed before their bucket was replicated.
+    EnqueueExisting {
+        bucket: BucketName,
+        queue: QueueId,
+        /// Keys with the position of the version.
+        items: Vec<(ObjectKey, u64)>,
+        at: Timestamp,
+    },
+    /// A change that came from another deployment and causes no events.
+    Quiet(Box<Command>),
+    /// A setting of the whole deployment; `None` removes it.
+    SetServerSetting {
+        name: String,
+        /// JSON.
+        value: Option<String>,
+    },
+}
+
+/// Settings of a bucket that the state machine stores without looking inside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Setting {
+    Tags,
+    Cors,
+    Notifications,
+    Replication,
+    /// Takes the place of what `SetLifecycle` stored.
+    Lifecycle,
+}
+
+impl Setting {
+    pub const ALL: [Self; 5] = [
+        Self::Tags,
+        Self::Cors,
+        Self::Notifications,
+        Self::Replication,
+        Self::Lifecycle,
+    ];
+
+    #[must_use]
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Tags => "tags",
+            Self::Cors => "cors",
+            Self::Notifications => "notifications",
+            Self::Replication => "replication",
+            Self::Lifecycle => "lifecycle",
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -221,6 +292,9 @@ impl Command {
     /// neither change the result nor undo a later write.
     #[must_use]
     pub fn is_replayable(&self) -> bool {
+        if let Self::Quiet(c) = self {
+            return c.is_replayable();
+        }
         matches!(
             self,
             Self::BeginIntent { .. }
@@ -234,6 +308,7 @@ impl Command {
                 | Self::MarkDiskLost { .. }
                 | Self::PlaceShard { .. }
                 | Self::Expire { .. }
+                | Self::FinishEvents { .. }
         )
     }
 }
@@ -385,6 +460,16 @@ impl std::fmt::Display for Command {
             Self::SetEncryption { bucket, enabled } => {
                 write!(f, "SetEncryption({bucket}: {enabled})")
             }
+            Self::SetTags { bucket, .. } => write!(f, "SetTags(in {bucket})"),
+            Self::SetBucketSetting {
+                bucket, setting, ..
+            } => write!(f, "SetBucketSetting({bucket}: {})", setting.name()),
+            Self::FinishEvents { events, .. } => write!(f, "FinishEvents({})", events.len()),
+            Self::EnqueueExisting { bucket, items, .. } => {
+                write!(f, "EnqueueExisting({} in {bucket})", items.len())
+            }
+            Self::SetServerSetting { name, .. } => write!(f, "SetServerSetting({name})"),
+            Self::Quiet(c) => write!(f, "Quiet({c})"),
             Self::FinishAborted { intents } => write!(f, "FinishAborted({})", intents.len()),
         }
     }

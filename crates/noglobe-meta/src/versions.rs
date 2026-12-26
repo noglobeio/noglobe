@@ -10,7 +10,7 @@
 
 use std::io;
 
-use noglobe_core::bucket::{Lock, ObjectLock};
+use noglobe_core::bucket::{Lock, ObjectLock, TAGGING};
 use noglobe_core::id::VersionId;
 use noglobe_core::manifest::{
     BucketRecord, ObjectData, ObjectVersion, VersionBody, VersioningState,
@@ -24,6 +24,7 @@ use crate::codec::{decode_value, invalid};
 use crate::command::{
     CommandError, CommandResult, Expired, ExpiredKind, LockChange, Outcome, WhichVersion,
 };
+use crate::events::{COPIED, Entry, EventKind, emit};
 use crate::keys;
 
 type Found = Option<(u64, ObjectVersion)>;
@@ -162,13 +163,13 @@ pub(crate) fn lock_for(
 }
 
 /// Before a new version is added: retire what it takes the place of.
-/// Returns whether an existing object was replaced for good.
+/// Returns the version that is gone for good, if any.
 fn make_room(
     kv: &mut Kv<'_>,
     rec: &BucketRecord,
     k: &ObjectKey,
     at: Timestamp,
-) -> io::Result<bool> {
+) -> io::Result<Found> {
     let b = &rec.name;
     if rec.versioning == VersioningState::Enabled {
         // A version from before versioning can be found by its id from now on.
@@ -177,23 +178,23 @@ fn make_room(
         {
             put(kv, &keys::version_index(b, k, None), &inv)?;
         }
-        return Ok(false);
+        return Ok(None);
     }
     if rec.versioning == VersioningState::Unversioned {
         // The common case: there is one version, and nothing else to look up.
         let Some((inv, old)) = current(kv, b, k)? else {
-            return Ok(false);
+            return Ok(None);
         };
         release(kv, b, k, &old, at)?;
         del(kv, &keys::version(b, k, inv))?;
         del(kv, &keys::latest(b, k))?;
-        return Ok(true);
+        return Ok(Some((inv, old)));
     }
     let Some((inv, old)) = find(kv, b, k, None)? else {
-        return Ok(false);
+        return Ok(None);
     };
     remove(kv, b, k, (inv, &old), at)?;
-    Ok(true)
+    Ok(Some((inv, old)))
 }
 
 fn add(
@@ -217,10 +218,14 @@ pub(crate) fn publish(
     rec: &BucketRecord,
     k: &ObjectKey,
     created_at: Timestamp,
-    (data, lock): (ObjectData, Option<Lock>),
-    log_index: u64,
+    (mut data, lock): (ObjectData, Option<Lock>),
+    (entry, kind): (&Entry, EventKind),
 ) -> io::Result<Outcome> {
-    let replaced = make_room(kv, rec, k, created_at)?;
+    let kind = match data.headers.remove(COPIED) {
+        Some(_) => EventKind::Copy,
+        None => kind,
+    };
+    let replaced = make_room(kv, rec, k, created_at)?.is_some();
     add_usage(kv, &rec.name, data.manifest.size)?;
     let version_id = (rec.versioning == VersioningState::Enabled)
         .then(|| VersionId::from_bytes(*data.manifest.object_id.as_bytes()));
@@ -231,7 +236,8 @@ pub(crate) fn publish(
         created_at,
         body: VersionBody::Data(Box::new(data)),
     };
-    let inv = add(kv, rec, &version, log_index)?;
+    let inv = add(kv, rec, &version, entry.index)?;
+    emit(kv, entry, kind, &version, inv, created_at)?;
     if let Some(l) = lock {
         put(kv, &keys::lock(&rec.name, k, inv), &l)?;
     }
@@ -281,16 +287,28 @@ pub(crate) fn delete(
     rec: &BucketRecord,
     k: &ObjectKey,
     at: Timestamp,
-    log_index: u64,
+    (entry, expired): (&Entry, bool),
 ) -> io::Result<Outcome> {
-    let existed = make_room(kv, rec, k, at)?;
+    let old = make_room(kv, rec, k, at)?;
     let version_id = match rec.versioning {
-        VersioningState::Unversioned => return Ok(Outcome::Deleted { existed }),
+        VersioningState::Unversioned => {
+            if let Some((inv, v)) = &old {
+                let kind = if expired {
+                    EventKind::Expired
+                } else {
+                    EventKind::Deleted
+                };
+                emit(kv, entry, kind, v, *inv, at)?;
+            }
+            return Ok(Outcome::Deleted {
+                existed: old.is_some(),
+            });
+        }
         VersioningState::Suspended => None,
         VersioningState::Enabled => {
             let mut id = [0; 16];
             id[..8].copy_from_slice(&at.0.to_be_bytes());
-            id[8..].copy_from_slice(&log_index.to_be_bytes());
+            id[8..].copy_from_slice(&entry.index.to_be_bytes());
             Some(VersionId::from_bytes(id))
         }
     };
@@ -301,7 +319,13 @@ pub(crate) fn delete(
         created_at: at,
         body: VersionBody::DeleteMarker,
     };
-    add(kv, rec, &marker, log_index)?;
+    let inv = add(kv, rec, &marker, entry.index)?;
+    let kind = if expired {
+        EventKind::ExpiredMarker
+    } else {
+        EventKind::MarkerCreated
+    };
+    emit(kv, entry, kind, &marker, inv, at)?;
     Ok(Outcome::MarkerCreated {
         version: version_id,
     })
@@ -317,8 +341,8 @@ pub(crate) fn delete_version(
     b: &BucketName,
     k: &ObjectKey,
     id: Option<VersionId>,
-    at: Timestamp,
-    bypass: bool,
+    (at, bypass): (Timestamp, bool),
+    entry: &Entry,
 ) -> io::Result<CommandResult> {
     let Some((inv, version)) = find(kv, b, k, id)? else {
         return Ok(Ok(Outcome::DeletedVersion {
@@ -330,6 +354,7 @@ pub(crate) fn delete_version(
         return Ok(Err(CommandError::ObjectLocked));
     }
     remove(kv, b, k, (inv, &version), at)?;
+    emit(kv, entry, EventKind::Deleted, &version, inv, at)?;
     Ok(Ok(Outcome::DeletedVersion {
         existed: true,
         marker: matches!(version.body, VersionBody::DeleteMarker),
@@ -372,13 +397,49 @@ pub(crate) fn change_lock(
     Ok(Ok(Outcome::Done))
 }
 
+/// Replace the tags of a version.
+pub(crate) fn set_tags(
+    kv: &mut Kv<'_>,
+    (b, k, which): (&BucketName, &ObjectKey, WhichVersion),
+    tags: Option<&String>,
+    at: Timestamp,
+    entry: &Entry,
+) -> io::Result<CommandResult> {
+    let found = match which {
+        WhichVersion::Current => current(kv, b, k)?,
+        WhichVersion::Id(id) => find(kv, b, k, id)?,
+    };
+    let Some((inv, mut v)) = found else {
+        return Ok(Err(CommandError::NoSuchVersion));
+    };
+    let VersionBody::Data(d) = &mut v.body else {
+        return Ok(Err(CommandError::NoSuchVersion));
+    };
+    let kind = match tags {
+        Some(t) => {
+            d.headers.insert(TAGGING.into(), t.clone());
+            EventKind::TagsSet
+        }
+        None => {
+            d.headers.remove(TAGGING);
+            EventKind::TagsRemoved
+        }
+    };
+    let version_id = v.version_id;
+    put(kv, &keys::version(b, k, inv), &v)?;
+    emit(kv, entry, kind, &v, inv, at)?;
+    Ok(Ok(Outcome::PublishedVersion {
+        version: version_id,
+    }))
+}
+
 /// Delete what a lifecycle rule selected, if it is still as it was.
 pub(crate) fn expire(
     kv: &mut Kv<'_>,
     rec: &BucketRecord,
     items: &[Expired],
     at: Timestamp,
-    log_index: u64,
+    entry: &Entry,
 ) -> io::Result<Outcome> {
     let (b, mut count) = (&rec.name, 0);
     for Expired { key, seq, kind } in items {
@@ -390,12 +451,13 @@ pub(crate) fn expire(
         let marker = matches!(v.body, VersionBody::DeleteMarker);
         match kind {
             ExpiredKind::Current if is_current && !marker => {
-                delete(kv, rec, key, at, log_index)?;
+                delete(kv, rec, key, at, (entry, true))?;
             }
             ExpiredKind::Noncurrent
                 if !is_current && lock_of(kv, b, key, *seq)?.permits_deletion(at, false) =>
             {
                 remove(kv, b, key, (*seq, &v), at)?;
+                emit(kv, entry, EventKind::Expired, &v, *seq, at)?;
             }
             ExpiredKind::Marker if is_current && marker => {
                 let mut versions = 0;

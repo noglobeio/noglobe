@@ -300,7 +300,7 @@ async fn settings_and_versions_in_the_console() {
 
     let rule = json!({"id": "r", "enabled": true, "prefix": "a", "larger_than": null, "smaller_than": 5,
         "expire_days": 3, "expire_date": null, "expire_markers": false,
-        "noncurrent_days": 2, "noncurrent_keep": 1, "abort_days": null});
+        "noncurrent_days": 2, "noncurrent_keep": 1, "abort_days": null, "tags": {"tmp": "yes"}});
     send("PUT", "/data/lifecycle", json!({"rules": [rule]})).await;
     let have = send("GET", "/data/lifecycle", json!({})).await;
     assert_eq!(have["rules"], json!([rule]));

@@ -26,7 +26,7 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
-use noglobe_core::bucket::Lock;
+use noglobe_core::bucket::{Lock, TAGGING};
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::{UploadId, VersionId};
 use noglobe_core::manifest::{
@@ -37,14 +37,15 @@ use noglobe_core::time::Timestamp;
 use noglobe_iam::model::{ACCESS_KEY_PURPOSE, AccessKeyRecord, KeyStatus, UserRecord, UserStatus};
 use noglobe_iam::policy::Context;
 use noglobe_iam::secret;
+use noglobe_meta::events::{COPIED, REPLICA};
 use noglobe_meta::read::ListEntry;
-use noglobe_meta::{Command, WriteCondition};
+use noglobe_meta::{Command, Setting, WriteCondition};
 use noglobe_s3::chunked::Decoder;
 use noglobe_s3::semantics::{ByteRange, Conditions, etag_matches, parse_range};
 use noglobe_s3::sigv4::{Auth, ChunkSigner, Payload as Signed, Request as SignedRequest};
 use noglobe_s3::uri::{self, Query, Target};
 use noglobe_s3::xml::{self, Writer, escape as xml_escape};
-use noglobe_s3::{Code, checksum};
+use noglobe_s3::{Code, checksum, tagging};
 use uuid::Uuid;
 
 use crate::admin;
@@ -54,6 +55,8 @@ use crate::objects::{
 };
 use crate::state::AppState;
 
+pub(crate) mod forward;
+pub(crate) mod tags;
 pub(crate) mod versions;
 
 use versions::{load_version, parse_version, version_name};
@@ -109,7 +112,15 @@ async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
         return axum::response::Redirect::temporary(noglobe_console::BASE_PATH).into_response();
     }
     let request_id = Uuid::now_v7().simple().to_string();
-    let mut resp = match noglobe_meta::one_request(dispatch(&state, req)).await {
+    let origin = req.headers().get(header::ORIGIN).cloned();
+    let work = async {
+        if req.method() != Method::OPTIONS {
+            return dispatch(&state, req).await;
+        }
+        let (parts, _) = req.into_parts();
+        tags::preflight(&state, &parts.uri, &parts.headers).await
+    };
+    let mut resp = match noglobe_meta::one_request(work).await {
         Ok(r) => r,
         Err(e) => {
             tracing::debug!(%method, path = uri.path(), %request_id, code = e.code.as_str(), "S3 request failed");
@@ -128,6 +139,11 @@ async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
             r
         }
     };
+    if method != Method::OPTIONS
+        && let Some(o) = origin.as_ref().and_then(|o| o.to_str().ok())
+    {
+        tags::answer_page(&state, (method.as_str(), &uri, o), &mut resp).await;
+    }
     let h = resp.headers_mut();
     if let Ok(v) = HeaderValue::from_str(&request_id) {
         h.insert("x-amz-request-id", v);
@@ -255,6 +271,9 @@ async fn authenticate(
         if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
             context = context.with(key, v);
         }
+    }
+    if let Some(t) = headers.get(TAGGING).and_then(|t| t.to_str().ok()) {
+        context = tags::with_tags(context, &tagging::from_query(t)?);
     }
     Ok(Call {
         state: state.clone(),
@@ -462,13 +481,11 @@ impl Call {
                 "x-amz-server-side-encryption-",
                 "x-amz-copy-source-server-side-encryption",
                 "x-amz-grant-",
-                "x-amz-tagging",
                 "x-amz-website-redirect-location",
                 "x-amz-write-offset-bytes",
             ]
             .iter()
-            .any(|p| name.starts_with(p))
-                && name != "x-amz-tagging-directive";
+            .any(|p| name.starts_with(p));
             if refused {
                 return Err(unsupported(format!("{name} is not implemented")));
             }
@@ -654,20 +671,16 @@ const UNSUPPORTED: &[&str] = &[
     "acl",
     "analytics",
     "attributes",
-    "cors",
     "intelligent-tiering",
     "inventory",
     "logging",
     "metrics",
-    "notification",
     "ownershipControls",
     "policyStatus",
     "publicAccessBlock",
-    "replication",
     "requestPayment",
     "restore",
     "select",
-    "tagging",
     "torrent",
     "website",
 ];
@@ -701,6 +714,33 @@ async fn dispatch(state: &Arc<AppState>, req: Request) -> Outcome {
             versions::put_encryption(&c, &b, body).await
         }
         ("PUT", Target::Bucket(b)) if q("lifecycle") => versions::put_lifecycle(&c, &b, body).await,
+        ("PUT", Target::Bucket(b)) if q("tagging") => tags::put_bucket_tags(&c, &b, body).await,
+        ("GET", Target::Bucket(b)) if q("tagging") => tags::get_bucket_tags(&c, &b).await,
+        ("DELETE", Target::Bucket(b)) if q("tagging") => {
+            let (action, event) = ("PutBucketTagging", "s3.bucket.tags.delete");
+            tags::remove(&c, &b, Setting::Tags, action, event).await
+        }
+        ("PUT", Target::Bucket(b)) if q("notification") => {
+            forward::put_notification(&c, &b, body).await
+        }
+        ("GET", Target::Bucket(b)) if q("notification") => forward::get_notification(&c, &b).await,
+        ("PUT", Target::Bucket(b)) if q("replication") => {
+            forward::put_replication(&c, &b, body).await
+        }
+        ("GET", Target::Bucket(b)) if q("replication") => forward::get_replication(&c, &b).await,
+        ("DELETE", Target::Bucket(b)) if q("replication") => {
+            let (action, event) = (
+                "PutReplicationConfiguration",
+                "s3.bucket.replication.delete",
+            );
+            tags::remove(&c, &b, Setting::Replication, action, event).await
+        }
+        ("PUT", Target::Bucket(b)) if q("cors") => tags::put_cors(&c, &b, body).await,
+        ("GET", Target::Bucket(b)) if q("cors") => tags::get_cors(&c, &b).await,
+        ("DELETE", Target::Bucket(b)) if q("cors") => {
+            let (action, event) = ("PutBucketCors", "s3.bucket.cors.delete");
+            tags::remove(&c, &b, Setting::Cors, action, event).await
+        }
         ("PUT", Target::Bucket(b)) => create_bucket(&c, b, body).await,
         ("HEAD", Target::Bucket(b)) => {
             c.on_bucket(&b, "ListBucket").await?;
@@ -730,6 +770,13 @@ async fn dispatch(state: &Arc<AppState>, req: Request) -> Outcome {
             Ok(StatusCode::NO_CONTENT.into_response())
         }
         ("POST", Target::Bucket(b)) if q("delete") => delete_objects(&c, &b, body).await,
+        ("GET", Target::Object(b, k)) if q("tagging") => tags::get_object_tags(&c, &b, &k).await,
+        ("PUT", Target::Object(b, k)) if q("tagging") => {
+            tags::put_object_tags(&c, &b, &k, body).await
+        }
+        ("DELETE", Target::Object(b, k)) if q("tagging") => {
+            tags::delete_object_tags(&c, &b, &k).await
+        }
         ("GET", Target::Object(b, k)) if q("retention") => {
             versions::get_retention(&c, &b, &k).await
         }
@@ -1099,7 +1146,11 @@ async fn delete_one(
 ) -> Outcome<Deleted> {
     let Some(id) = which else {
         c.on_object(b, k, "DeleteObject").await?;
-        return delete_object(&c.state, &c.user.name, b, k).await;
+        if c.is_replica() {
+            let arn = object_arn(b, k.as_str());
+            c.require(Some(b), "ReplicateDelete", &arn).await?;
+        }
+        return delete_object(&c.state, &c.user.name, (b, k), c.is_replica()).await;
     };
     c.about_version(id)
         .on_object(b, k, "DeleteObjectVersion")
@@ -1111,14 +1162,18 @@ async fn delete_one(
 pub(crate) async fn delete_object(
     state: &AppState,
     user: &str,
-    b: &BucketName,
-    k: &ObjectKey,
+    (b, k): (&BucketName, &ObjectKey),
+    replica: bool,
 ) -> Outcome<Deleted> {
-    let cmd = Command::DeleteObject {
+    let mut cmd = Command::DeleteObject {
         bucket: b.clone(),
         key: k.clone(),
         at: state.clock.now(),
     };
+    if replica {
+        versions::require_same_version(state)?;
+        cmd = Command::Quiet(Box::new(cmd));
+    }
     let done = commit(state, cmd).await?;
     tracing::info!(target: "audit", event = "s3.object.delete", user, bucket = %b, key = k.as_str());
     Ok(match done {
@@ -1151,6 +1206,8 @@ pub(crate) async fn restore_version(
     }
     let mut headers = d.headers.clone();
     headers.remove(SEALED_KEY);
+    headers.remove(REPLICA);
+    mark_copy(state, &mut headers);
     let attributes = Attributes {
         content_type: d.content_type.clone(),
         user_metadata: d.user_metadata.clone(),
@@ -1251,10 +1308,11 @@ pub(crate) fn object_headers(h: &mut HeaderMap, at: Timestamp, d: &ObjectData) {
     let ct = d.content_type.as_deref().unwrap_or("binary/octet-stream");
     put_header(h, "content-type", ct);
     for (k, v) in &d.headers {
-        if k == SEALED_KEY {
-            put_header(h, ENCRYPTED, "AES256");
-        } else {
-            put_header(h, k, v);
+        match k.as_str() {
+            SEALED_KEY => put_header(h, ENCRYPTED, "AES256"),
+            // Has a permission of its own.
+            TAGGING => {}
+            _ => put_header(h, k, v),
         }
     }
     for (k, v) in &d.user_metadata {
@@ -1295,6 +1353,7 @@ async fn get_object(c: &Call, b: &BucketName, k: &ObjectKey, with_body: bool) ->
         put_header(resp.headers_mut(), "x-amz-version-id", v);
     }
     versions::lock_headers(c, b, k, &lock, &mut resp).await?;
+    c.tag_count(b, k, &d, resp.headers_mut()).await?;
     if let Err(e) = conditions.check(&d.etag, at.as_system_time()) {
         if e.code != Code::NotModified {
             return Err(e);
@@ -1400,10 +1459,20 @@ async fn copy_object(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
             ));
         }
     };
+    let new_tags = match c.header("x-amz-tagging-directive") {
+        None | Some("COPY") => false,
+        Some("REPLACE") => true,
+        Some(_) => {
+            return Err(Failure::new(
+                Code::InvalidArgument,
+                "unknown tagging directive",
+            ));
+        }
+    };
     let from = copy_source(c).await?;
     let d = from.data;
     // Copying an old version onto its key is how it is restored.
-    if (&from.bucket, &from.key) == (b, k) && !replace && !from.by_version {
+    if (&from.bucket, &from.key) == (b, k) && !replace && !new_tags && !from.by_version {
         return Err(Failure::new(
             Code::InvalidRequest,
             "copying an object onto itself requires x-amz-metadata-directive: REPLACE",
@@ -1429,7 +1498,21 @@ async fn copy_object(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
     // The copy gets a key of its own, and is not less protected.
     attributes.headers.remove(SEALED_KEY);
     attributes.encrypt |= d.is_encrypted() || versions::encryption(&c.state, b).await?;
+    attributes.headers.remove(REPLICA);
+    attributes.headers.remove(TAGGING);
     c.lock_settings(b, k, &mut attributes.headers).await?;
+    if !new_tags {
+        attributes.headers.remove(TAGGING);
+        if let Some(t) = d.headers.get(TAGGING) {
+            let arn = object_arn(&from.bucket, from.key.as_str());
+            c.require(Some(&from.bucket), "GetObjectTagging", &arn)
+                .await?;
+            let arn = object_arn(b, k.as_str());
+            c.require(Some(b), "PutObjectTagging", &arn).await?;
+            attributes.headers.insert(TAGGING.into(), t.clone());
+        }
+    }
+    mark_copy(&c.state, &mut attributes.headers);
     let reader = ObjectReader::new(c.state.clone(), &d, 0, d.size())?;
     let source = Source::Copy(Box::new(reader));
     let w = objects::put(
@@ -1442,6 +1525,14 @@ async fn copy_object(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
     )
     .await?;
     Ok(copy_result("CopyObjectResult", &w, from.version))
+}
+
+/// Say in events that the object is a copy.
+pub(crate) fn mark_copy(state: &AppState, headers: &mut BTreeMap<String, String>) {
+    // Nodes of an older version would store the mark.
+    if versions::require_same_version(state).is_ok() {
+        headers.insert(COPIED.into(), "1".into());
+    }
 }
 
 fn copy_result(root: &'static str, written: &objects::Written, from: Option<String>) -> Response {
