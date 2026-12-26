@@ -12,8 +12,8 @@ How changes get in, who decides, and what the repository enforces. For contribut
 
 So nothing on the website or on Docker Hub speaks of something that nobody can install yet.
 After a `hotfix/…`, merge `main` back into `develop` on the same day. Tags are made by the
-release workflow, never by hand. The libraries and the website have only `main`: the pull
-request that arrives there is their release.
+release workflow, never by hand. The libraries have the same two branches. The website has only
+`main`.
 
 ## What GitHub enforces
 
@@ -23,8 +23,8 @@ request that arrives there is their release.
 | One approval from an owner in [CODEOWNERS](.github/CODEOWNERS); new commits cancel it | every public repository |
 | All review conversations are resolved | every public repository |
 | `test (ubuntu-latest)`, `docs`, `version`, `libraries` and `agreement` have passed | noglobe |
-| `main` takes only `develop` and `hotfix/…` (check `version`), as merge commits | noglobe |
-| Squash merge only: one pull request is one commit, its title the message | `develop`, and `main` of the other repositories |
+| `main` takes only `develop` and `hotfix/…` (check `version`), as merge commits | noglobe and the libraries |
+| Squash merge only: one pull request is one commit, its title the message | `develop`, and `main` of the website |
 | Version tags (`v*`) are never moved or deleted | every public repository |
 | `version`: not lower than the last release; in a library, changed code needs a higher one | every repository that publishes |
 | Workflows of outside contributors wait for a maintainer's click | every public repository |
@@ -112,8 +112,10 @@ The page on Docker Hub is [docs/docker-hub.md](docs/docker-hub.md): every merge 
 
 1. Change it in `clients/`, and raise its version there in the same pull request. The check
    `libraries` fails if you forget.
-2. After the release, noglobe-sync opens a pull request in the library's repository.
-3. Wait until its `test` is green, then merge that one: it publishes the library. The workflows of
+2. After the release of the server, noglobe-sync opens a pull request into `develop` of the
+   library's repository.
+3. Merge it when `test` is green. Then open one from `develop` to `main`, named "Release 0.5.0",
+   and merge it with a merge commit: that publishes the library. The workflows of
    a library live only in its own repository, the sync leaves them alone.
 
 | Repository | Version in | Goes to |

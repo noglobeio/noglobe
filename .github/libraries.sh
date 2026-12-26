@@ -1,15 +1,15 @@
 #!/bin/bash
 # libraries.sh check|send: the client libraries in clients/ and their own repositories.
 # check  would the version check of every library accept what is in clients/ now?
-# send   opens a pull request in each repository whose library changed (needs GH_TOKEN).
-#        Merging it there publishes the library.
+# send   opens a pull request into develop of each repository whose library changed (needs
+#        GH_TOKEN). Merging develop into main there publishes the library.
 set -uo pipefail
 mode=$1 top=$PWD work=$(mktemp -d) bad=0
 title=$(git log -1 --format=%s) sha=$(git rev-parse HEAD)
 one() { # LIBRARY; stops at the first error
   set -e
   repo=noglobeio/noglobe-$1
-  git clone -q "https://github.com/$repo" "$work/$1"; cd "$work/$1"
+  git clone -q --branch develop "https://github.com/$repo" "$work/$1"; cd "$work/$1"
   rsync -a --delete --exclude .git --exclude .github --exclude .gitignore "$top/clients/$1/" ./
   git add -A
   if git diff --cached --quiet; then echo "$1: the same"; return; fi
@@ -18,9 +18,9 @@ one() { # LIBRARY; stops at the first error
   bash -c "$(yq '.jobs.version.steps[] | select(.id == "version") | .run' .github/workflows/publish.yml)"
   [ "$mode" = send ] || return 0
   git -c credential.helper= -c credential.helper='!f() { echo username=x-access-token; echo "password=$GH_TOKEN"; }; f' push -q --force origin HEAD:refs/heads/sync
-  if [ "$(gh pr list --repo "$repo" --head sync --state open --json number --jq length)" = 0 ]; then
-    gh pr create --repo "$repo" --head sync --base main --title "$title" \
-      --body "Made in [noglobe](https://github.com/noglobeio/noglobe/tree/$sha/clients/$1). If this raises the version, merging it publishes the library."
+  if [ "$(gh pr list --repo "$repo" --head sync --base develop --state open --json number --jq length)" = 0 ]; then
+    gh pr create --repo "$repo" --head sync --base develop --title "$title" \
+      --body "Made in [noglobe](https://github.com/noglobeio/noglobe/tree/$sha/clients/$1). It is published when develop is merged into main."
   else echo "$1: the open pull request is updated"; fi
 }
 for library in clients/*/; do

@@ -1,6 +1,6 @@
 # clients/ is the source of the client libraries. A pull request here is checked with
 # the rules of their repositories: changed code needs a higher version. After the merge
-# each repository whose library changed gets a pull request; merging that publishes it.
+# each repository whose library changed gets a pull request into its develop.
 # The GitHub App noglobe-sync opens them. There is no key: the app trusts this file on
 # main (its workload federation policy). Variable SYNC_CLIENT_ID.
 name: Libraries
