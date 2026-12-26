@@ -34,8 +34,8 @@ same program with that switched on.
   and Garage answered everything.
 - **Large objects on four servers are slower than with erasure coding.** RustFS and
   MinIO write 16 MiB objects faster, and MinIO reads them faster.
-- **Other systems are ahead in places:** Garage needs far less memory (tens of MiB)
-  and writes single 1 MiB objects faster if it does not flush. SeaweedFS is
+- **Other systems are ahead in places:** Garage needs far less memory under normal
+  load (tens of MiB) and writes single 1 MiB objects faster if it does not flush. SeaweedFS is
   ahead for a single stream of 256 MiB and for 16 MiB reads with 1,024 connections.
 - **When a node dies**, the longest wait in noglobe was about two seconds, because
   the others first elect a new leader. Garage has no leader and waited 0.2 seconds.
@@ -133,7 +133,7 @@ Highest memory of the process in MiB, without the file cache of the system:
 
 | | noglobe | RustFS | MinIO | Garage | SeaweedFS |
 |---|---:|---:|---:|---:|---:|
-| Whole run | 542 | 370 | 777 | **35** | 1,444 |
+| Whole run | 670 | 370 | 777 | **42** | 1,444 |
 
 noglobe writes more to the disk than the others for small objects: 29 KiB for an
 object of 4 KiB (RustFS 9, MinIO 10) and 138 KiB for one of 64 KiB (59 and 55). Space
