@@ -26,7 +26,7 @@ use futures_util::StreamExt;
 use noglobe_chunk::erasure::{self, Code as Erasure, STRIPE};
 use noglobe_chunk::{ChunkStore, ChunkWriter, PACK_MAX};
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
-use noglobe_core::id::{ChunkId, DiskId, IntentId, NodeId, ObjectId, UploadId};
+use noglobe_core::id::{ChunkId, DiskId, IntentId, NodeId, ObjectId, UploadId, VersionId};
 use noglobe_core::manifest::{
     BucketRecord, ChunkLayout, ChunkRef, MANIFEST_FORMAT_VERSION, MultipartUpload, ObjectData,
     ObjectManifest, PartManifest, Shard, UploadedPart, shard_len,
@@ -93,6 +93,12 @@ pub fn command_error(e: CommandError) -> S3Error {
         CommandError::PartTooSmall(_) => Code::EntityTooSmall.into(),
         CommandError::ObjectTooLarge => Code::EntityTooLarge.into(),
         CommandError::InvalidBucketPolicy(m) => S3Error::new(Code::MalformedPolicy, m),
+        CommandError::NoSuchVersion => Code::NoSuchVersion.into(),
+        CommandError::ObjectLocked => S3Error::new(
+            Code::AccessDenied,
+            "the object version is protected by object lock",
+        ),
+        CommandError::InvalidSetting(m) => S3Error::new(Code::InvalidRequest, m),
         CommandError::NoSuchIntent => S3Error::new(
             Code::RequestTimeout,
             "the upload took too long and was abandoned",
@@ -1189,7 +1195,7 @@ async fn write_with_intent<T>(
     object_id: ObjectId,
     policy: DurabilityPolicy,
     publish: impl FnOnce(IntentId, Stored) -> (Command, T),
-) -> Result<T, S3Error> {
+) -> Result<(T, noglobe_meta::Outcome), S3Error> {
     let _slot = upload_slot(state, source.len()).await?;
     let intent_id = IntentId::generate();
     let begin = Command::BeginIntent {
@@ -1208,7 +1214,7 @@ async fn write_with_intent<T>(
             let touched = std::mem::take(&mut stored.touched);
             let (cmd, out) = publish(intent_id, stored);
             match state.meta.write(cmd).await {
-                Ok(Ok(_)) => return Ok(out),
+                Ok(Ok(done)) => return Ok((out, done)),
                 // Refused: the chunks can never become visible.
                 Ok(Err(e)) => {
                     let (s, rt) = (state.clone(), Handle::current());
@@ -1259,6 +1265,16 @@ pub struct Written {
     pub etag: String,
     pub checksum: Option<Checksum>,
     pub at: Timestamp,
+    /// Id of the new version in a bucket with versioning.
+    pub version: Option<Option<VersionId>>,
+}
+
+/// The id a publication reports, in a bucket with versioning.
+pub fn new_version(o: &noglobe_meta::Outcome) -> Option<Option<VersionId>> {
+    match o {
+        noglobe_meta::Outcome::PublishedVersion { version } => Some(*version),
+        _ => None,
+    }
 }
 
 fn quoted(md5: &Checksum) -> String {
@@ -1285,6 +1301,7 @@ impl NewObject {
             etag: quoted(&md5),
             checksum: checksum.clone(),
             at: self.at,
+            version: None,
         };
         let part = PartManifest {
             part_number: 1,
@@ -1332,7 +1349,7 @@ async fn put_inline(
         },
     };
     let created_at = new.at;
-    let (data, written) = new.finish(size, small.md5, small.checksum, vec![chunk]);
+    let (data, mut written) = new.finish(size, small.md5, small.checksum, vec![chunk]);
     let cmd = Command::PutInline {
         bucket,
         key,
@@ -1340,7 +1357,7 @@ async fn put_inline(
         data: Box::new(data),
         condition,
     };
-    commit(state, cmd).await?;
+    written.version = new_version(&commit(state, cmd).await?);
     Ok(written)
 }
 
@@ -1373,7 +1390,7 @@ pub async fn put(
         }
         let target = (&bucket.name, &key);
         let (object_id, policy) = (new.object_id, new.policy);
-        write_with_intent(&state, target, source, object_id, policy, |intent_id, s| {
+        let publish = |intent_id, s: Stored| {
             let created_at = new.at;
             let (data, written) = new.finish(s.size, s.md5, s.checksum, s.chunks);
             let cmd = Command::PublishVersion {
@@ -1385,8 +1402,11 @@ pub async fn put(
                 condition,
             };
             (cmd, written)
-        })
-        .await
+        };
+        let (mut written, done) =
+            write_with_intent(&state, target, source, object_id, policy, publish).await?;
+        written.version = new_version(&done);
+        Ok(written)
     })
     .await
     .map_err(internal)?
@@ -1414,6 +1434,7 @@ pub async fn put_part(
                     etag: quoted(&s.md5),
                     checksum: s.checksum.clone(),
                     at,
+                    version: None,
                 };
                 let cmd = Command::PutPart {
                     intent_id,
@@ -1435,6 +1456,7 @@ pub async fn put_part(
             },
         )
         .await
+        .map(|(written, _)| written)
     })
     .await
     .map_err(internal)?

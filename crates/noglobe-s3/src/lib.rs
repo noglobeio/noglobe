@@ -15,6 +15,7 @@ pub mod chunked;
 pub mod error;
 pub mod md5;
 pub mod semantics;
+pub mod settings;
 pub mod sigv4;
 pub mod uri;
 pub mod xml;

@@ -6,6 +6,8 @@
 pub struct S3Error {
     pub code: Code,
     pub message: String,
+    /// Response headers that belong to the failure.
+    pub headers: Vec<(&'static str, String)>,
 }
 
 impl S3Error {
@@ -13,7 +15,14 @@ impl S3Error {
         Self {
             code,
             message: message.into(),
+            headers: Vec::new(),
         }
+    }
+
+    #[must_use]
+    pub fn with(mut self, header: &'static str, value: impl Into<String>) -> Self {
+        self.headers.push((header, value.into()));
+        self
     }
 }
 
@@ -61,6 +70,7 @@ codes! {
     InvalidAccessKeyId 403 "The access key ID you provided does not exist in our records";
     InvalidArgument 400 "Invalid argument";
     InvalidBucketName 400 "The specified bucket is not valid";
+    InvalidBucketState 409 "The request is not valid with the current state of the bucket";
     InvalidDigest 400 "The Content-MD5 or checksum value you specified is not valid";
     InvalidLocationConstraint 400 "The specified location constraint is not valid";
     InvalidPart 400 "One or more of the specified parts could not be found or its ETag does not match";
@@ -77,9 +87,13 @@ codes! {
     NoSuchBucket 404 "The specified bucket does not exist";
     NoSuchBucketPolicy 404 "The bucket policy does not exist";
     NoSuchKey 404 "The specified key does not exist";
+    NoSuchLifecycleConfiguration 404 "The lifecycle configuration does not exist";
+    NoSuchObjectLockConfiguration 404 "The specified object does not have an object lock configuration";
     NoSuchUpload 404 "The specified multipart upload does not exist";
+    NoSuchVersion 404 "The specified version does not exist";
     NotImplemented 501 "A header or operation you provided implies functionality that is not implemented";
     NotModified 304 "Not Modified";
+    ObjectLockConfigurationNotFoundError 404 "Object lock is not enabled for this bucket";
     PreconditionFailed 412 "At least one of the preconditions you specified did not hold";
     RequestTimeTooSkewed 403 "The difference between the request time and the server's time is too large";
     RequestTimeout 400 "The connection was idle for too long";

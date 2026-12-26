@@ -120,18 +120,13 @@ pub fn object_key(key: &str) -> Result<ObjectKey, S3Error> {
     ObjectKey::new(key).map_err(|e| S3Error::new(Code::InvalidArgument, e.to_string()))
 }
 
-/// Parse `x-amz-copy-source`: `[/]bucket/key`, percent-encoded.
-pub fn copy_source(v: &str) -> Result<(BucketName, ObjectKey), S3Error> {
+/// Parse `x-amz-copy-source`: `[/]bucket/key[?versionId=id]`, percent-encoded.
+pub fn copy_source(v: &str) -> Result<(BucketName, ObjectKey, Option<String>), S3Error> {
     let (path, query) = v.split_once('?').unwrap_or((v, ""));
-    if !query.is_empty() && query != "versionId=null" {
-        return Err(S3Error::new(
-            Code::NotImplemented,
-            "copying a specific version is not implemented",
-        ));
-    }
+    let version = Query::parse(query)?.get("versionId").map(str::to_string);
     let path = format!("/{}", path.strip_prefix('/').unwrap_or(path));
     match Target::parse(&path)? {
-        Target::Object(b, k) => Ok((b, k)),
+        Target::Object(b, k) => Ok((b, k, version)),
         _ => Err(S3Error::new(
             Code::InvalidArgument,
             "x-amz-copy-source must be /bucket/key",
@@ -175,10 +170,14 @@ mod tests {
         assert_eq!(q.get("prefix"), Some("a+b c"));
         assert!(q.has("acl") && !q.has("policy"));
         assert_eq!(q.get("x"), Some("1"));
-        let (b, k) = copy_source("bkt/a%20b").unwrap();
+        let (b, k, v) = copy_source("bkt/a%20b").unwrap();
+        assert_eq!(v, None);
         assert_eq!((b.as_str(), k.as_str()), ("bkt", "a b"));
         assert!(copy_source("/bkt").is_err());
-        assert!(copy_source("/bkt/k?versionId=7").is_err());
+        assert_eq!(
+            copy_source("/bkt/k?versionId=7").unwrap().2.as_deref(),
+            Some("7")
+        );
     }
 
     proptest! {

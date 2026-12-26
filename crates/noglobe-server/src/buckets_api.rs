@@ -204,7 +204,7 @@ async fn create(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
     let body: CreateBody = body_json(req).await?;
     let b = bucket_name(&body.name)?;
     c.require(None, "CreateBucket", &arn(&b)).await?;
-    s3::new_bucket(&state, &c.who.user.name, b.clone()).await?;
+    s3::new_bucket(&state, &c.who.user.name, b.clone(), false).await?;
     Ok((StatusCode::CREATED, axum::Json(json!({"name": b.as_str()}))).into_response())
 }
 

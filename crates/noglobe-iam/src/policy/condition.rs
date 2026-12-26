@@ -81,6 +81,7 @@ pub const KEYS: &[&str] = &[
     "s3:delimiter",
     "s3:max-keys",
     "s3:prefix",
+    "s3:VersionId",
     "s3:x-amz-server-side-encryption",
 ];
 

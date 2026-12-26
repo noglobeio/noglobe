@@ -236,7 +236,23 @@ impl ReadView {
         let Some(inv) = self.find(bucket, key, id)? else {
             return Ok(Lock::default());
         };
-        Ok(self.get(&keys::lock(bucket, key, inv))?.unwrap_or_default())
+        self.lock_at(bucket, key, inv)
+    }
+
+    /// Protection of the version at a position reported by
+    /// [`Self::list_versions`].
+    pub fn lock_at(&self, bucket: &BucketName, key: &ObjectKey, seq: u64) -> io::Result<Lock> {
+        Ok(self.get(&keys::lock(bucket, key, seq))?.unwrap_or_default())
+    }
+
+    /// Position of a version, as in [`VersionPosition::seq`].
+    pub fn version_seq(
+        &self,
+        bucket: &BucketName,
+        key: &ObjectKey,
+        id: Option<VersionId>,
+    ) -> io::Result<Option<u64>> {
+        self.find(bucket, key, id)
     }
 
     pub fn object_lock(&self, bucket: &BucketName) -> io::Result<Option<ObjectLock>> {

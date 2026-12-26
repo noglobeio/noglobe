@@ -26,9 +26,12 @@ use axum::extract::{ConnectInfo, Request, State};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
+use noglobe_core::bucket::Lock;
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
-use noglobe_core::id::UploadId;
-use noglobe_core::manifest::{BucketRecord, MultipartUpload, ObjectData, VersionBody};
+use noglobe_core::id::{UploadId, VersionId};
+use noglobe_core::manifest::{
+    BucketRecord, MultipartUpload, ObjectData, VersionBody, VersioningState,
+};
 use noglobe_core::name::{BucketName, ObjectKey};
 use noglobe_core::time::Timestamp;
 use noglobe_iam::model::{ACCESS_KEY_PURPOSE, AccessKeyRecord, KeyStatus, UserRecord, UserStatus};
@@ -50,6 +53,10 @@ use crate::objects::{
     internal, meta_error,
 };
 use crate::state::AppState;
+
+pub(crate) mod versions;
+
+use versions::{load_version, parse_version, version_name};
 
 type Failure = noglobe_s3::S3Error;
 type Outcome<T = Response> = Result<T, Failure>;
@@ -106,14 +113,19 @@ async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
         Ok(r) => r,
         Err(e) => {
             tracing::debug!(%method, path = uri.path(), %request_id, code = e.code.as_str(), "S3 request failed");
-            S3Error {
+            let headers = e.headers.clone();
+            let mut r = S3Error {
                 status: status(&e),
                 code: e.code.as_str(),
                 message: e.message,
                 resource: uri.path().to_owned(),
                 request_id: request_id.clone(),
             }
-            .into_response_for(&method)
+            .into_response_for(&method);
+            for (k, v) in headers {
+                put_header(r.headers_mut(), k, &v);
+            }
+            r
         }
     };
     let h = resp.headers_mut();
@@ -159,6 +171,15 @@ struct Call {
     query: Query,
     signed: Signed,
     signer: ChunkSigner,
+}
+
+/// An object to be read.
+struct Loaded {
+    at: Timestamp,
+    data: ObjectData,
+    /// Its version id, in a bucket with versioning.
+    version: Option<String>,
+    lock: Lock,
 }
 
 /// Verify the signature and load the identity behind it.
@@ -302,13 +323,77 @@ impl Call {
         }
     }
 
-    /// The object a read addresses, or the right error.
-    async fn load(&self, b: &BucketName, k: &ObjectKey) -> Outcome<(Timestamp, ObjectData)> {
-        self.on_object(b, k, "GetObject").await?;
-        match current(&self.state, b, k).await? {
-            Some(o) => Ok(o),
-            None => Err(self.missing_key(b).await),
+    /// The object a read addresses, or the right error. `which`: a version
+    /// the caller named.
+    async fn load(
+        &self,
+        b: &BucketName,
+        k: &ObjectKey,
+        which: Option<Option<VersionId>>,
+    ) -> Outcome<Loaded> {
+        let rec = match which {
+            None => self.on_object(b, k, "GetObject").await?,
+            Some(id) => {
+                let c = self.about_version(id);
+                c.on_object(b, k, "GetObjectVersion").await?
+            }
+        };
+        let versioned = rec.versioning != VersioningState::Unversioned;
+        let Some((v, lock)) = load_version(&self.state, b, k, which, versioned).await? else {
+            return Err(match which {
+                Some(Some(_)) => Code::NoSuchVersion.into(),
+                _ => self.missing_key(b).await,
+            });
+        };
+        let version = versioned.then(|| version_name(v.version_id));
+        match v.body {
+            VersionBody::Data(d) => Ok(Loaded {
+                at: v.created_at,
+                data: *d,
+                version,
+                lock,
+            }),
+            VersionBody::DeleteMarker => {
+                let e = match which {
+                    None => self.missing_key(b).await,
+                    Some(_) => Code::MethodNotAllowed.into(),
+                };
+                if e.code == Code::AccessDenied {
+                    return Err(e);
+                }
+                Err(e
+                    .with("x-amz-delete-marker", "true")
+                    .with("x-amz-version-id", version.unwrap_or_default()))
+            }
         }
+    }
+
+    /// This request with other values for the conditions of policies.
+    fn with_context(&self, context: Context) -> Call {
+        Call {
+            state: self.state.clone(),
+            user: self.user.clone(),
+            session_policy: self.session_policy.clone(),
+            context,
+            headers: HeaderMap::new(),
+            query: Query::default(),
+            signed: Signed::Unsigned,
+            signer: self.signer.clone(),
+        }
+    }
+
+    fn about_version(&self, id: Option<VersionId>) -> Call {
+        let context = self.context.clone();
+        self.with_context(context.with("s3:VersionId", version_name(id)))
+    }
+
+    fn listing(&self, prefix: &str, delimiter: Option<&str>, limit: usize) -> Call {
+        let context = self.context.clone();
+        let context = context
+            .with("s3:prefix", prefix)
+            .with("s3:delimiter", delimiter.unwrap_or_default())
+            .with("s3:max-keys", limit.to_string());
+        self.with_context(context)
     }
 
     /// Turn the body into a checked payload of at most `max` bytes.
@@ -372,7 +457,6 @@ impl Call {
             let refused = [
                 "x-amz-server-side-encryption",
                 "x-amz-copy-source-server-side-encryption",
-                "x-amz-object-lock-",
                 "x-amz-grant-",
                 "x-amz-tagging",
                 "x-amz-website-redirect-location",
@@ -566,23 +650,18 @@ const UNSUPPORTED: &[&str] = &[
     "encryption",
     "intelligent-tiering",
     "inventory",
-    "legal-hold",
-    "lifecycle",
     "logging",
     "metrics",
     "notification",
-    "object-lock",
     "ownershipControls",
     "policyStatus",
     "publicAccessBlock",
     "replication",
     "requestPayment",
     "restore",
-    "retention",
     "select",
     "tagging",
     "torrent",
-    "versions",
     "website",
 ];
 
@@ -599,30 +678,30 @@ async fn dispatch(state: &Arc<AppState>, req: Request) -> Outcome {
             "the {q} sub-resource is not implemented"
         )));
     }
-    if c.query.get("versionId").is_some_and(|v| v != "null") {
-        return Err(unsupported("object versions are not implemented"));
-    }
     c.refuse_unsupported_headers()?;
     let q = |name: &str| c.query.has(name);
     let method = parts.method.as_str();
     match (method, target) {
         ("GET", Target::Service) => list_buckets(&c).await,
         ("PUT", Target::Bucket(b)) if q("policy") => put_policy(&c, &b, body).await,
-        ("PUT", Target::Bucket(_)) if q("versioning") => {
-            Err(unsupported("bucket versioning is not implemented"))
+        ("PUT", Target::Bucket(b)) if q("versioning") => {
+            versions::put_versioning(&c, &b, body).await
         }
+        ("PUT", Target::Bucket(b)) if q("object-lock") => {
+            versions::put_object_lock(&c, &b, body).await
+        }
+        ("PUT", Target::Bucket(b)) if q("lifecycle") => versions::put_lifecycle(&c, &b, body).await,
         ("PUT", Target::Bucket(b)) => create_bucket(&c, b, body).await,
         ("HEAD", Target::Bucket(b)) => {
             c.on_bucket(&b, "ListBucket").await?;
             Ok(([("x-amz-bucket-region", region(&c))], ()).into_response())
         }
         ("GET", Target::Bucket(b)) if q("location") => location(&c, &b).await,
-        ("GET", Target::Bucket(b)) if q("versioning") => {
-            c.on_bucket(&b, "GetBucketVersioning").await?;
-            Ok(xml_response(
-                Writer::new("VersioningConfiguration").finish(),
-            ))
-        }
+        ("GET", Target::Bucket(b)) if q("versioning") => versions::get_versioning(&c, &b).await,
+        ("GET", Target::Bucket(b)) if q("versions") => versions::list(&c, &b).await,
+        ("GET", Target::Bucket(b)) if q("object-lock") => versions::get_object_lock(&c, &b).await,
+        ("GET", Target::Bucket(b)) if q("lifecycle") => versions::get_lifecycle(&c, &b).await,
+        ("DELETE", Target::Bucket(b)) if q("lifecycle") => versions::delete_lifecycle(&c, &b).await,
         ("GET", Target::Bucket(b)) if q("policy") => get_policy(&c, &b).await,
         ("GET", Target::Bucket(b)) if q("uploads") => list_uploads(&c, &b).await,
         ("GET", Target::Bucket(b)) => list_objects(&c, &b).await,
@@ -637,6 +716,18 @@ async fn dispatch(state: &Arc<AppState>, req: Request) -> Outcome {
             Ok(StatusCode::NO_CONTENT.into_response())
         }
         ("POST", Target::Bucket(b)) if q("delete") => delete_objects(&c, &b, body).await,
+        ("GET", Target::Object(b, k)) if q("retention") => {
+            versions::get_retention(&c, &b, &k).await
+        }
+        ("GET", Target::Object(b, k)) if q("legal-hold") => {
+            versions::get_legal_hold(&c, &b, &k).await
+        }
+        ("PUT", Target::Object(b, k)) if q("retention") => {
+            versions::put_retention(&c, &b, &k, body).await
+        }
+        ("PUT", Target::Object(b, k)) if q("legal-hold") => {
+            versions::put_legal_hold(&c, &b, &k, body).await
+        }
         ("GET" | "HEAD", Target::Object(b, k)) if q("uploadId") => list_parts(&c, &b, &k).await,
         ("GET", Target::Object(b, k)) => get_object(&c, &b, &k, true).await,
         ("HEAD", Target::Object(b, k)) => get_object(&c, &b, &k, false).await,
@@ -655,9 +746,15 @@ async fn dispatch(state: &Arc<AppState>, req: Request) -> Outcome {
             Ok(StatusCode::NO_CONTENT.into_response())
         }
         ("DELETE", Target::Object(b, k)) => {
-            c.on_object(&b, &k, "DeleteObject").await?;
-            delete_object(state, &c.user.name, &b, &k).await?;
-            Ok(StatusCode::NO_CONTENT.into_response())
+            let done = delete_one(&c, &b, &k, c.version_id()?).await?;
+            let mut r = StatusCode::NO_CONTENT.into_response();
+            if let Some(v) = &done.version {
+                put_header(r.headers_mut(), "x-amz-version-id", v);
+            }
+            if done.marker {
+                put_header(r.headers_mut(), "x-amz-delete-marker", "true");
+            }
+            Ok(r)
         }
         ("POST", Target::Bucket(_)) => Err(unsupported("browser form uploads are not implemented")),
         _ => Err(Code::MethodNotAllowed.into()),
@@ -720,11 +817,9 @@ fn owner(w: &mut Writer, name: &'static str) {
 
 async fn create_bucket(c: &Call, b: BucketName, body: Body) -> Outcome {
     c.require(None, "CreateBucket", &bucket_arn(&b)).await?;
-    if c.header("x-amz-bucket-object-lock-enabled")
-        .is_some_and(|v| v.eq_ignore_ascii_case("true"))
-    {
-        return Err(unsupported("object lock is not implemented"));
-    }
+    let locked = c
+        .header("x-amz-bucket-object-lock-enabled")
+        .is_some_and(|v| v.eq_ignore_ascii_case("true"));
     // Clients may omit the length of an empty body.
     if c.header("content-length").is_some_and(|l| l != "0") {
         let doc = c.payload(body, 64 * 1024)?.collect(64 * 1024).await?;
@@ -733,18 +828,28 @@ async fn create_bucket(c: &Call, b: BucketName, body: Body) -> Outcome {
         }
     }
     let location = format!("/{b}");
-    new_bucket(&c.state, &c.user.name, b).await?;
+    new_bucket(&c.state, &c.user.name, b, locked).await?;
     Ok(([(header::LOCATION, location)], ()).into_response())
 }
 
-pub(crate) async fn new_bucket(state: &AppState, user: &str, name: BucketName) -> Outcome<()> {
-    let cmd = Command::CreateBucket {
-        name: name.clone(),
-        created_at: state.clock.now(),
-        default_policy: objects::default_policy(state),
-    };
-    commit(state, cmd).await?;
-    tracing::info!(target: "audit", event = "s3.bucket.create", user, bucket = %name);
+/// `locked`: with object lock, and therefore versioning.
+pub(crate) async fn new_bucket(
+    state: &AppState,
+    user: &str,
+    name: BucketName,
+    locked: bool,
+) -> Outcome<()> {
+    if locked {
+        versions::create_locked(state, name.clone()).await?;
+    } else {
+        let cmd = Command::CreateBucket {
+            name: name.clone(),
+            created_at: state.clock.now(),
+            default_policy: objects::default_policy(state),
+        };
+        commit(state, cmd).await?;
+    }
+    tracing::info!(target: "audit", event = "s3.bucket.create", user, bucket = %name, locked);
     Ok(())
 }
 
@@ -814,23 +919,9 @@ async fn list_objects(c: &Call, b: &BucketName) -> Outcome {
     let delimiter = arg("delimiter");
     let limit = c.limit("max-keys")?;
     let encode = c.encoder()?;
-    let context = c
-        .context
-        .clone()
-        .with("s3:prefix", prefix.clone())
-        .with("s3:delimiter", delimiter.clone().unwrap_or_default())
-        .with("s3:max-keys", limit.to_string());
-    let scoped = Call {
-        state: c.state.clone(),
-        user: c.user.clone(),
-        session_policy: c.session_policy.clone(),
-        context,
-        headers: HeaderMap::new(),
-        query: Query::default(),
-        signed: Signed::Unsigned,
-        signer: c.signer.clone(),
-    };
-    scoped.on_bucket(b, "ListBucket").await?;
+    c.listing(&prefix, delimiter.as_deref(), limit)
+        .on_bucket(b, "ListBucket")
+        .await?;
     let token = arg("continuation-token");
     let after = if v2 {
         match &token {
@@ -928,18 +1019,12 @@ async fn delete_objects(c: &Call, b: &BucketName, body: Body) -> Outcome {
     let payload = c.payload(body, MAX_DOCUMENT)?;
     let doc = payload.collect(MAX_DOCUMENT).await?;
     let req = xml::delete_objects(&doc)?;
-    let mut results = Vec::with_capacity(req.keys.len());
-    let mut known = false;
-    for key in req.keys {
+    let mut results = Vec::with_capacity(req.objects.len());
+    for (key, version) in req.objects {
         let r = async {
             let k = uri::object_key(&key)?;
-            c.require(Some(b), "DeleteObject", &object_arn(b, &key))
-                .await?;
-            if !known {
-                bucket(&c.state, b).await?;
-                known = true;
-            }
-            delete_object(&c.state, &c.user.name, b, &k).await
+            let which = version.as_deref().map(parse_version).transpose()?;
+            delete_one(c, b, &k, which).await
         }
         .await;
         // A missing bucket or a failing server is about the whole request.
@@ -948,22 +1033,31 @@ async fn delete_objects(c: &Call, b: &BucketName, body: Body) -> Outcome {
         {
             return Err(e.clone());
         }
-        results.push((key, r));
+        results.push((key, version, r));
     }
     let mut w = Writer::new("DeleteResult");
-    for (key, r) in &results {
+    for (key, version, r) in &results {
         match r {
-            Ok(()) if req.quiet => {}
-            Ok(()) => {
+            Ok(_) if req.quiet => {}
+            Ok(done) => {
                 w.node("Deleted", |w| {
                     w.leaf("Key", key);
+                    if let Some(v) = version {
+                        w.leaf("VersionId", v);
+                    }
+                    if let Some(v) = done.version.as_ref().filter(|_| done.marker) {
+                        w.leaf("DeleteMarker", true)
+                            .leaf("DeleteMarkerVersionId", v);
+                    }
                 });
             }
             Err(e) => {
                 w.node("Error", |w| {
-                    w.leaf("Key", key)
-                        .leaf("Code", e.code.as_str())
-                        .leaf("Message", &e.message);
+                    w.leaf("Key", key);
+                    if let Some(v) = version {
+                        w.leaf("VersionId", v);
+                    }
+                    w.leaf("Code", e.code.as_str()).leaf("Message", &e.message);
                 });
             }
         }
@@ -973,25 +1067,91 @@ async fn delete_objects(c: &Call, b: &BucketName, body: Body) -> Outcome {
 
 // --------------------------------------------------------------- objects
 
+/// What a deletion did, in a bucket with versioning.
+#[derive(Debug, Default)]
+pub(crate) struct Deleted {
+    /// The delete marker that was added, or the version that was removed.
+    pub version: Option<String>,
+    /// Is `version` a delete marker?
+    pub marker: bool,
+}
+
+/// Delete a key (`which` is `None`), or one version of it for good.
+async fn delete_one(
+    c: &Call,
+    b: &BucketName,
+    k: &ObjectKey,
+    which: Option<Option<VersionId>>,
+) -> Outcome<Deleted> {
+    let Some(id) = which else {
+        c.on_object(b, k, "DeleteObject").await?;
+        return delete_object(&c.state, &c.user.name, b, k).await;
+    };
+    c.about_version(id)
+        .on_object(b, k, "DeleteObjectVersion")
+        .await?;
+    let bypass = c.bypass(b, k.as_str()).await?;
+    delete_version(&c.state, &c.user.name, (b, k, id), bypass).await
+}
+
 pub(crate) async fn delete_object(
     state: &AppState,
     user: &str,
     b: &BucketName,
     k: &ObjectKey,
-) -> Outcome<()> {
+) -> Outcome<Deleted> {
     let cmd = Command::DeleteObject {
         bucket: b.clone(),
         key: k.clone(),
         at: state.clock.now(),
     };
-    commit(state, cmd).await?;
+    let done = commit(state, cmd).await?;
     tracing::info!(target: "audit", event = "s3.object.delete", user, bucket = %b, key = k.as_str());
-    Ok(())
+    Ok(match done {
+        noglobe_meta::Outcome::MarkerCreated { version } => Deleted {
+            version: Some(version_name(version)),
+            marker: true,
+        },
+        _ => Deleted::default(),
+    })
+}
+
+pub(crate) async fn delete_version(
+    state: &AppState,
+    user: &str,
+    (b, k, id): (&BucketName, &ObjectKey, Option<VersionId>),
+    bypass: bool,
+) -> Outcome<Deleted> {
+    let cmd = Command::DeleteVersion {
+        bucket: b.clone(),
+        key: k.clone(),
+        version: id,
+        bypass,
+        at: state.clock.now(),
+    };
+    let done = commit(state, cmd).await?;
+    let version = version_name(id);
+    tracing::info!(target: "audit", event = "s3.object.version.delete", user, bucket = %b, key = k.as_str(), version, bypass);
+    let marker = matches!(
+        done,
+        noglobe_meta::Outcome::DeletedVersion { marker: true, .. }
+    );
+    Ok(Deleted {
+        version: Some(version),
+        marker,
+    })
+}
+
+fn version_header(r: &mut Response, version: Option<Option<VersionId>>) {
+    if let Some(v) = version {
+        put_header(r.headers_mut(), "x-amz-version-id", &version_name(v));
+    }
 }
 
 fn etag_response(w: &objects::Written) -> Response {
     let mut r = StatusCode::OK.into_response();
     put_header(r.headers_mut(), "etag", &w.etag);
+    version_header(&mut r, w.version);
     if let Some(c) = &w.checksum
         && let Some(n) = checksum::header_name(c.algorithm)
     {
@@ -1012,7 +1172,8 @@ pub(crate) fn put_header(h: &mut HeaderMap, name: &str, value: &str) {
 async fn put_object(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Outcome {
     let rec = c.on_object(b, k, "PutObject").await?;
     let condition = c.write_condition()?;
-    let attributes = c.attributes()?;
+    let mut attributes = c.attributes()?;
+    c.lock_settings(b, k, &mut attributes.headers).await?;
     let payload = c.payload(body, MAX_PUT)?;
     c.check_early(b, k, condition.as_ref()).await?;
     let source = Source::Client(Box::new(payload));
@@ -1054,7 +1215,12 @@ async fn get_object(c: &Call, b: &BucketName, k: &ObjectKey, with_body: bool) ->
     if c.query.has("partNumber") {
         return Err(unsupported("reading a single part is not implemented"));
     }
-    let (at, d) = c.load(b, k).await?;
+    let Loaded {
+        at,
+        data: d,
+        version,
+        lock,
+    } = c.load(b, k, c.version_id()?).await?;
     let conditions = Conditions {
         if_match: c.header("if-match"),
         if_none_match: c.header("if-none-match"),
@@ -1064,6 +1230,10 @@ async fn get_object(c: &Call, b: &BucketName, k: &ObjectKey, with_body: bool) ->
     let size = d.manifest.size;
     let mut resp = StatusCode::OK.into_response();
     object_headers(resp.headers_mut(), at, &d);
+    if let Some(v) = &version {
+        put_header(resp.headers_mut(), "x-amz-version-id", v);
+    }
+    versions::lock_headers(c, b, k, &lock, &mut resp).await?;
     if let Err(e) = conditions.check(&d.etag, at.as_system_time()) {
         if e.code != Code::NotModified {
             return Err(e);
@@ -1123,11 +1293,21 @@ pub(crate) fn apply_range(resp: &mut Response, range: Option<ByteRange>, size: u
     r
 }
 
+struct CopySource {
+    bucket: BucketName,
+    key: ObjectKey,
+    /// Did the client name a version?
+    by_version: bool,
+    version: Option<String>,
+    data: ObjectData,
+}
+
 /// The object named by `x-amz-copy-source`, its conditions checked.
-async fn copy_source(c: &Call) -> Outcome<(BucketName, ObjectKey, Timestamp, ObjectData)> {
+async fn copy_source(c: &Call) -> Outcome<CopySource> {
     let v = c.header("x-amz-copy-source").ok_or(Code::InvalidArgument)?;
-    let (b, k) = uri::copy_source(v)?;
-    let (at, d) = c.load(&b, &k).await?;
+    let (bucket, key, id) = uri::copy_source(v)?;
+    let which = id.as_deref().map(parse_version).transpose()?;
+    let o = c.load(&bucket, &key, which).await?;
     let conditions = Conditions {
         if_match: c.header("x-amz-copy-source-if-match"),
         if_none_match: c.header("x-amz-copy-source-if-none-match"),
@@ -1135,9 +1315,15 @@ async fn copy_source(c: &Call) -> Outcome<(BucketName, ObjectKey, Timestamp, Obj
         if_unmodified_since: c.header("x-amz-copy-source-if-unmodified-since"),
     };
     conditions
-        .check(&d.etag, at.as_system_time())
+        .check(&o.data.etag, o.at.as_system_time())
         .map_err(|_| Failure::from(Code::PreconditionFailed))?;
-    Ok((b, k, at, d))
+    Ok(CopySource {
+        bucket,
+        key,
+        by_version: which.is_some(),
+        version: o.version,
+        data: o.data,
+    })
 }
 
 async fn copy_object(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
@@ -1153,8 +1339,10 @@ async fn copy_object(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
             ));
         }
     };
-    let (sb, sk, _, d) = copy_source(c).await?;
-    if (&sb, &sk) == (b, k) && !replace {
+    let from = copy_source(c).await?;
+    let d = from.data;
+    // Copying an old version onto its key is how it is restored.
+    if (&from.bucket, &from.key) == (b, k) && !replace && !from.by_version {
         return Err(Failure::new(
             Code::InvalidRequest,
             "copying an object onto itself requires x-amz-metadata-directive: REPLACE",
@@ -1167,7 +1355,7 @@ async fn copy_object(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
         ));
     }
     c.check_early(b, k, condition.as_ref()).await?;
-    let attributes = if replace {
+    let mut attributes = if replace {
         c.attributes()?
     } else {
         Attributes {
@@ -1176,6 +1364,7 @@ async fn copy_object(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
             headers: d.headers.clone(),
         }
     };
+    c.lock_settings(b, k, &mut attributes.headers).await?;
     let reader = ObjectReader::new(c.state.clone(), &d, 0, d.manifest.size);
     let source = Source::Copy(Box::new(reader));
     let w = objects::put(
@@ -1187,14 +1376,19 @@ async fn copy_object(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
         source,
     )
     .await?;
-    Ok(copy_result("CopyObjectResult", &w))
+    Ok(copy_result("CopyObjectResult", &w, from.version))
 }
 
-fn copy_result(root: &'static str, written: &objects::Written) -> Response {
+fn copy_result(root: &'static str, written: &objects::Written, from: Option<String>) -> Response {
     let mut w = Writer::new(root);
     w.leaf("LastModified", xml::timestamp(written.at.0))
         .leaf("ETag", &written.etag);
-    xml_response(w.finish())
+    let mut r = xml_response(w.finish());
+    version_header(&mut r, written.version);
+    if let Some(v) = from {
+        put_header(r.headers_mut(), "x-amz-copy-source-version-id", &v);
+    }
+    r
 }
 
 // ------------------------------------------------------------- multipart
@@ -1206,7 +1400,8 @@ async fn create_upload(c: &Call, b: BucketName, k: ObjectKey) -> Outcome {
             "full-object checksums of multipart uploads are not implemented",
         ));
     }
-    let a = c.attributes()?;
+    let mut a = c.attributes()?;
+    c.lock_settings(&b, &k, &mut a.headers).await?;
     let upload = MultipartUpload {
         upload_id: UploadId::generate(),
         bucket: b,
@@ -1236,7 +1431,8 @@ async fn upload_part(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Out
         let w = objects::put_part(c.state.clone(), up, n, source).await?;
         return Ok(etag_response(&w));
     }
-    let (_, _, _, d) = copy_source(c).await?;
+    let from = copy_source(c).await?;
+    let d = from.data;
     let size = d.manifest.size;
     let r = match c.header("x-amz-copy-source-range") {
         Some(r) => parse_range(r, size)?.ok_or(Code::InvalidArgument)?,
@@ -1250,7 +1446,7 @@ async fn upload_part(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Out
     }
     let reader = ObjectReader::new(c.state.clone(), &d, r.start, r.len);
     let w = objects::put_part(c.state.clone(), up, n, Source::Copy(Box::new(reader))).await?;
-    Ok(copy_result("CopyPartResult", &w))
+    Ok(copy_result("CopyPartResult", &w, from.version))
 }
 
 async fn complete_upload(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Outcome {
@@ -1300,7 +1496,7 @@ async fn complete_upload(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) ->
         condition,
         at: c.state.clock.now(),
     };
-    commit(&c.state, cmd).await?;
+    let done = commit(&c.state, cmd).await?;
     let mut w = Writer::new("CompleteMultipartUploadResult");
     w.leaf(
         "Location",
@@ -1309,7 +1505,9 @@ async fn complete_upload(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) ->
     .leaf("Bucket", b)
     .leaf("Key", k.as_str())
     .leaf("ETag", &etag);
-    Ok(xml_response(w.finish()))
+    let mut r = xml_response(w.finish());
+    version_header(&mut r, objects::new_version(&done));
+    Ok(r)
 }
 
 pub(crate) async fn abort_upload(

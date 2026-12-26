@@ -612,7 +612,6 @@ async fn unimplemented_features_are_refused_not_ignored() {
         ("x-amz-server-side-encryption", "AES256"),
         ("x-amz-tagging", "a=b"),
         ("x-amz-acl", "public-read"),
-        ("x-amz-object-lock-mode", "COMPLIANCE"),
         ("x-amz-storage-class", "GLACIER"),
     ] {
         assert_eq!(
@@ -621,13 +620,7 @@ async fn unimplemented_features_are_refused_not_ignored() {
             "{h:?}"
         );
     }
-    for t in [
-        "/bkt?acl",
-        "/bkt?lifecycle",
-        "/bkt?versions",
-        "/bkt/k?tagging",
-        "/bkt/k?versionId=3",
-    ] {
+    for t in ["/bkt?acl", "/bkt?replication", "/bkt/k?tagging"] {
         assert_eq!(c.get(t).await.code(), "NotImplemented", "{t}");
     }
     assert_eq!(c.get("/bkt/k").await.code(), "NoSuchKey");

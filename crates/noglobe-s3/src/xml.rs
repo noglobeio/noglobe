@@ -80,25 +80,25 @@ pub fn timestamp(nanos: i64) -> String {
 }
 
 #[derive(Debug, Default)]
-struct Node {
-    name: String,
+pub(crate) struct Node {
+    pub(crate) name: String,
     text: String,
-    children: Vec<Node>,
+    pub(crate) children: Vec<Node>,
 }
 
 impl Node {
-    fn child(&self, name: &str) -> Option<&str> {
+    pub(crate) fn child(&self, name: &str) -> Option<&str> {
         self.children
             .iter()
             .find(|c| c.name == name)
             .map(|c| c.text.trim())
     }
-    fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
+    pub(crate) fn all<'a>(&'a self, name: &'a str) -> impl Iterator<Item = &'a Node> + 'a {
         self.children.iter().filter(move |c| c.name == name)
     }
 }
 
-fn parse(body: &[u8], root: &str) -> Result<Node, S3Error> {
+pub(crate) fn parse(body: &[u8], root: &str) -> Result<Node, S3Error> {
     let bad = || S3Error::from(Code::MalformedXML);
     let text = std::str::from_utf8(body).map_err(|_| bad())?;
     let mut reader = quick_xml::Reader::from_str(text);
@@ -198,32 +198,26 @@ pub fn complete_multipart(body: &[u8]) -> Result<Vec<ListedPart>, S3Error> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DeleteRequest {
     pub quiet: bool,
-    /// Keys exactly as sent; validated per key by the caller.
-    pub keys: Vec<String>,
+    /// Keys, and versions if given, exactly as sent; validated one by one by
+    /// the caller.
+    pub objects: Vec<(String, Option<String>)>,
 }
 
 pub fn delete_objects(body: &[u8]) -> Result<DeleteRequest, S3Error> {
     let doc = parse(body, "Delete")?;
-    let mut keys = Vec::new();
+    let mut objects = Vec::new();
     for o in doc.all("Object") {
-        if o.child("VersionId")
-            .is_some_and(|v| !v.is_empty() && v != "null")
-        {
-            return Err(S3Error::new(
-                Code::NotImplemented,
-                "deleting specific versions is not implemented",
-            ));
-        }
+        let version = o.child("VersionId").filter(|v| !v.is_empty());
         // Not trimmed: whitespace is significant in keys.
         let key = o.all("Key").next().ok_or(Code::MalformedXML)?;
-        keys.push(key.text.clone());
+        objects.push((key.text.clone(), version.map(str::to_string)));
     }
-    if keys.is_empty() || keys.len() > 1000 {
+    if objects.is_empty() || objects.len() > 1000 {
         return Err(Code::MalformedXML.into());
     }
     Ok(DeleteRequest {
         quiet: doc.child("Quiet") == Some("true"),
-        keys,
+        objects,
     })
 }
 
@@ -267,7 +261,10 @@ mod tests {
         )
         .unwrap();
         assert!(d.quiet);
-        assert_eq!(d.keys, ["a & b ", "<c>"]);
+        assert_eq!(
+            d.objects,
+            [("a & b ".to_string(), None), ("<c>".to_string(), None)]
+        );
         for bad in [
             "",
             "<Delete/>",
@@ -292,8 +289,8 @@ mod tests {
         assert!(delete_objects(many.as_bytes()).is_err());
         let version = b"<Delete><Object><Key>a</Key><VersionId>7</VersionId></Object></Delete>";
         assert_eq!(
-            delete_objects(version).unwrap_err().code,
-            Code::NotImplemented
+            delete_objects(version).unwrap().objects,
+            [("a".to_string(), Some("7".to_string()))]
         );
     }
 
