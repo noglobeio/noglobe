@@ -42,14 +42,14 @@ export function Button({ variant = "primary", size = "md", block, busy, icon, ic
   );
 }
 
-export function CopyButton({ value, label = "Copy" }: { value: string; label?: string }) {
+export function CopyButton({ value, label = "Copy", text }: { value: string; label?: string; /** With a caption, as a full button. */ text?: string }) {
   const [done, setDone] = useState(false);
   return (
     <Button
-      variant="ghost"
-      size="sm"
-      iconOnly
-      label={done ? "Copied" : label}
+      variant={text ? "secondary" : "ghost"}
+      size={text ? "md" : "sm"}
+      iconOnly={!text}
+      label={done && !text ? "Copied" : label}
       icon={done ? <Icon.Copied /> : <Icon.Copy />}
       onClick={() => {
         void navigator.clipboard?.writeText(value).then(() => {
@@ -57,7 +57,9 @@ export function CopyButton({ value, label = "Copy" }: { value: string; label?: s
           setTimeout(() => setDone(false), 1500);
         });
       }}
-    />
+    >
+      {text ? (done ? "Copied" : text) : null}
+    </Button>
   );
 }
 

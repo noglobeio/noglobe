@@ -50,9 +50,26 @@ RAID is needed.
 The same server, the same requests, each file system on the same SSD. Higher is better:
 
 <!-- table:filesystems -->
+
+| Requests/s | ext4 | xfs | btrfs | btrfs-nocow | zfs |
+|---|---:|---:|---:|---:|---:|
+| PUT 4 KiB, 128 | 30,155 | 27,625 | 30,103 | 24,128 | **31,911** |
+| GET 4 KiB, 128 | **180,610** | 179,791 | 177,651 | 177,113 | 164,827 |
+| PUT 64 KiB, 64 | **6,247** | 5,878 | 4,447 | 3,067 | 3,163 |
+| PUT 16 MiB, 16 | 72.2 | 66.4 | 80.1 | **82** | 31.8 |
+
 <!-- end -->
 
-FSNOTES
+The name of a row ends with the number of connections. This was one short run inside a
+virtual machine on a laptop, so differences of about a tenth mean nothing. What it shows:
+
+- **Small objects** are written about equally fast everywhere, because noglobe puts them
+  into its log one after the other, and reading comes from memory.
+- **64 KiB objects** are files of their own. ext4 and XFS are 1.3 to 1.4 times as fast as btrfs
+  and twice as fast as ZFS.
+- **Large objects** are written at a similar speed on ext4, XFS and btrfs, and at less than
+  half of it on ZFS.
+- `nodatacow` made btrfs no faster here.
 
 | File system | |
 |---|---|

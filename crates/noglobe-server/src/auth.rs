@@ -315,8 +315,7 @@ pub(crate) fn parse<T: for<'de> Deserialize<'de>>(body: &Bytes) -> ApiResult<T> 
 pub(crate) fn master(state: &AppState) -> ApiResult<&secret::MasterKey> {
     state
         .identity
-        .master_keys
-        .first()
+        .active_key()
         .ok_or_else(|| ApiError::internal("master key not loaded"))
 }
 
@@ -760,6 +759,40 @@ pub(crate) async fn allowed_s3(
 const EXISTING_TAG: &str = "s3:existingobjecttag/";
 
 /// `ctx` with the tags of the object, or version, that `resource` names.
+/// Does the bucket policy forbid reading an object to everybody? What it
+/// allows to `"*"` is for people who are signed in only.
+pub(crate) async fn denied_to_everybody(
+    state: &AppState,
+    bucket: &noglobe_core::name::BucketName,
+    resource: &str,
+    ctx: &Context,
+) -> ApiResult<bool> {
+    let b = bucket.clone();
+    let doc = state.meta.read(move |v| v.bucket_policy(&b)).await?;
+    let Some(doc) = doc else { return Ok(false) };
+    let policy = state.auth.policy(PolicyKind::Bucket, doc);
+    let policy = policy.map_err(ApiError::internal)?;
+    let set = PolicySet {
+        bucket: Some(Named {
+            name: "bucket",
+            policy: &policy,
+        }),
+        ..PolicySet::default()
+    };
+    let tagged = if set.asks_for(EXISTING_TAG) {
+        existing_tags(state, bucket, resource, ctx).await?
+    } else {
+        None
+    };
+    let request = PolicyRequest {
+        principal: None,
+        action: "s3:GetObject",
+        resource,
+        context: tagged.as_ref().unwrap_or(ctx),
+    };
+    Ok(policy::evaluate(&set, &request).reason == policy::Reason::ExplicitDeny)
+}
+
 async fn existing_tags(
     state: &AppState,
     b: &noglobe_core::name::BucketName,

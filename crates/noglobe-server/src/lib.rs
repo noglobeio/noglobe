@@ -32,6 +32,7 @@ pub mod s3;
 pub mod scrub;
 pub mod sealing;
 pub mod security_api;
+mod sharing_api;
 pub mod space;
 pub mod sso;
 pub mod startup;

@@ -144,6 +144,19 @@ async fn a_new_key_seals_and_the_old_one_still_opens() {
     assert_eq!(c.get("/bkt/old").await.body, b"old secret");
     c.send("PUT", "/bkt/new", &SSE, b"new secret").await;
     assert_eq!(c.get("/bkt/new").await.body, b"new secret");
+    // So are the two-factor secret and the access keys that people create now.
+    let e = common::Env {
+        _dirs: (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap()),
+        state: s.clone(),
+    };
+    let (cookie, csrf, _) = common::root_full_session(&e).await;
+    let o = common::with(&cookie, &csrf);
+    let r = common::call(&e, "POST", "/v1/iam/users/root/keys", json!({}), o).await;
+    let new = r.json["access_key_id"].as_str().unwrap().to_string();
+    let sealed = s.meta.read(move |v| v.access_key(&new)).await.unwrap();
+    // Version, then the number of the key.
+    assert_eq!(sealed.unwrap().sealed_secret[..5], [1, 0, 0, 0, 2]);
+    drop(e);
     s.meta.shutdown().await.unwrap();
     drop((c, s));
 

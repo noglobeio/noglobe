@@ -175,6 +175,10 @@ pub enum Mode {
     Distributed,
 }
 
+fn yes() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct S3Config {
@@ -186,6 +190,13 @@ pub struct S3Config {
     pub tls_cert_file: Option<PathBuf>,
     #[serde(default)]
     pub tls_key_file: Option<PathBuf>,
+    /// The address applications and visitors use, for links to objects;
+    /// without it, that of the console.
+    #[serde(default)]
+    pub public_url: Option<String>,
+    /// May objects be made public and shared with links at all?
+    #[serde(default = "yes")]
+    pub sharing: bool,
 }
 
 impl Default for S3Config {
@@ -195,6 +206,8 @@ impl Default for S3Config {
             region: "us-east-1".into(),
             tls_cert_file: None,
             tls_key_file: None,
+            public_url: None,
+            sharing: true,
         }
     }
 }
@@ -362,6 +375,15 @@ impl Config {
             && let Err(e) = crate::oidc::check_origin(u)
         {
             return invalid(&format!("auth.public_url: {e}"));
+        }
+        if let Some(u) = &self.s3.public_url {
+            let url = reqwest::Url::parse(u).ok();
+            let origin = |u: &reqwest::Url| {
+                matches!(u.scheme(), "http" | "https") && u.path() == "/" && u.query().is_none()
+            };
+            if !url.as_ref().is_some_and(origin) {
+                return invalid("s3.public_url must look like https://s3.example.com");
+            }
         }
         if self.s3.region.is_empty() {
             return invalid("s3.region must not be empty");

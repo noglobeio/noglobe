@@ -7,11 +7,12 @@ import { useAction, useData } from "../hooks";
 import { Icon } from "../icons";
 import { Alert, Art, Badge, Button, Card, Checkbox, ConfirmDialog, DownloadLink, DropZone, Empty, FileButton, Loader, Modal, PathBar, Progress, Segmented, Table, TextButton, Tile, Tiles, Toolbar } from "../ui";
 import { FileIcon, ObjectPanel } from "./Preview";
+import { PublishDialog, ShareDialog } from "./Sharing";
 
 /** Larger images are shown as an icon in the grid, not loaded as thumbnails. */
 const THUMB_LIMIT = 4 * 1024 * 1024;
 
-type Entry = ObjectEntry | { prefix: string };
+type Entry = ObjectEntry | { prefix: string; public: boolean };
 const nameOf = (e: Entry, prefix: string) => ("prefix" in e ? e.prefix : e.key).slice(prefix.length);
 
 export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged: () => void }) {
@@ -29,6 +30,8 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
   const [open, setOpen] = useState<ObjectEntry | null>(null);
   const [view, setView] = useState(() => (localStorage.getItem("noglobe-view") === "grid" ? "grid" : "list"));
   const [files, setFiles] = useState<File[]>([]);
+  const [sharing, setSharing] = useState<string | null>(null);
+  const [publishing, setPublishing] = useState<string | null>(null);
   const act = useAction();
   const seq = useRef(0);
   const { can, name } = bucket;
@@ -81,6 +84,9 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
   const ids = (entries ?? []).map((e) => ("prefix" in e ? e.prefix : e.key));
   const folders = picked.filter((p) => p.endsWith("/")).length;
   const objects = (entries ?? []).filter((e): e is ObjectEntry => "key" in e);
+  const share = bucket.sharing && can.download ? setSharing : undefined;
+  // One selected folder that is not public yet.
+  const folder = picked.length === 1 ? (entries ?? []).find((e) => "prefix" in e && e.prefix === picked[0] && !e.public) : undefined;
 
   return (
     <DropZone disabled={!can.upload} onFiles={setFiles} hint={`Drop files to upload to ${prefix || name}`}>
@@ -88,6 +94,11 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
         <Toolbar>
           <PathBar root={name} path={prefix} onOpen={setPrefix} />
           <div className="row">
+            {folder && "prefix" in folder && bucket.sharing && can.write_policy ? (
+              <Button variant="secondary" icon={<Icon.Unlock />} onClick={() => setPublishing(folder.prefix)}>
+                Make folder public
+              </Button>
+            ) : null}
             {picked.length && can.delete_objects ? (
               <Button variant="danger" icon={<Icon.Delete />} onClick={() => setDeleting(true)}>
                 {`Delete ${count(picked.length)}`}
@@ -130,7 +141,7 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
                           <Tile
                             key={id}
                             label={label}
-                            meta={"prefix" in e ? "Folder" : bytes(e.size)}
+                            meta={`${"prefix" in e ? "Folder" : bytes(e.size)}${e.public ? " · Public" : ""}`}
                             image={thumb ? buckets.previewUrl(name, id) : undefined}
                             icon={"prefix" in e ? <Icon.Folder /> : <FileIcon kind={e.preview} />}
                             selected={can.delete_objects ? picked.includes(id) : undefined}
@@ -150,19 +161,23 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
                         key: id,
                         cells: [
                           ...(can.delete_objects ? [<Checkbox hideLabel label={`Select ${label}`} checked={picked.includes(id)} onChange={(on) => toggle(id, on)} />] : []),
-                          "prefix" in e ? (
-                            <TextButton icon={<Icon.Folder />} onClick={() => setPrefix(e.prefix)}>
+                          <div className="row">
+                            <TextButton icon={"prefix" in e ? <Icon.Folder /> : <FileIcon kind={e.preview} />} onClick={() => ("prefix" in e ? setPrefix(e.prefix) : setOpen(e))}>
                               {label}
                             </TextButton>
-                          ) : (
-                            <TextButton icon={<FileIcon kind={e.preview} />} onClick={() => setOpen(e)}>
-                              {label}
-                            </TextButton>
-                          ),
+                            {e.public ? <Badge tone="warning">Public</Badge> : null}
+                          </div>,
                           "prefix" in e ? <span className="muted">Folder</span> : bytes(e.size),
                           "prefix" in e ? <span className="muted">—</span> : <span title={dateTime(e.modified)}>{relative(e.modified)}</span>,
-                          "prefix" in e || !can.download ? null : (
+                          "prefix" in e ? (
+                            bucket.sharing && can.write_policy && !e.public ? (
+                              <div className="row row--end">
+                                <Button variant="ghost" size="sm" iconOnly label={`Make ${label} public`} icon={<Icon.Unlock />} onClick={() => setPublishing(e.prefix)} />
+                              </div>
+                            ) : null
+                          ) : !can.download ? null : (
                             <div className="row row--end">
+                              {share ? <Button variant="ghost" size="sm" iconOnly label={`Share ${label}`} icon={<Icon.ExternalLink />} onClick={() => share(e.key)} /> : null}
                               <DownloadLink url={buckets.downloadUrl(name, e.key)} label={`Download ${label}`} />
                             </div>
                           ),
@@ -191,7 +206,19 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
         </Card>
       </div>
       <Uploader bucket={name} prefix={prefix} files={files} onClose={() => setFiles([])} onChanged={changed} />
-      {open ? <ObjectPanel bucket={bucket} objects={objects} open={open} onOpen={setOpen} onClose={() => setOpen(null)} onChanged={changed} /> : null}
+      {open ? <ObjectPanel bucket={bucket} objects={objects} open={open} onOpen={setOpen} onClose={() => setOpen(null)} onChanged={changed} onShare={share} /> : null}
+      {sharing !== null ? <ShareDialog bucket={bucket} objectKey={sharing} onClose={() => setSharing(null)} onChanged={changed} /> : null}
+      {publishing !== null ? (
+        <PublishDialog
+          bucket={name}
+          path={publishing}
+          onClose={() => setPublishing(null)}
+          onDone={() => {
+            setPublishing(null);
+            changed();
+          }}
+        />
+      ) : null}
       <ConfirmDialog
         open={deleting}
         title={picked.length === 1 ? "Delete this item" : `Delete ${count(picked.length)} items`}

@@ -16,7 +16,7 @@ accepts a setting and then ignores it.
 | Signed and unsigned streaming (`aws-chunked`), with trailing checksums | yes |
 | `UNSIGNED-PAYLOAD` | yes |
 | Signature version 2, version 4A, POST policies | no |
-| Anonymous requests | no |
+| Requests without a signature | only `GET` and `HEAD` of objects that were [made public](Buckets-and-objects.md#public-files) in the console, or with a [link](Buckets-and-objects.md#links) |
 | Temporary credentials (STS) | no |
 
 ## Service and buckets

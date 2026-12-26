@@ -48,6 +48,24 @@ function findings(o: SecurityOverview): Finding[] {
   );
   if (o.keys.old.length)
     out.push({ tone: "warning", title: `${count(o.keys.old.length)} access ${o.keys.old.length === 1 ? "key is" : "keys are"} older than 90 days`, text: "Replace long-lived keys regularly.", to: "/security/keys", needs: "iam:ListAccessKeys", action: "Review keys" });
+  if (o.public.length)
+    out.push({
+      tone: o.public.some((b) => b.all) ? "warning" : "info",
+      title: `${count(o.public.length)} ${o.public.length === 1 ? "bucket is" : "buckets are"} readable without an account`,
+      text: (
+        <>
+          {o.public.slice(0, 6).map((b, i) => (
+            <span key={b.bucket}>
+              {i ? ", " : ""}
+              <Link to={`/buckets/${encodeURIComponent(b.bucket)}`}>{b.bucket}</Link>
+              {b.all ? " (everything)" : " (partly)"}
+            </span>
+          ))}
+          {o.public.length > 6 ? ` and ${o.public.length - 6} more` : ""}. Check under Sharing that this is wanted.
+        </>
+      ),
+    });
+  else out.push({ tone: "success", title: "Public files", text: "Nothing can be read without an account or a link." });
   out.push(
     o.transport.tls
       ? { tone: "success", title: "Encrypted connections", text: "TLS is on." }

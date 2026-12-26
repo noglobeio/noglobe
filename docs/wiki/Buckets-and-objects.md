@@ -153,7 +153,8 @@ a rule on the **Settings** tab, or with `put-bucket-cors`: the origin of the pag
 (`https://app.example.com`), and what they may do.
 
 This gives nobody access. Requests still need a signature, usually a
-[presigned address](Clients.md) from your own server.
+[presigned address](Clients.md) from your own server, unless the object is
+[public](#public-files).
 
 ## Previews
 
@@ -163,12 +164,57 @@ cannot reach the console.
 
 ## Sharing
 
-Create a presigned address: it allows one operation on one key for a limited
-time, up to seven days, without an account.
+Everything is private until you share it. There are three ways to give a file to
+people without an account; all of them only read.
+
+| | Ends | Made in | Good for |
+|---|---|---|---|
+| **Link** | after a time you choose, up to 366 days, or when you end it | console | sending somebody a file |
+| **Public** object, folder or bucket | when you make it private again | console | images and downloads of a web site |
+| **Presigned address** | after up to 7 days | any S3 tool | applications |
+
+### Links
+
+Press **Share** on a file, choose how long the link works, and copy it. Whoever has it
+can open that one file. The **Sharing** tab of the bucket lists all links; the bin ends
+one at once.
+
+A link is worth what its creator may read. It stops working when that user is disabled or
+loses the permission. It always opens the current version of the file.
+
+### Public files
+
+In the same window, **Make public** opens a file to anyone who knows its address:
+
+```text
+https://storage.example.com/BUCKET/path/to/logo.svg
+```
+
+To open a folder, select it in the list and press **Make folder public**. The **Sharing**
+tab does the same for the whole bucket, and shows everything that is public. Lists mark it
+with **Public**, and the Security center names the buckets.
+
+- Public belongs to the name. A file that is replaced, or added to a public folder, is
+  public as well.
+- Visitors cannot list a bucket, see old versions, or change anything.
+- A `Deny` in the [bucket policy](Users-and-policies.md#bucket-policies) for `"*"` keeps
+  parts of a public bucket closed. An `Allow` for `"*"` means every **signed-in** user and
+  never makes anything public.
+- Files encrypted with a [key of the client](Security.md) cannot be shared this way.
+- For scripts of other web sites, add a [CORS rule](#access-from-web-pages-cors) too.
+  Images and downloads work without one.
+
+Who may do it: a link needs `s3:GetObject`, making one file public also `s3:PutObjectAcl`,
+and a folder or bucket also `s3:PutBucketPolicy`.
+
+Links contain the address you opened the console at. If applications use another one, set
+[`public_url`](Configuration.md#s3) under `[s3]`. There, `sharing = false` switches all of
+this off.
+
+### Presigned addresses
+
+One operation on one key for up to seven days, made by any S3 tool. They can also upload.
 
 ```sh
 aws --profile noglobe s3 presign s3://documents/report.pdf --expires-in 86400
 ```
-
-Anonymous access is not supported. A bucket policy with `"Principal": "*"`
-means every **signed-in** user, never the public.

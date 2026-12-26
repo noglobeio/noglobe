@@ -30,3 +30,4 @@ supersede an earlier one. Status values: *Proposed*, *Accepted*, *Superseded*.
 | [ADR-022](ADR-022-scrub-and-rebalance.md) | Checking and moving stored data | Accepted |
 | [ADR-023](ADR-023-keys.md) | Master keys, key management service, keys of the client | Accepted |
 | [ADR-024](ADR-024-payloads-in-the-log.md) | Small payloads stay in the log | Accepted |
+| [ADR-025](ADR-025-sharing.md) | Public objects and links | Accepted |

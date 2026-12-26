@@ -243,6 +243,38 @@ export interface BucketSummary {
   objects: number;
   bytes: number;
   has_policy: boolean;
+  /** Open to people without an account: all of it, or something in it. */
+  public: "all" | "some" | null;
+}
+
+/** Something people without an account can open. */
+export interface PublicPath {
+  /** Empty for the whole bucket, with a / at the end for a folder. */
+  path: string;
+  address: string;
+  by: string;
+  at: number;
+}
+
+export interface ShareLink {
+  id: string;
+  key: string;
+  by: string;
+  created_at: number;
+  expires_at: number;
+  /** Saves the file instead of showing it. */
+  download: boolean;
+  /** Only for the creator and root. */
+  address: string | null;
+}
+
+export interface Sharing {
+  enabled: boolean;
+  /** Address of the S3 API from the configuration; otherwise that of this page. */
+  base: string | null;
+  public: PublicPath[];
+  links: ShareLink[];
+  can_publish_all: boolean;
 }
 
 type BucketRight = "upload" | "download" | "delete_objects" | "delete_bucket" | "read_policy" | "write_policy" | "list_uploads"
@@ -337,6 +369,8 @@ type Durability = { kind: "replicated"; copies: number } | { kind: "erasure-code
 
 export interface BucketDetail extends BucketSummary {
   uploads: number;
+  /** May anything be shared, according to the configuration of the server? */
+  sharing: boolean;
   region: string;
   durability: Durability;
   /** Of new objects over 1 MiB. */
@@ -357,6 +391,7 @@ export interface ObjectEntry {
   modified: number;
   /** How the console can show it; null when it can only be downloaded. */
   preview: PreviewKind | null;
+  public: boolean;
 }
 
 export type PreviewKind = "image" | "video" | "audio" | "pdf" | "text";
@@ -369,6 +404,11 @@ export interface ObjectInfo extends ObjectEntry {
   customer_key: boolean;
   tags: Tags | null;
   may_tag: boolean;
+  /** The path that makes it public: its own, that of a folder, or "" for the bucket. */
+  public_by: string | null;
+  may_publish: boolean;
+  /** Path of its address in the S3 API. */
+  address: string;
   headers: Record<string, string>;
   metadata: Record<string, string>;
   checksums: { algorithm: string; value: string }[];
@@ -501,8 +541,13 @@ export const buckets = {
   /** Objects hidden by a delete marker. */
   deleted: (b: string, after?: string) => request<{ entries: DeletedObject[]; next: string | null }>("GET", `${at(b)}/deleted?after=${enc(after ?? "")}`),
   undelete: (b: string, key: string, id: string) => request<unknown>("POST", `${at(b)}/undelete`, { key, id }),
+  /** What is open to others; with a key, the links to that object only. */
+  sharing: (b: string, key?: string) => request<Sharing>("GET", `${at(b)}/sharing${key === undefined ? "" : `?key=${enc(key)}`}`),
+  setPublic: (b: string, path: string, on: boolean) => request<{ address: string }>("PUT", `${at(b)}/sharing/public`, { path, public: on }),
+  createLink: (b: string, link: { key: string; seconds: number; download: boolean }) => request<ShareLink>("POST", `${at(b)}/sharing/links`, link),
+  endLink: (b: string, id: string) => request<unknown>("DELETE", `${at(b)}/sharing/links?id=${enc(id)}`),
   objects: (b: string, prefix: string, after?: string) =>
-    request<{ entries: (ObjectEntry | { prefix: string })[]; next: string | null }>("GET", `${at(b)}/objects?prefix=${enc(prefix)}&after=${enc(after ?? "")}`),
+    request<{ entries: (ObjectEntry | { prefix: string; public: boolean })[]; next: string | null }>("GET", `${at(b)}/objects?prefix=${enc(prefix)}&after=${enc(after ?? "")}`),
   object: (b: string, key: string) => request<ObjectInfo>("GET", `${at(b)}/object?key=${enc(key)}`),
   downloadUrl: (b: string, key: string, version?: string) => `${BASE}${at(b)}/download?key=${enc(key)}${version ? `&version=${enc(version)}` : ""}`,
   previewUrl: (b: string, key: string) => `${BASE}${at(b)}/preview?key=${enc(key)}`,
@@ -546,6 +591,8 @@ export interface SecurityOverview {
   keys: { active: number; total: number; old: string[]; root: number };
   sessions: number;
   providers: { total: number; enabled: number };
+  /** Buckets that people without an account can read something of. */
+  public: { bucket: string; all: boolean }[];
   transport: { tls: boolean; proxied: boolean; loopback: boolean };
   limits: { lockout_threshold: number; lockout_duration_secs: number; idle_timeout_secs: number; session_lifetime_secs: number };
 }

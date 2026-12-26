@@ -29,6 +29,9 @@
    "name": "Objects"
   },
   {
+   "name": "Sharing"
+  },
+  {
    "name": "Users"
   },
   {
@@ -2258,6 +2261,308 @@
       "schema": {
        "type": "string"
       }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/sharing": {
+   "get": {
+    "tags": [
+     "Sharing"
+    ],
+    "summary": "What people without an account can read",
+    "operationId": "getBucketsBucketSharing",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "key",
+      "in": "query",
+      "required": false,
+      "description": "Only links to this object",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "enabled",
+          "base",
+          "public",
+          "links",
+          "can_publish_all"
+         ],
+         "properties": {
+          "enabled": {
+           "type": "boolean"
+          },
+          "base": {
+           "type": [
+            "string",
+            "null"
+           ]
+          },
+          "public": {
+           "type": "array",
+           "items": {
+            "type": "object",
+            "required": [
+             "path",
+             "address",
+             "by",
+             "at"
+            ],
+            "properties": {
+             "path": {
+              "type": "string"
+             },
+             "address": {
+              "type": "string"
+             },
+             "by": {
+              "type": "string"
+             },
+             "at": {
+              "type": "integer",
+              "description": "Unix seconds"
+             }
+            }
+           }
+          },
+          "links": {
+           "type": "array",
+           "items": {
+            "$ref": "#/components/schemas/Link"
+           }
+          },
+          "can_publish_all": {
+           "type": "boolean"
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/sharing/public": {
+   "put": {
+    "tags": [
+     "Sharing"
+    ],
+    "summary": "Make an object, a folder or the bucket public or private",
+    "operationId": "putBucketsBucketSharingPublic",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "path",
+         "public"
+        ],
+        "properties": {
+         "path": {
+          "type": "string",
+          "description": "Object key, folder with a / at the end, or empty for the bucket"
+         },
+         "public": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "address"
+         ],
+         "properties": {
+          "address": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/sharing/links": {
+   "post": {
+    "tags": [
+     "Sharing"
+    ],
+    "summary": "Create a link to an object",
+    "operationId": "postBucketsBucketSharingLinks",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "key",
+         "seconds",
+         "download"
+        ],
+        "properties": {
+         "key": {
+          "type": "string"
+         },
+         "seconds": {
+          "type": "integer"
+         },
+         "download": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Link"
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
+   "delete": {
+    "tags": [
+     "Sharing"
+    ],
+    "summary": "End a link",
+    "operationId": "deleteBucketsBucketSharingLinks",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "id",
+      "in": "query",
+      "required": true,
+      "description": "Id of the link",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "security": [
+     {
+      "session": [],
+      "csrf": []
      }
     ],
     "responses": {
@@ -5219,7 +5524,8 @@
      "created_at",
      "objects",
      "bytes",
-     "has_policy"
+     "has_policy",
+     "public"
     ],
     "properties": {
      "name": {
@@ -5237,6 +5543,59 @@
      },
      "has_policy": {
       "type": "boolean"
+     },
+     "public": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "enum": [
+       "all",
+       "some",
+       null
+      ],
+      "description": "Readable without an account: everything, or something in it"
+     }
+    }
+   },
+   "Link": {
+    "type": "object",
+    "required": [
+     "id",
+     "key",
+     "by",
+     "created_at",
+     "expires_at",
+     "download",
+     "address"
+    ],
+    "properties": {
+     "id": {
+      "type": "string"
+     },
+     "key": {
+      "type": "string"
+     },
+     "by": {
+      "type": "string"
+     },
+     "created_at": {
+      "type": "integer",
+      "description": "Unix seconds"
+     },
+     "expires_at": {
+      "type": "integer",
+      "description": "Unix seconds"
+     },
+     "download": {
+      "type": "boolean"
+     },
+     "address": {
+      "type": [
+       "string",
+       "null"
+      ],
+      "description": "Path and query of the link, for its creator and root"
      }
     }
    },

@@ -431,9 +431,12 @@ async fn save(
         .map_err(|e| ApiError::bad_request(format!("{e:#}")))?;
     t.secret = match (b.secret.filter(|s| !s.is_empty()), old) {
         (Some(s), _) => {
-            let key = state.identity.master_keys.last();
-            let key = key.ok_or_else(|| ApiError::internal("no master key"))?;
-            let sealed = secret::seal(key, PURPOSE, &t.owner(), s.as_bytes());
+            let sealed = secret::seal(
+                crate::auth::master(state)?,
+                PURPOSE,
+                &t.owner(),
+                s.as_bytes(),
+            );
             Some(data_encoding::BASE64.encode(&sealed))
         }
         (None, Some(o)) if o.secret.is_some() && o.url != t.url => {

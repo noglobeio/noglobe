@@ -24,6 +24,8 @@ pub const LIFECYCLE: &[u8] = b"c/lifecycle/";
 pub const ENCRYPTION: &[u8] = b"c/encryption/";
 /// `c/bucket-setting/{setting}/{bucket}` → JSON, whose form can grow.
 pub const BUCKET_SETTING: &[u8] = b"c/bucket-setting/";
+/// `c/share/{bucket}\0{id}` → JSON.
+pub const SHARE: &[u8] = b"c/share/";
 /// `c/server-setting/{name}` → JSON.
 pub const SERVER_SETTING: &[u8] = b"c/server-setting/";
 pub const ROUTES: &[u8] = b"c/routes/";

@@ -1,528 +1,101 @@
 setup,test,tool,system,operation,object_size,connections,requests_per_second,mib_per_second,mean_ms,p50_ms,p95_ms,p99_ms,max_ms,failed_percent,failures,server_still_answers,flushes_per_request
-1 node,speed,k6,garage-fsync,PUT,4KiB,32,207.0,0.8,156.08,150.26,288.48,351.37,452,0.00,,yes,
-1 node,speed,k6,garage-fsync,GET,4KiB,32,4204.4,16.4,7.55,7.38,11.95,14.37,22,0.00,,yes,
-1 node,speed,k6,garage-fsync,PUT,64KiB,32,198.6,12.4,162.15,157.71,290.02,328.29,399,0.00,,yes,
-1 node,speed,k6,garage-fsync,GET,64KiB,32,2263.6,141.5,14.08,14.03,19.32,22.45,29,0.00,,yes,
-1 node,speed,k6,garage-fsync,PUT,1MiB,32,164.6,164.6,196.05,193.05,332.87,376.60,467,0.00,,yes,
-1 node,speed,k6,garage-fsync,GET,1MiB,32,826.4,826.4,38.71,38.38,48.35,53.41,67,0.00,,yes,
-1 node,speed,k6,garage-fsync,PUT,16MiB,8,21.0,336.0,380.83,369.05,568.87,692.33,729,0.00,,yes,
-1 node,speed,k6,garage-fsync,GET,16MiB,8,54.9,878.0,146.70,145.05,168.44,174.37,180,0.00,,yes,
-1 node,speed,k6,garage-fsync,MIXED,64KiB,32,605.4,37.8,52.81,50.80,97.72,120.57,176,0.00,,yes,
-1 node,speed,k6,garage-fsync,HEAD,4KiB,32,9913.5,0.0,3.17,3.19,4.98,5.60,10,0.00,,yes,
-1 node,speed,k6,garage-fsync,LIST,1000 keys,32,85.5,0.0,381.46,381.79,595.63,745.94,878,0.00,,yes,
-1 node,speed,k6,garage-fsync,CHURN,4KiB,32,236.3,0.0,137.98,99.87,359.95,445.18,506,0.00,,yes,
-1 node,speed,k6,garage,PUT,4KiB,32,1850.6,7.2,21.48,16.36,30.11,38.16,2047,0.00,,yes,
-1 node,speed,k6,garage,GET,4KiB,32,4125.0,16.1,8.72,7.54,12.18,14.59,2011,0.00,,yes,
-1 node,speed,k6,garage,PUT,64KiB,32,1630.6,101.9,24.39,18.54,34.06,43.10,2033,0.00,,yes,
-1 node,speed,k6,garage,GET,64KiB,32,2235.8,139.7,15.57,14.18,19.57,22.84,2072,0.00,,yes,
-1 node,speed,k6,garage,PUT,1MiB,32,488.6,488.6,80.85,63.66,101.48,130.60,2090,0.00,,yes,
-1 node,speed,k6,garage,GET,1MiB,32,789.3,789.3,42.41,40.13,51.91,59.88,2040,0.00,,yes,
-1 node,speed,k6,garage,PUT,16MiB,8,34.1,546.0,272.15,228.64,347.66,2145.16,2207,0.00,,yes,
-1 node,speed,k6,garage,GET,16MiB,8,54.5,872.0,147.82,145.05,171.32,1457.81,2152,0.00,,yes,
-1 node,speed,k6,garage,MIXED,64KiB,32,2009.9,125.6,17.94,15.76,24.58,31.51,2022,0.00,,yes,
-1 node,speed,k6,garage,HEAD,4KiB,32,9922.5,0.0,3.97,3.18,4.99,5.68,2008,0.00,,yes,
-1 node,speed,k6,garage,LIST,1000 keys,32,86.3,0.0,396.92,376.97,602.19,1031.13,2720,0.00,,yes,
-1 node,speed,k6,garage,CHURN,4KiB,32,3083.5,0.0,12.90,9.12,22.11,29.35,2049,0.00,,yes,
-1 node,speed,k6,minio,PUT,4KiB,32,2896.3,11.3,10.95,10.19,20.33,26.71,63,0.00,,yes,
-1 node,speed,k6,minio,GET,4KiB,32,19948.0,77.9,1.54,1.28,3.32,5.61,28,0.00,,yes,
-1 node,speed,k6,minio,PUT,64KiB,32,2470.5,154.4,12.84,12.09,22.93,29.14,53,0.00,,yes,
-1 node,speed,k6,minio,GET,64KiB,32,15688.5,980.5,1.98,1.60,4.40,8.11,29,0.00,,yes,
-1 node,speed,k6,minio,PUT,1MiB,32,508.1,508.1,62.58,60.75,99.08,121.29,162,0.00,,yes,
-1 node,speed,k6,minio,GET,1MiB,32,3999.4,3999.4,7.92,6.31,19.77,27.88,70,0.00,,yes,
-1 node,speed,k6,minio,PUT,16MiB,8,50.5,808.0,151.95,148.49,214.14,274.01,320,0.00,,yes,
-1 node,speed,k6,minio,GET,16MiB,8,375.3,6004.0,21.18,20.30,32.67,43.30,66,0.00,,yes,
-1 node,speed,k6,minio,MIXED,64KiB,32,5670.9,354.4,5.56,3.61,16.96,26.43,77,0.00,,yes,
-1 node,speed,k6,minio,HEAD,4KiB,32,26119.8,0.0,1.17,1.02,2.40,3.66,23,0.00,,yes,
-1 node,speed,k6,minio,LIST,1000 keys,32,116.5,0.0,277.12,272.09,409.22,462.71,597,0.00,,yes,
-1 node,speed,k6,minio,CHURN,4KiB,32,5166.3,0.0,6.13,5.25,14.28,24.12,56,0.00,,yes,
-1 node,speed,k6,noglobe,PUT,4KiB,32,10020.5,39.1,3.94,2.30,5.60,26.45,2157,0.00,,yes,
-1 node,speed,k6,noglobe,GET,4KiB,32,44050.1,172.1,0.84,0.49,1.75,3.10,2002,0.00,,yes,
-1 node,speed,k6,noglobe,PUT,64KiB,32,4455.3,278.5,8.86,6.61,10.23,21.41,2003,0.00,,yes,
-1 node,speed,k6,noglobe,GET,64KiB,32,39027.6,2439.2,0.96,0.60,1.84,3.25,1997,0.00,,yes,
-1 node,speed,k6,noglobe,PUT,1MiB,32,938.3,938.3,42.63,32.80,47.88,61.34,2185,0.00,,yes,
-1 node,speed,k6,noglobe,GET,1MiB,32,6620.9,6620.9,5.83,4.44,8.03,10.89,2004,0.00,,yes,
-1 node,speed,k6,noglobe,PUT,16MiB,8,60.5,968.0,148.04,127.60,153.15,502.86,2116,0.00,,yes,
-1 node,speed,k6,noglobe,GET,16MiB,8,452.9,7246.0,18.65,16.72,24.11,33.22,2018,0.00,,yes,
-1 node,speed,k6,noglobe,MIXED,64KiB,32,10570.8,660.7,3.69,0.60,9.82,19.14,2022,0.00,,yes,
-1 node,speed,k6,noglobe,HEAD,4KiB,32,54623.3,0.0,0.68,0.41,1.35,2.36,2048,0.00,,yes,
-1 node,speed,k6,noglobe,LIST,1000 keys,32,1274.8,0.0,31.23,25.43,38.86,43.72,2039,0.00,,yes,
-1 node,speed,k6,noglobe,CHURN,4KiB,32,15118.8,0.0,2.57,1.65,4.15,7.24,1995,0.00,,yes,
-1 node,speed,k6,rustfs,PUT,4KiB,32,1740.4,6.8,22.78,16.54,30.05,38.98,2038,0.00,,yes,
-1 node,speed,k6,rustfs,GET,4KiB,32,31031.8,121.2,1.20,0.75,2.39,4.43,2000,0.00,,yes,
-1 node,speed,k6,rustfs,PUT,64KiB,32,1641.3,102.6,24.16,17.84,32.72,44.32,2016,0.00,,yes,
-1 node,speed,k6,rustfs,GET,64KiB,32,31227.6,1951.7,1.19,0.76,2.35,4.34,1992,0.00,,yes,
-1 node,speed,k6,rustfs,PUT,1MiB,32,506.6,506.6,77.83,61.24,86.37,108.32,2094,0.00,,yes,
-1 node,speed,k6,rustfs,GET,1MiB,32,4929.1,4929.1,7.86,5.59,12.46,16.89,2007,0.00,,yes,
-1 node,speed,k6,rustfs,PUT,16MiB,8,44.4,710.0,172.60,172.16,215.15,240.94,251,0.00,,yes,
-1 node,speed,k6,rustfs,GET,16MiB,8,282.1,4514.0,29.74,27.07,40.90,61.96,2049,0.00,,yes,
-1 node,speed,k6,rustfs,MIXED,64KiB,32,5469.5,341.8,7.16,0.55,20.99,25.69,2048,0.00,,yes,
-1 node,speed,k6,rustfs,HEAD,4KiB,32,43493.5,0.0,0.85,0.56,1.51,3.07,1998,0.00,,yes,
-1 node,speed,k6,rustfs,LIST,1000 keys,32,423.3,0.0,90.99,71.42,135.93,185.93,2171,0.00,,yes,
-1 node,speed,k6,rustfs,CHURN,4KiB,32,2861.5,0.0,13.87,10.37,19.42,25.95,2019,0.00,,yes,
-1 node,speed,k6,seaweedfs-fsync,PUT,4KiB,32,2839.6,11.1,13.96,10.25,19.36,28.44,2008,0.00,,yes,
-1 node,speed,k6,seaweedfs-fsync,GET,4KiB,32,17379.6,67.9,2.21,1.63,3.14,4.81,2002,0.00,,yes,
-1 node,speed,k6,seaweedfs-fsync,PUT,64KiB,32,1925.3,120.3,20.60,15.79,24.36,33.33,2055,0.00,,yes,
-1 node,speed,k6,seaweedfs-fsync,GET,64KiB,32,14308.5,894.3,2.18,1.97,3.94,5.88,25,0.00,,yes,
-1 node,speed,k6,seaweedfs-fsync,PUT,1MiB,32,256.0,256.0,124.70,111.35,242.97,301.94,451,0.00,,yes,
-1 node,speed,k6,seaweedfs-fsync,GET,1MiB,32,3537.1,3537.1,11.08,8.49,15.59,21.15,2019,0.00,,yes,
-1 node,speed,k6,seaweedfs-fsync,PUT,16MiB,8,17.5,280.0,480.55,453.72,659.12,1642.03,2227,0.00,,yes,
-1 node,speed,k6,seaweedfs-fsync,GET,16MiB,8,202.0,3232.0,44.31,37.18,63.55,93.42,2057,0.00,,yes,
-1 node,speed,k6,seaweedfs-fsync,MIXED,64KiB,32,4103.8,256.5,9.63,3.11,24.18,31.18,2035,0.00,,yes,
-1 node,speed,k6,seaweedfs-fsync,HEAD,4KiB,32,29386.5,0.0,1.28,0.93,1.94,2.97,2002,0.00,,yes,
-1 node,speed,k6,seaweedfs-fsync,LIST,1000 keys,32,320.4,0.0,119.00,101.13,137.57,199.34,2121,0.00,,yes,
-1 node,speed,k6,seaweedfs-fsync,CHURN,4KiB,32,3000.0,0.0,13.40,9.17,23.32,30.63,2151,0.00,,yes,
-1 node,speed,k6,seaweedfs,PUT,4KiB,32,8030.9,31.4,4.87,3.70,6.06,8.41,2002,0.00,,yes,
-1 node,speed,k6,seaweedfs,GET,4KiB,32,18200.4,71.1,2.10,1.58,2.85,4.31,1969,0.00,,yes,
-1 node,speed,k6,seaweedfs,PUT,64KiB,32,3230.5,201.9,12.26,9.37,15.44,20.38,2018,0.00,,yes,
-1 node,speed,k6,seaweedfs,GET,64KiB,32,12985.1,811.6,3.01,2.13,4.51,7.16,2014,0.00,,yes,
-1 node,speed,k6,seaweedfs,PUT,1MiB,32,317.1,317.1,124.39,85.58,223.07,2160.68,2345,0.00,,yes,
-1 node,speed,k6,seaweedfs,GET,1MiB,32,4277.9,4277.9,9.35,6.97,12.85,17.99,2187,0.00,,yes,
-1 node,speed,k6,seaweedfs,PUT,16MiB,8,19.0,304.0,459.46,404.96,632.60,2446.05,2676,0.00,,yes,
-1 node,speed,k6,seaweedfs,GET,16MiB,8,221.0,3536.0,39.18,34.48,56.88,79.76,2045,0.00,,yes,
-1 node,speed,k6,seaweedfs,MIXED,64KiB,32,6669.1,416.8,5.88,3.77,8.75,12.04,2007,0.00,,yes,
-1 node,speed,k6,seaweedfs,HEAD,4KiB,32,27401.0,0.0,1.40,0.99,2.13,3.27,2004,0.00,,yes,
-1 node,speed,k6,seaweedfs,LIST,1000 keys,32,336.8,0.0,108.51,96.37,125.42,146.23,2128,0.00,,yes,
-1 node,speed,k6,seaweedfs,CHURN,4KiB,32,7905.3,0.0,4.98,3.50,8.56,12.35,2015,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,4KiB,32,94869.7,370.6,0.34,0.33,0.51,0.65,7,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,4KiB,128,106088.6,414.4,1.21,1.18,1.83,2.15,5,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,4KiB,512,101434.3,396.2,5.05,4.83,7.72,9.60,30,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,4KiB,1024,96530.0,377.1,10.61,10.30,14.95,17.66,41,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,4KiB,2048,94595.7,369.5,21.66,21.32,31.52,38.14,67,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,4KiB,4096,87194.2,340.6,46.98,47.28,67.47,84.77,117,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,4KiB,8192,87923.9,343.5,93.28,91.63,129.79,176.94,246,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,4KiB,16000,85685.8,334.7,187.39,180.50,287.30,401.89,540,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,4KiB,32,44548.9,174.0,0.72,0.66,1.28,2.63,20,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,4KiB,128,48960.2,191.3,2.61,2.51,4.68,6.10,26,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,4KiB,512,47375.7,185.1,10.80,9.72,22.97,29.77,49,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,4KiB,1024,46841.6,183.0,21.84,19.32,46.11,73.97,176,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,4KiB,2048,37522.2,146.6,54.25,40.17,169.07,376.34,780,0.01,no connection: 14,yes,
-1 node,limit,s3-load,rustfs,GET,4KiB,4096,38328.0,149.7,106.59,94.14,219.42,391.87,747,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,4KiB,8192,37968.5,148.3,217.43,189.05,441.85,672.54,1249,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,4KiB,16000,35529.0,138.8,418.40,394.67,920.50,1127.00,1628,0.00,,yes,
-1 node,limit,s3-load,minio,GET,4KiB,32,20929.5,81.8,1.53,1.27,3.31,5.57,36,0.00,,yes,
-1 node,limit,s3-load,minio,GET,4KiB,128,22955.2,89.7,5.58,4.45,14.12,20.46,39,0.00,,yes,
-1 node,limit,s3-load,minio,GET,4KiB,512,22829.4,89.2,22.41,21.97,36.77,47.01,108,0.00,,yes,
-1 node,limit,s3-load,minio,GET,4KiB,1024,21898.3,85.5,46.77,44.91,67.37,83.40,206,0.00,,yes,
-1 node,limit,s3-load,minio,GET,4KiB,2048,21390.1,83.6,95.74,92.80,127.14,150.87,210,0.00,,yes,
-1 node,limit,s3-load,minio,GET,4KiB,4096,21226.6,82.9,193.29,192.74,223.29,231.96,271,0.00,,yes,
-1 node,limit,s3-load,minio,GET,4KiB,8192,18543.5,72.4,442.52,443.76,495.52,519.61,577,0.00,,yes,
-1 node,limit,s3-load,minio,GET,4KiB,16000,15037.3,58.7,1072.75,990.12,1326.26,3969.76,4029,0.19,busy (503): 141,yes,
-1 node,limit,s3-load,garage,GET,4KiB,32,4359.7,17.0,7.34,7.20,11.70,13.93,21,0.00,,yes,
-1 node,limit,s3-load,garage,GET,4KiB,128,4083.6,16.0,31.32,30.96,37.25,41.21,90,0.00,,yes,
-1 node,limit,s3-load,garage,GET,4KiB,512,3641.8,14.2,139.33,137.67,151.12,189.58,277,0.00,,yes,
-1 node,limit,s3-load,garage,GET,4KiB,1024,3655.4,14.3,274.23,270.99,284.57,438.63,517,0.00,,yes,
-1 node,limit,s3-load,garage,GET,4KiB,2048,3543.1,13.8,552.28,533.29,789.92,992.95,1052,0.00,,yes,
-1 node,limit,s3-load,garage,GET,4KiB,4096,3736.0,14.6,1081.75,1086.45,1139.73,1143.99,1154,0.00,,yes,
-1 node,limit,s3-load,garage,GET,4KiB,8192,3586.3,14.0,2185.80,2183.36,2267.94,2288.68,2301,0.00,,yes,
-1 node,limit,s3-load,garage,GET,4KiB,16000,3856.5,15.1,4332.37,4095.09,5204.75,5485.93,5571,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,4KiB,32,17890.1,69.9,1.79,1.70,2.84,4.13,12,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,4KiB,128,22062.4,86.2,5.80,5.53,9.61,13.24,23,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,4KiB,512,25767.2,100.7,19.87,19.05,31.60,38.05,58,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,4KiB,1024,24994.6,97.6,40.96,38.78,58.38,65.23,106,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,4KiB,2048,22824.5,89.2,89.04,83.09,148.66,192.61,376,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,4KiB,4096,21142.2,82.6,191.29,160.43,405.03,574.41,1285,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,4KiB,8192,20029.5,78.2,403.96,302.70,955.09,1391.62,3528,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,4KiB,16000,17637.5,68.9,905.77,637.27,2249.54,3369.66,8319,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,4KiB,32,11685.8,45.6,2.74,2.06,4.97,21.82,84,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,4KiB,128,15821.3,61.8,8.09,6.95,11.53,36.25,90,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,4KiB,512,19261.0,75.2,26.64,21.69,57.69,88.30,127,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,4KiB,1024,19426.9,75.9,52.20,47.78,84.94,93.32,114,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,4KiB,2048,15228.6,59.5,134.29,117.60,248.05,499.12,539,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,4KiB,4096,14989.1,58.6,269.98,272.07,329.42,396.57,503,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,4KiB,8192,12548.9,49.0,654.49,626.51,911.22,1065.47,1111,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,4KiB,16000,14757.7,57.6,1036.08,1001.64,1337.44,1465.71,1582,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,4KiB,32,2283.4,8.9,14.01,12.77,23.63,28.97,59,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,4KiB,128,1489.0,5.8,85.32,75.81,128.21,134.40,164,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,4KiB,512,2217.9,8.7,226.41,211.89,336.61,344.92,370,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,4KiB,1024,1899.7,7.4,503.20,454.04,731.84,1631.62,1808,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,4KiB,2048,1674.0,6.5,1110.99,851.72,3318.42,3417.66,3839,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,4KiB,4096,1671.1,6.5,1698.77,1061.40,6077.91,6806.60,9431,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,4KiB,8192,1582.7,6.2,3062.04,1946.08,8189.15,9272.87,9766,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,4KiB,16000,1410.8,5.5,5719.10,6077.74,9204.35,9730.72,9852,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,4KiB,32,3472.0,13.6,9.21,8.18,17.70,32.50,89,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,4KiB,128,3066.8,12.0,41.70,35.91,81.80,115.02,783,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,4KiB,512,3260.0,12.7,152.87,140.16,400.58,523.36,756,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,4KiB,1024,2706.8,10.6,358.05,283.76,789.78,1376.49,2084,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,4KiB,2048,1789.7,7.0,668.87,184.54,2631.79,3290.69,4569,61.17,busy (503): 14113,yes,
-1 node,limit,s3-load,garage,PUT,4KiB,32,1845.1,7.2,17.35,17.03,23.77,26.86,35,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,4KiB,128,1559.5,6.1,81.88,79.82,97.20,105.89,159,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,4KiB,512,1418.6,5.5,349.55,340.02,391.38,559.98,643,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,4KiB,1024,1344.5,5.3,756.18,745.23,850.37,861.27,878,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,4KiB,2048,1349.2,5.3,1505.49,1461.59,1659.15,1674.61,1687,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,4KiB,4096,1198.6,4.7,3242.33,3277.05,3425.34,3561.69,3619,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,4KiB,8192,1124.4,4.4,6850.99,6893.41,8569.02,8755.13,8810,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,4KiB,16000,664.9,2.6,8029.95,8181.36,9694.40,9859.40,9887,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,4KiB,32,8223.2,32.1,3.90,3.72,5.96,8.00,24,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,4KiB,128,8295.2,32.4,15.47,14.51,25.26,32.17,47,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,4KiB,512,8878.3,34.7,57.43,55.57,85.12,103.85,140,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,4KiB,1024,9001.8,35.2,114.12,111.86,157.19,173.01,217,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,4KiB,2048,7884.7,30.8,253.89,248.99,348.89,400.92,557,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,4KiB,4096,6475.0,25.3,626.28,581.06,1069.62,1347.95,2150,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,4KiB,8192,6448.7,25.2,1189.94,1075.37,2247.97,2934.27,5356,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,4KiB,16000,4520.5,17.7,3312.98,3279.37,6083.73,7403.86,9633,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,64KiB,32,64761.1,4047.6,0.49,0.47,0.80,1.24,15,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,64KiB,128,66768.2,4173.0,1.92,1.83,3.09,4.06,46,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,64KiB,512,59516.6,3719.8,8.60,8.23,13.40,16.80,36,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,64KiB,1024,59576.5,3723.5,17.20,16.10,27.67,37.55,64,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,64KiB,2048,67785.5,4236.6,30.20,29.70,42.69,50.85,91,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,64KiB,4096,56899.2,3556.2,71.91,67.37,120.41,167.53,299,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,64KiB,8192,59110.1,3694.4,138.26,136.36,189.03,257.36,329,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,64KiB,16000,41429.8,2589.4,386.31,350.74,653.33,857.75,1112,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,64KiB,32,40078.8,2504.9,0.80,0.72,1.44,3.20,27,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,64KiB,128,42982.2,2686.4,2.98,2.80,5.57,7.41,31,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,64KiB,512,38500.0,2406.2,13.31,11.79,28.79,40.27,70,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,64KiB,1024,41017.5,2563.6,24.93,22.90,50.98,73.82,240,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,64KiB,2048,35869.0,2241.8,56.72,42.12,177.74,306.09,593,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,64KiB,4096,34750.5,2171.9,118.87,104.40,234.43,481.47,821,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,64KiB,8192,31576.5,1973.5,262.93,234.90,388.88,747.98,1337,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,64KiB,16000,29603.3,1850.2,537.89,509.02,813.20,987.26,1386,0.03,no connection: 44,yes,
-1 node,limit,s3-load,minio,GET,64KiB,32,15534.9,970.9,2.06,1.63,4.71,10.48,23,0.00,,yes,
-1 node,limit,s3-load,minio,GET,64KiB,128,16020.4,1001.3,7.98,6.06,21.60,30.63,65,0.00,,yes,
-1 node,limit,s3-load,minio,GET,64KiB,512,15450.8,965.7,33.16,31.06,57.90,75.10,139,0.00,,yes,
-1 node,limit,s3-load,minio,GET,64KiB,1024,16147.1,1009.2,63.39,59.32,100.69,125.94,392,0.00,,yes,
-1 node,limit,s3-load,minio,GET,64KiB,2048,14720.3,920.0,138.81,132.27,212.25,301.56,471,0.00,,yes,
-1 node,limit,s3-load,minio,GET,64KiB,4096,12917.8,807.4,302.00,289.27,477.38,550.57,952,3.75,busy (503): 2516,yes,
-1 node,limit,s3-load,minio,GET,64KiB,8192,13806.9,862.9,575.54,537.46,905.51,1080.60,1470,2.40,busy (503): 1697,yes,
-1 node,limit,s3-load,minio,GET,64KiB,16000,10609.0,663.1,1403.20,993.71,3832.92,7221.22,8055,15.41,busy (503): 9678,yes,
-1 node,limit,s3-load,garage,GET,64KiB,32,2249.0,140.6,14.24,14.09,20.03,23.55,33,0.00,,yes,
-1 node,limit,s3-load,garage,GET,64KiB,128,2152.5,134.5,59.35,58.28,70.03,73.99,80,0.00,,yes,
-1 node,limit,s3-load,garage,GET,64KiB,512,2095.6,131.0,238.10,235.66,265.29,327.44,411,0.00,,yes,
-1 node,limit,s3-load,garage,GET,64KiB,1024,1963.5,122.7,496.42,490.28,573.26,692.11,768,0.00,,yes,
-1 node,limit,s3-load,garage,GET,64KiB,2048,1863.9,116.5,1001.76,956.27,1477.13,1721.76,1824,0.00,,yes,
-1 node,limit,s3-load,garage,GET,64KiB,4096,1999.8,125.0,1949.90,1914.10,2180.24,2189.98,2201,0.00,,yes,
-1 node,limit,s3-load,garage,GET,64KiB,8192,1931.4,120.7,3987.00,3956.73,4378.94,4620.93,4704,0.00,,yes,
-1 node,limit,s3-load,garage,GET,64KiB,16000,2008.9,125.6,6183.60,5927.57,8433.71,8610.59,8755,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,64KiB,32,13008.7,813.0,2.46,2.21,4.56,7.55,21,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,64KiB,128,16334.0,1020.9,7.84,7.38,13.76,18.09,31,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,64KiB,512,19800.9,1237.6,25.83,24.88,41.90,49.30,69,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,64KiB,1024,19116.7,1194.8,53.48,53.09,76.65,87.91,126,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,64KiB,2048,16937.8,1058.6,120.76,111.14,202.77,262.77,609,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,64KiB,4096,15432.3,964.5,263.91,204.13,562.48,818.59,2198,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,64KiB,8192,14527.5,908.0,566.14,384.44,1315.61,1996.88,4663,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,64KiB,16000,11797.9,737.4,1371.21,970.04,3329.97,4745.53,9498,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,64KiB,32,5253.1,328.3,6.09,5.53,10.06,17.31,33,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,64KiB,128,7287.7,455.5,17.54,15.66,33.11,42.05,47,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,64KiB,512,9259.7,578.7,55.14,52.40,90.24,107.19,144,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,64KiB,1024,9762.8,610.2,103.88,103.17,162.38,178.59,200,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,64KiB,2048,9801.8,612.6,207.48,207.97,285.68,337.28,406,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,64KiB,4096,9567.7,598.0,422.41,427.63,550.74,591.95,699,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,64KiB,8192,9019.4,563.7,884.91,875.42,1029.81,1072.27,1192,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,64KiB,16000,7351.7,459.5,2071.63,2036.87,2293.76,2369.53,2486,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,64KiB,32,1881.4,117.6,17.03,16.64,22.87,26.67,40,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,64KiB,128,814.9,50.9,155.65,158.21,178.26,196.47,205,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,64KiB,512,1580.7,98.8,315.76,295.52,488.08,546.58,583,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,64KiB,1024,1482.7,92.7,679.70,592.88,1097.16,1647.45,2259,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,64KiB,2048,1391.2,86.9,1510.29,1512.98,2861.62,2900.29,3310,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,64KiB,4096,935.1,58.4,3435.76,3080.25,7619.68,8764.85,9843,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,64KiB,8192,973.9,60.9,3445.76,2131.37,8793.76,9526.09,9892,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,64KiB,16000,0.0,0.0,0.00,0.00,0.00,0.00,0,100.00,no connection: 107436; still waiting after the step: 99,NO,
-1 node,limit,s3-load,minio,PUT,64KiB,32,2210.0,138.1,14.49,13.43,24.77,34.26,278,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,64KiB,128,1958.6,122.4,64.98,55.69,138.13,242.76,656,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,64KiB,512,2368.0,148.0,211.00,208.73,518.46,741.54,986,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,64KiB,1024,2337.5,146.1,438.17,378.48,1241.79,1677.19,2250,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,64KiB,2048,1656.6,103.5,795.49,810.97,1972.88,2678.61,5639,76.99,busy (503): 27753,yes,
-1 node,limit,s3-load,garage,PUT,64KiB,32,1579.6,98.7,20.28,19.89,26.74,31.16,46,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,64KiB,128,1346.2,84.1,94.36,92.13,108.48,142.84,220,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,64KiB,512,1187.1,74.2,411.59,397.32,474.82,635.61,686,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,64KiB,1024,1247.3,78.0,833.87,807.27,935.05,989.13,1006,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,64KiB,2048,1115.8,69.7,1802.48,1822.19,1898.58,1908.06,1917,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,64KiB,4096,1074.0,67.1,3903.34,3723.40,5414.41,5610.60,5706,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,64KiB,8192,945.8,59.1,7063.01,6923.89,8813.16,9350.77,9841,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,64KiB,16000,283.6,17.7,8977.08,9065.32,9748.78,9840.71,9900,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,64KiB,32,3211.3,200.7,9.98,9.45,16.26,20.54,32,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,64KiB,128,3217.8,201.1,39.91,37.17,68.99,89.26,149,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,64KiB,512,3235.2,202.2,156.53,156.72,235.01,262.79,328,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,64KiB,1024,3074.2,192.1,328.11,335.45,466.31,522.81,597,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,64KiB,2048,3058.1,191.1,662.04,675.20,849.66,919.89,1053,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,64KiB,4096,2830.9,176.9,1413.51,1322.73,2261.93,2760.51,4100,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,64KiB,8192,2295.7,143.5,3198.11,2927.80,5549.09,6880.29,9551,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,64KiB,16000,1059.2,66.2,6187.54,6200.39,8012.65,8941.67,9471,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,16MiB,8,529.9,8478.0,15.13,14.38,20.68,31.50,50,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,16MiB,32,460.5,7368.8,69.37,68.42,93.08,105.92,130,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,16MiB,128,392.0,6272.5,317.98,313.35,408.14,453.95,511,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,16MiB,256,371.5,5943.8,651.97,648.86,818.97,928.84,1073,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,16MiB,512,352.4,5639.2,1302.50,1307.44,1607.51,1798.83,2039,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,16MiB,1024,374.1,5985.8,2733.62,2751.05,3219.06,3390.21,3683,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,16MiB,8,282.9,4525.7,28.32,27.74,40.02,47.50,97,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,16MiB,32,235.4,3765.8,134.25,133.68,172.44,200.35,237,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,16MiB,128,214.0,3424.1,564.74,573.08,676.76,717.01,751,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,16MiB,256,209.1,3346.2,1089.55,1185.57,1288.37,1331.21,1424,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,16MiB,512,216.6,3465.3,1817.03,2182.45,2382.47,2420.05,2468,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,16MiB,1024,222.4,3558.1,4723.86,4767.72,4940.10,4980.78,5016,0.00,,yes,
-1 node,limit,s3-load,minio,GET,16MiB,8,394.2,6307.3,20.34,19.81,29.63,38.86,57,0.00,,yes,
-1 node,limit,s3-load,minio,GET,16MiB,32,333.1,5329.2,95.06,94.03,140.99,170.75,211,0.00,,yes,
-1 node,limit,s3-load,minio,GET,16MiB,128,261.9,4191.0,469.14,472.31,583.55,621.22,695,0.00,,yes,
-1 node,limit,s3-load,minio,GET,16MiB,256,214.3,3429.2,1057.14,1058.34,1317.42,1461.03,1585,0.00,,yes,
-1 node,limit,s3-load,minio,GET,16MiB,512,197.6,3161.5,2155.51,2125.51,2825.83,3095.95,3368,0.00,,yes,
-1 node,limit,s3-load,minio,GET,16MiB,1024,175.6,2810.0,3831.13,4011.91,4899.30,5024.74,5056,0.00,,yes,
-1 node,limit,s3-load,garage,GET,16MiB,8,49.2,786.4,161.33,153.45,207.66,276.47,293,0.00,,yes,
-1 node,limit,s3-load,garage,GET,16MiB,32,51.1,818.4,591.83,575.57,702.96,720.70,727,0.00,,yes,
-1 node,limit,s3-load,garage,GET,16MiB,128,51.1,818.4,2363.52,2326.92,2531.49,2554.90,2584,0.00,,yes,
-1 node,limit,s3-load,garage,GET,16MiB,256,51.1,818.3,4699.81,4740.25,4900.48,4920.39,4924,0.00,,yes,
-1 node,limit,s3-load,garage,GET,16MiB,512,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,yes,
-1 node,limit,s3-load,garage,GET,16MiB,1024,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,16MiB,8,58.5,936.3,135.09,134.12,157.18,170.24,179,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,16MiB,32,71.5,1144.2,424.67,413.55,581.28,600.23,601,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,16MiB,128,51.1,818.2,1845.97,1779.66,2125.80,2166.20,2168,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,16MiB,256,51.1,818.1,3732.58,3778.16,3962.86,3993.35,3997,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,16MiB,512,51.1,818.4,3796.68,3849.45,4043.07,4055.60,4066,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,16MiB,1024,51.3,821.5,8169.76,8092.40,8912.97,9309.98,9435,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,16MiB,8,44.1,705.4,177.69,173.98,225.91,294.20,384,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,16MiB,32,47.3,757.0,647.55,651.99,824.58,957.19,1012,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,16MiB,128,27.2,434.5,2637.49,2528.02,5007.32,5029.78,5041,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,16MiB,256,24.4,389.8,3364.71,3763.95,4379.25,4953.10,4974,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,16MiB,512,1.0,16.0,905.33,1022.13,1184.65,1184.65,1185,99.89,connection broken: 704; no connection: 3869,NO,
-1 node,limit,s3-load,minio,PUT,16MiB,8,44.7,715.4,175.87,175.89,240.70,268.09,318,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,16MiB,32,45.7,731.8,659.88,628.63,1057.44,1088.57,1122,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,16MiB,128,41.5,664.5,2305.01,2311.76,3357.72,3592.41,3712,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,16MiB,256,30.6,489.0,3911.21,4272.70,4986.77,5043.99,5047,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,16MiB,512,12.6,201.4,3682.30,4310.02,5027.64,5078.97,5079,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,16MiB,1024,23.4,374.1,3755.14,3661.44,4972.61,5064.97,5098,54.47,still waiting after the step: 140,yes,
-1 node,limit,s3-load,garage,PUT,16MiB,8,33.0,527.4,233.83,223.84,348.71,436.70,790,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,16MiB,32,29.0,463.2,1009.01,991.71,1446.06,1587.89,1643,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,16MiB,128,16.6,265.2,3522.38,3696.55,4718.97,4977.50,4978,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,16MiB,256,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,16MiB,512,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,NO,
-1 node,limit,s3-load,seaweedfs,PUT,16MiB,8,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,16MiB,32,8.6,137.2,2273.68,2204.01,3539.61,4073.56,4074,78.82,connection broken: 32; no connection: 128,NO,
-1 node,limit,s3-load,noglobe,GET,256MiB,1,6.2,1585.8,161.03,139.56,261.69,274.22,274,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,256MiB,4,29.6,7570.0,135.43,131.50,157.35,176.85,197,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,256MiB,16,32.0,8183.7,468.86,468.76,556.08,592.13,605,0.00,,yes,
-1 node,limit,s3-load,noglobe,GET,256MiB,64,25.6,6547.0,2112.38,2104.55,2312.41,2348.92,2370,0.00,,yes,
+1 node,speed,k6,noglobe,PUT,4KiB,32,16862.1,65.9,2.38,1.53,3.39,6.70,2211,0.00,,yes,
+1 node,speed,k6,noglobe,GET,4KiB,32,74575.0,291.3,0.51,0.30,0.94,1.87,2422,0.00,,yes,
+1 node,speed,k6,noglobe,PUT,64KiB,32,6305.5,394.1,6.65,4.51,8.67,16.04,2594,0.00,,yes,
+1 node,speed,k6,noglobe,GET,64KiB,32,65306.4,4081.6,0.59,0.37,0.99,1.78,2429,0.00,,yes,
+1 node,speed,k6,noglobe,PUT,1MiB,32,1168.1,1168.1,34.84,24.82,49.36,83.71,2310,0.00,,yes,
+1 node,speed,k6,noglobe,GET,1MiB,32,9588.1,9588.1,4.25,3.06,5.46,7.38,2423,0.00,,yes,
+1 node,speed,k6,noglobe,PUT,16MiB,8,80.1,1282.0,96.58,91.02,127.92,225.06,241,0.00,,yes,
+1 node,speed,k6,noglobe,GET,16MiB,8,767.6,12282.0,9.68,9.96,13.54,16.55,2384,0.00,,yes,
+1 node,speed,k6,noglobe,MIXED,64KiB,32,15814.6,988.4,2.50,0.31,6.76,12.25,2132,0.00,,yes,
+1 node,speed,k6,noglobe,HEAD,4KiB,32,87845.9,0.0,0.44,0.27,0.76,1.41,2388,0.00,,yes,
+1 node,speed,k6,noglobe,LIST,1000 keys,32,2373.9,0.0,16.98,13.62,20.98,23.94,2151,0.00,,yes,
+1 node,speed,k6,noglobe,CHURN,4KiB,32,29844.8,0.0,1.32,0.88,2.27,4.45,2171,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,4KiB,32,154257.3,602.6,0.21,0.20,0.34,0.48,5,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,4KiB,128,176712.7,690.3,0.72,0.69,1.12,1.44,9,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,4KiB,512,134465.1,525.3,3.81,3.39,6.50,9.88,95,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,4KiB,1024,131418.9,513.4,7.79,6.96,13.37,17.74,225,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,4KiB,2048,139231.7,543.9,14.28,14.14,20.79,26.10,47,0.01,no connection: 62,yes,
+1 node,limit,s3-load,noglobe,GET,4KiB,4096,127403.1,497.7,32.17,30.88,53.12,71.28,121,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,4KiB,8192,117336.3,458.3,69.98,69.20,149.53,197.74,258,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,4KiB,16000,125250.8,489.3,128.66,120.83,222.95,313.38,491,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,4KiB,32,18622.0,72.7,1.72,1.43,3.09,5.26,17,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,4KiB,128,33782.9,132.0,3.79,3.37,7.09,11.13,19,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,4KiB,512,44754.0,174.8,11.46,10.85,18.21,22.48,42,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,4KiB,1024,45719.5,178.6,22.39,21.44,34.71,41.47,55,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,4KiB,2048,51494.8,201.2,39.78,38.76,56.42,70.19,95,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,4KiB,4096,45076.1,176.1,90.79,86.77,130.86,203.09,236,0.00,no connection: 3,yes,
+1 node,limit,s3-load,noglobe,PUT,4KiB,8192,54493.5,212.9,151.87,146.59,206.22,238.13,310,0.01,no connection: 40,yes,
+1 node,limit,s3-load,noglobe,PUT,4KiB,16000,50723.4,198.1,314.67,312.24,389.21,415.91,437,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,64KiB,32,109098.1,6818.6,0.29,0.27,0.50,0.74,5,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,64KiB,128,109063.7,6816.5,1.17,1.11,1.94,2.67,10,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,64KiB,512,96193.4,6012.1,5.32,5.09,8.43,10.86,213,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,64KiB,1024,98928.3,6183.0,10.35,10.01,14.93,17.83,36,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,64KiB,2048,90548.1,5659.3,22.61,20.73,46.66,58.88,94,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,64KiB,4096,74286.1,4642.9,55.02,51.20,89.08,115.13,181,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,64KiB,8192,79125.5,4945.3,103.44,101.14,146.31,188.58,285,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,64KiB,16000,54525.8,3407.9,293.72,261.12,487.93,679.40,1075,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,64KiB,32,6287.0,392.9,5.09,4.67,8.72,14.20,24,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,64KiB,128,10026.3,626.6,12.75,11.36,25.94,35.50,51,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,64KiB,512,12076.1,754.8,42.08,37.18,76.45,85.92,111,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,64KiB,1024,11971.7,748.2,85.52,83.28,132.97,143.68,171,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,64KiB,2048,11046.0,690.4,179.15,181.43,229.21,278.76,332,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,64KiB,4096,5102.0,318.9,800.38,800.01,1147.56,1229.51,1269,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,64KiB,8192,8731.0,545.7,961.80,968.94,1193.41,1250.82,1363,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,64KiB,16000,8689.6,543.1,1692.73,1616.93,2162.15,2242.24,2310,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,16MiB,8,595.4,9526.4,13.47,12.17,22.40,36.45,51,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,16MiB,32,644.4,10310.3,49.62,49.05,65.33,74.25,95,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,16MiB,128,531.4,8501.8,232.37,219.04,347.81,410.45,505,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,16MiB,256,611.9,9791.0,415.22,406.40,550.67,619.65,712,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,16MiB,512,583.4,9334.5,820.22,820.15,1056.51,1198.72,1369,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,16MiB,1024,630.8,10093.2,1563.62,1562.62,1793.25,1896.07,2042,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,16MiB,8,75.9,1214.3,105.23,102.13,134.14,254.99,257,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,16MiB,32,126.2,2019.4,246.03,246.49,323.79,336.06,351,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,16MiB,128,102.3,1636.3,1143.15,1191.49,1294.69,1316.31,1335,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,16MiB,256,102.3,1636.4,2043.13,2094.15,2352.87,2367.27,2416,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,16MiB,512,100.1,1601.3,3265.76,2117.91,4557.93,4628.22,5005,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,16MiB,1024,101.9,1630.0,4462.01,4201.06,5763.46,5771.04,5775,37.80,connection broken: 70; wrong answer: 240,yes,
+1 node,limit,s3-load,noglobe,GET,256MiB,1,34.8,8899.9,28.77,26.34,37.06,106.00,124,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,256MiB,4,45.0,11508.4,88.59,86.74,111.47,150.87,156,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,256MiB,16,45.6,11662.2,340.94,338.57,405.93,429.21,469,0.00,,yes,
+1 node,limit,s3-load,noglobe,GET,256MiB,64,38.4,9820.5,1474.86,1470.46,1570.17,1615.32,1640,0.00,,yes,
 1 node,limit,s3-load,noglobe,GET,256MiB,256,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,256MiB,1,8.2,2097.2,119.66,115.62,132.96,163.26,163,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,256MiB,4,16.8,4296.5,234.52,230.47,277.30,290.08,290,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,256MiB,16,11.2,2864.5,1257.30,1239.63,1385.37,1412.74,1413,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,256MiB,64,1.4,358.0,4819.83,4884.37,5017.46,5017.46,5017,0.00,,yes,
-1 node,limit,s3-load,rustfs,GET,256MiB,256,2.0,511.5,4844.57,4883.07,5031.33,5031.33,5031,0.00,,yes,
-1 node,limit,s3-load,minio,GET,256MiB,1,6.6,1687.9,150.24,138.11,203.47,213.77,214,0.00,,yes,
-1 node,limit,s3-load,minio,GET,256MiB,4,27.8,7109.8,141.96,135.02,173.05,194.12,198,0.00,,yes,
-1 node,limit,s3-load,minio,GET,256MiB,16,27.4,7007.4,556.00,552.77,649.11,671.43,679,0.00,,yes,
-1 node,limit,s3-load,minio,GET,256MiB,64,12.8,3272.8,2926.98,2939.02,3231.15,3294.76,3295,0.00,,yes,
-1 node,limit,s3-load,minio,GET,256MiB,256,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,yes,
-1 node,limit,s3-load,garage,GET,256MiB,1,1.6,409.0,613.85,620.65,658.24,658.24,658,0.00,,yes,
-1 node,limit,s3-load,garage,GET,256MiB,4,3.2,818.4,1246.52,1210.78,1373.94,1373.94,1374,0.00,,yes,
-1 node,limit,s3-load,garage,GET,256MiB,16,2.6,665.0,4908.46,4913.66,4969.76,4969.76,4970,0.00,,yes,
-1 node,limit,s3-load,garage,GET,256MiB,64,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,yes,
-1 node,limit,s3-load,garage,GET,256MiB,256,0.0,0.0,0.00,0.00,0.00,0.00,0,100.00,still waiting after the step: 256,yes,
-1 node,limit,s3-load,seaweedfs,GET,256MiB,1,10.8,2761.1,92.80,86.45,126.11,138.90,139,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,256MiB,4,14.2,3630.7,277.68,275.17,310.41,335.36,335,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,256MiB,16,9.8,2505.7,1342.24,1331.11,1632.61,1710.45,1710,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,256MiB,64,10.4,2659.2,4200.42,4251.30,4959.41,5005.16,5005,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,GET,256MiB,256,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,256MiB,1,1.2,319.4,692.47,688.22,714.80,714.80,715,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,256MiB,4,2.0,510.7,1395.16,1389.79,1406.54,1406.54,1407,0.00,,yes,
-1 node,limit,s3-load,noglobe,PUT,256MiB,16,4.0,1022.8,3985.51,3983.69,3993.04,3993.04,3993,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,256MiB,1,2.5,639.1,394.20,384.20,432.19,432.19,432,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,256MiB,4,4.0,1022.7,899.58,825.86,1162.90,1162.90,1163,0.00,,yes,
+1 node,limit,s3-load,noglobe,PUT,256MiB,16,4.0,1022.2,2540.17,2539.35,2548.29,2548.29,2548,0.00,,yes,
 1 node,limit,s3-load,noglobe,PUT,256MiB,64,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,256MiB,1,1.0,255.7,918.07,922.57,942.58,942.58,943,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,256MiB,4,2.0,510.7,1324.72,1271.50,1388.27,1388.27,1388,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,256MiB,16,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,yes,
-1 node,limit,s3-load,rustfs,PUT,256MiB,64,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,256MiB,1,1.2,319.5,760.07,756.50,786.76,786.76,787,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,256MiB,4,2.0,511.0,1421.75,1301.98,1545.68,1545.68,1546,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,256MiB,16,0.5,127.9,3931.96,3868.64,3995.28,3995.28,3995,0.00,,yes,
-1 node,limit,s3-load,minio,PUT,256MiB,64,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,256MiB,1,1.2,319.5,706.87,705.14,757.44,757.44,757,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,256MiB,4,1.0,255.5,1974.00,1932.57,2049.80,2049.80,2050,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,256MiB,16,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,yes,
-1 node,limit,s3-load,garage,PUT,256MiB,64,0.0,0.0,0.00,0.00,0.00,0.00,0,100.00,still waiting after the step: 48,yes,
-1 node,limit,s3-load,seaweedfs,PUT,256MiB,1,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,256MiB,4,1.0,255.6,3220.08,3197.98,3297.24,3297.24,3297,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,256MiB,16,0.0,0.0,0.00,0.00,0.00,0.00,0,0.00,,yes,
-1 node,limit,s3-load,seaweedfs,PUT,256MiB,64,0.0,0.0,0.00,0.00,0.00,0.00,0,100.00,connection broken: 128; no connection: 576,NO,
-1 node,"reads from 100,000 objects",s3-load,noglobe,GET,4KiB,64,61909.3,241.8,1.03,1.02,1.60,1.85,9,0.00,,yes,
-1 node,"reads from 100,000 objects",s3-load,noglobe,GET,4KiB,512,65859.8,257.3,7.77,7.55,11.44,13.24,25,0.00,,yes,
-1 node,"reads from 100,000 objects",s3-load,rustfs,GET,4KiB,64,19413.1,75.8,3.30,2.94,6.09,8.81,149,0.00,,yes,
-1 node,"reads from 100,000 objects",s3-load,rustfs,GET,4KiB,512,22137.0,86.5,23.08,22.22,32.70,41.16,73,0.00,,yes,
-1 node,"reads from 100,000 objects",s3-load,minio,GET,4KiB,64,19099.5,74.6,3.35,2.83,7.63,12.21,36,0.00,,yes,
-1 node,"reads from 100,000 objects",s3-load,minio,GET,4KiB,512,19998.8,78.1,25.56,24.52,43.66,60.18,110,0.00,,yes,
-1 node,"reads from 100,000 objects",s3-load,garage,GET,4KiB,64,4195.1,16.4,15.26,14.81,21.34,25.98,44,0.00,,yes,
-1 node,"reads from 100,000 objects",s3-load,garage,GET,4KiB,512,3744.4,14.6,135.65,134.86,146.91,188.64,290,0.00,,yes,
-1 node,"reads from 100,000 objects",s3-load,seaweedfs,GET,4KiB,64,16875.1,65.9,3.79,3.60,6.04,8.74,20,0.00,,yes,
-1 node,"reads from 100,000 objects",s3-load,seaweedfs,GET,4KiB,512,16561.5,64.7,30.82,29.21,47.44,59.60,96,0.00,,yes,
-4 nodes,speed,s3-load,rustfs,PUT,4KiB,32,650.3,2.5,48.77,44.25,85.90,108.25,615,0.00,,yes,
-4 nodes,speed,s3-load,rustfs,PUT,4KiB,256,470.6,1.8,520.52,505.36,691.43,868.33,967,0.00,,yes,
-4 nodes,speed,s3-load,rustfs,GET,4KiB,32,3552.2,13.9,9.01,8.20,16.03,22.36,41,0.00,,yes,
-4 nodes,speed,s3-load,rustfs,GET,4KiB,256,4036.7,15.8,63.27,61.83,92.58,109.91,152,0.00,,yes,
-4 nodes,speed,s3-load,rustfs,PUT,64KiB,32,385.9,24.1,82.34,80.49,123.65,144.64,185,0.00,,yes,
-4 nodes,speed,s3-load,rustfs,PUT,64KiB,256,304.9,19.1,777.84,758.48,1042.17,1239.64,1371,0.00,,yes,
-4 nodes,speed,s3-load,rustfs,GET,64KiB,32,3079.5,192.5,10.40,9.55,18.14,25.74,67,0.00,,yes,
-4 nodes,speed,s3-load,rustfs,GET,64KiB,256,3381.4,211.3,75.33,74.03,108.18,128.63,186,0.00,,yes,
-4 nodes,speed,s3-load,rustfs,PUT,1MiB,32,156.0,156.0,201.21,203.72,261.19,285.00,326,0.00,,yes,
-4 nodes,speed,s3-load,rustfs,PUT,1MiB,256,118.3,118.3,1755.12,1724.61,2296.80,2440.51,2955,0.00,,yes,
-4 nodes,speed,s3-load,rustfs,GET,1MiB,32,734.2,734.2,43.54,41.84,66.37,80.94,116,0.00,,yes,
-4 nodes,speed,s3-load,rustfs,GET,1MiB,256,736.4,736.4,336.67,330.83,483.87,565.06,706,0.00,,yes,
-4 nodes,speed,s3-load,rustfs,PUT,16MiB,16,24.0,383.5,630.64,616.15,789.18,800.16,801,0.00,,yes,
-4 nodes,speed,s3-load,rustfs,GET,16MiB,16,42.6,680.9,363.46,362.35,412.74,439.32,451,0.00,,yes,
-4 nodes,speed,s3-load,minio,PUT,4KiB,32,596.2,2.3,52.82,6.28,291.75,346.50,378,0.00,,yes,
-4 nodes,speed,s3-load,minio,PUT,4KiB,256,700.0,2.7,354.61,343.71,646.77,759.45,964,0.00,,yes,
-4 nodes,speed,s3-load,minio,GET,4KiB,32,5751.5,22.5,5.56,4.62,11.40,16.58,28,0.00,,yes,
-4 nodes,speed,s3-load,minio,GET,4KiB,256,6071.8,23.7,42.20,37.50,75.40,99.14,140,0.00,,yes,
-4 nodes,speed,s3-load,minio,PUT,64KiB,32,326.6,20.4,96.22,39.30,334.42,373.24,438,0.00,,yes,
-4 nodes,speed,s3-load,minio,PUT,64KiB,256,375.7,23.5,613.29,609.45,959.70,1158.39,1466,0.00,,yes,
-4 nodes,speed,s3-load,minio,GET,64KiB,32,3576.6,223.5,8.94,7.82,16.67,22.29,37,0.00,,yes,
-4 nodes,speed,s3-load,minio,GET,64KiB,256,4420.5,276.3,57.79,52.88,98.38,119.97,180,0.00,,yes,
-4 nodes,speed,s3-load,minio,PUT,1MiB,32,117.1,117.1,265.95,254.23,348.36,377.34,554,0.00,,yes,
-4 nodes,speed,s3-load,minio,PUT,1MiB,256,79.8,79.8,2394.20,2107.34,3210.78,3463.76,3469,0.00,,yes,
-4 nodes,speed,s3-load,minio,GET,1MiB,32,1360.1,1360.1,23.57,21.74,40.20,58.98,93,0.00,,yes,
-4 nodes,speed,s3-load,minio,GET,1MiB,256,1418.9,1418.9,177.67,168.38,290.10,345.11,455,0.00,,yes,
-4 nodes,speed,s3-load,minio,PUT,16MiB,16,18.0,287.5,835.66,816.26,1011.06,1066.17,1066,0.00,,yes,
-4 nodes,speed,s3-load,minio,GET,16MiB,16,178.2,2851.6,89.36,82.82,147.84,265.25,393,0.00,,yes,
-4 nodes,speed,s3-load,garage,PUT,4KiB,32,1960.3,7.7,16.26,11.36,51.40,92.70,175,0.00,,yes,
-4 nodes,speed,s3-load,garage,PUT,4KiB,256,1854.0,7.2,136.17,132.72,182.18,223.34,273,0.00,,yes,
-4 nodes,speed,s3-load,garage,GET,4KiB,32,11093.9,43.3,2.89,2.54,5.64,7.81,45,0.00,,yes,
-4 nodes,speed,s3-load,garage,GET,4KiB,256,11453.6,44.7,22.32,19.06,43.22,60.76,96,0.00,,yes,
-4 nodes,speed,s3-load,garage,PUT,64KiB,32,844.3,52.8,37.85,33.59,72.81,86.34,154,0.00,,yes,
-4 nodes,speed,s3-load,garage,PUT,64KiB,256,812.3,50.8,305.16,295.85,398.09,495.54,536,0.00,,yes,
-4 nodes,speed,s3-load,garage,GET,64KiB,32,5926.9,370.4,5.39,4.35,9.35,47.79,70,0.00,,yes,
-4 nodes,speed,s3-load,garage,GET,64KiB,256,6353.3,397.1,40.25,34.16,77.25,97.86,141,0.00,,yes,
-4 nodes,speed,s3-load,garage,PUT,1MiB,32,141.1,141.1,219.27,176.79,450.49,628.40,722,0.00,,yes,
-4 nodes,speed,s3-load,garage,PUT,1MiB,256,132.8,132.8,1531.23,1474.38,2579.76,2783.54,2874,0.00,,yes,
-4 nodes,speed,s3-load,garage,GET,1MiB,32,1028.4,1028.4,31.02,23.46,48.50,225.76,272,0.00,,yes,
-4 nodes,speed,s3-load,garage,GET,1MiB,256,1332.1,1332.1,186.69,147.39,272.04,1801.56,2370,0.00,,yes,
-4 nodes,speed,s3-load,garage,PUT,16MiB,16,7.8,124.6,1674.19,1329.87,3546.74,3645.48,3645,0.00,,yes,
-4 nodes,speed,s3-load,garage,GET,16MiB,16,58.1,930.3,269.22,226.16,602.92,869.96,938,0.00,,yes,
-4 nodes,speed,s3-load,noglobe,PUT,4KiB,32,3992.4,15.6,8.01,6.13,17.34,50.76,147,0.00,,yes,
-4 nodes,speed,s3-load,noglobe,PUT,4KiB,256,5114.8,20.0,50.13,34.17,125.03,232.65,529,0.00,,yes,
-4 nodes,speed,s3-load,noglobe,GET,4KiB,32,27388.4,107.0,1.17,1.21,1.71,1.99,5,0.00,,yes,
-4 nodes,speed,s3-load,noglobe,GET,4KiB,256,61246.1,239.2,4.18,4.18,6.09,6.84,15,0.00,,yes,
-4 nodes,speed,s3-load,noglobe,PUT,64KiB,32,823.4,51.5,38.71,24.62,114.95,364.96,421,0.00,,yes,
-4 nodes,speed,s3-load,noglobe,PUT,64KiB,256,1718.4,107.4,147.83,135.70,237.53,374.29,393,0.00,,yes,
-4 nodes,speed,s3-load,noglobe,GET,64KiB,32,20217.8,1263.6,1.59,1.58,2.35,2.74,27,0.00,,yes,
-4 nodes,speed,s3-load,noglobe,GET,64KiB,256,33470.2,2091.9,7.65,7.57,11.27,13.01,19,0.00,,yes,
-4 nodes,speed,s3-load,noglobe,PUT,1MiB,32,245.4,245.4,128.60,112.27,240.06,291.08,337,0.00,,yes,
-4 nodes,speed,s3-load,noglobe,PUT,1MiB,256,232.1,232.1,1038.94,1036.04,1582.70,1839.49,1851,0.00,,yes,
-4 nodes,speed,s3-load,noglobe,GET,1MiB,32,3829.2,3829.2,8.37,8.04,13.29,16.52,29,0.00,,yes,
-4 nodes,speed,s3-load,noglobe,GET,1MiB,256,4812.6,4812.6,53.10,51.74,78.97,94.58,131,0.00,,yes,
-4 nodes,speed,s3-load,noglobe,PUT,16MiB,16,23.2,370.7,670.40,688.66,792.18,818.87,825,0.00,,yes,
-4 nodes,speed,s3-load,noglobe,GET,16MiB,16,151.6,2426.2,104.69,99.17,163.27,232.34,267,0.00,,yes,
-4 nodes,one node killed,s3-load,rustfs,MIXED,64KiB,64,883.6,55.2,71.62,30.81,262.05,335.27,574,0.15,connection broken: 16,yes,
-4 nodes,one node killed,s3-load,minio,MIXED,64KiB,64,868.0,54.2,72.74,13.38,339.57,440.95,732,0.15,connection broken: 16,yes,
-4 nodes,one node killed,s3-load,garage,MIXED,64KiB,64,2165.6,135.3,29.52,19.23,73.58,85.42,196,0.05,connection broken: 14,yes,
-4 nodes,one node killed,s3-load,noglobe,MIXED,64KiB,64,2234.2,139.6,28.51,12.89,95.01,222.47,344,0.06,connection broken: 16,yes,
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,PUT,4KiB,1,2392.0,9.3,0.42,0,,0,,,,yes,1.02
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,PUT,4KiB,32,18578.0,72.6,1.72,2,,6,,,,yes,0.10
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,PUT,4KiB,128,25721.0,100.5,4.98,5,,9,,,,yes,0.06
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,GET,4KiB,1,11592.0,45.3,0.09,0,,0,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,GET,4KiB,32,58843.0,229.9,0.54,1,,1,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,GET,4KiB,128,58085.0,226.9,2.20,2,,4,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,PUT,64KiB,1,1108.0,69.3,0.90,1,,4,,,,yes,3.07
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,PUT,64KiB,32,3254.0,203.4,9.83,4,,12,,,,yes,0.42
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,PUT,64KiB,128,6719.0,419.9,19.05,18,,37,,,,yes,0.16
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,GET,64KiB,1,9613.0,600.8,0.10,0,,0,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,GET,64KiB,32,50580.0,3161.3,0.63,1,,1,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,GET,64KiB,128,47616.0,2976.0,2.69,3,,5,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,PUT,1MiB,1,170.0,170.0,5.87,5,,13,,,,yes,4.33
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,PUT,1MiB,32,947.0,947.0,33.81,33,,59,,,,yes,0.58
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,PUT,1MiB,128,1150.0,1150.0,111.33,108,,160,,,,yes,0.25
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,GET,1MiB,1,1935.0,1935.0,0.52,1,,1,,,,yes,0.02
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,GET,1MiB,32,7072.0,7072.0,4.53,4,,8,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,noglobe,GET,1MiB,128,6780.0,6780.0,18.88,18,,37,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,PUT,4KiB,1,416.0,1.6,2.41,2,,5,,,,yes,7.14
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,PUT,4KiB,32,602.0,2.4,53.20,50,,78,,,,yes,7.21
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,PUT,4KiB,128,618.0,2.4,207.04,206,,225,,,,yes,7.43
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,GET,4KiB,1,5633.0,22.0,0.18,0,,0,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,GET,4KiB,32,36223.0,141.5,0.88,1,,3,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,GET,4KiB,128,37892.0,148.0,3.38,3,,7,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,PUT,64KiB,1,552.0,34.5,1.81,2,,2,,,,yes,7.13
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,PUT,64KiB,32,715.0,44.7,44.73,44,,1955,,,,yes,7.17
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,PUT,64KiB,128,666.0,41.6,192.26,191,,201,,,,yes,7.40
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,GET,64KiB,1,6565.0,410.3,0.15,0,,0,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,GET,64KiB,32,35760.0,2235.0,0.90,1,,3,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,GET,64KiB,128,36448.0,2278.0,3.51,3,,8,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,PUT,1MiB,1,150.0,150.0,6.66,7,,8,,,,yes,9.52
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,PUT,1MiB,32,318.0,318.0,100.70,100,,2007,,,,yes,9.45
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,PUT,1MiB,128,296.0,296.0,432.13,417,,554,,,,yes,9.95
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,GET,1MiB,1,1261.0,1261.0,0.79,1,,1,,,,yes,0.05
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,GET,1MiB,32,5374.0,5374.0,5.96,6,,14,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,rustfs,GET,1MiB,128,5129.0,5129.0,24.95,24,,49,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,minio,PUT,4KiB,1,663.0,2.6,1.51,1,,3,,,,yes,4.87
-1 node,speed (noglobe 0.2),ApacheBench,minio,PUT,4KiB,32,589.0,2.3,54.32,2,,576,,,,yes,4.63
-1 node,speed (noglobe 0.2),ApacheBench,minio,PUT,4KiB,128,606.0,2.4,211.19,104,,1982,,,,yes,4.73
-1 node,speed (noglobe 0.2),ApacheBench,minio,GET,4KiB,1,4024.0,15.7,0.25,0,,0,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,minio,GET,4KiB,32,20278.0,79.2,1.58,1,,5,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,minio,GET,4KiB,128,20280.0,79.2,6.31,5,,23,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,minio,PUT,64KiB,1,484.0,30.3,2.06,2,,4,,,,yes,4.30
-1 node,speed (noglobe 0.2),ApacheBench,minio,PUT,64KiB,32,494.0,30.9,64.77,2,,495,,,,yes,4.40
-1 node,speed (noglobe 0.2),ApacheBench,minio,PUT,64KiB,128,469.0,29.3,273.09,165,,1232,,,,yes,4.37
-1 node,speed (noglobe 0.2),ApacheBench,minio,GET,64KiB,1,3462.0,216.4,0.29,0,,0,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,minio,GET,64KiB,32,16675.0,1042.2,1.92,2,,7,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,minio,GET,64KiB,128,16366.0,1022.9,7.82,6,,29,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,minio,PUT,1MiB,1,146.0,146.0,6.83,7,,12,,,,yes,6.31
-1 node,speed (noglobe 0.2),ApacheBench,minio,PUT,1MiB,32,313.0,313.0,102.10,102,,637,,,,yes,5.37
-1 node,speed (noglobe 0.2),ApacheBench,minio,PUT,1MiB,128,196.0,196.0,653.68,429,,1997,,,,yes,5.41
-1 node,speed (noglobe 0.2),ApacheBench,minio,GET,1MiB,1,1139.0,1139.0,0.88,1,,2,,,,yes,0.04
-1 node,speed (noglobe 0.2),ApacheBench,minio,GET,1MiB,32,2624.0,2624.0,12.20,6,,23,,,,yes,0.02
-1 node,speed (noglobe 0.2),ApacheBench,minio,GET,1MiB,128,5154.0,5154.0,24.84,24,,72,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,garage,PUT,4KiB,1,1094.0,4.3,0.91,1,,1,,,,yes,0.04
-1 node,speed (noglobe 0.2),ApacheBench,garage,PUT,4KiB,32,1856.0,7.3,17.24,17,,29,,,,yes,0.03
-1 node,speed (noglobe 0.2),ApacheBench,garage,PUT,4KiB,128,1038.0,4.1,123.30,121,,157,,,,yes,0.05
-1 node,speed (noglobe 0.2),ApacheBench,garage,GET,4KiB,1,1352.0,5.3,0.74,1,,1,,,,yes,0.04
-1 node,speed (noglobe 0.2),ApacheBench,garage,GET,4KiB,32,4353.0,17.0,7.35,7,,14,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,garage,GET,4KiB,128,4361.0,17.0,29.35,29,,56,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,garage,PUT,64KiB,1,925.0,57.8,1.08,1,,1,,,,yes,0.05
-1 node,speed (noglobe 0.2),ApacheBench,garage,PUT,64KiB,32,1558.0,97.4,20.54,20,,33,,,,yes,0.03
-1 node,speed (noglobe 0.2),ApacheBench,garage,PUT,64KiB,128,944.0,59.0,135.67,133,,166,,,,yes,0.05
-1 node,speed (noglobe 0.2),ApacheBench,garage,GET,64KiB,1,933.0,58.3,1.07,1,,1,,,,yes,0.05
-1 node,speed (noglobe 0.2),ApacheBench,garage,GET,64KiB,32,2647.0,165.4,12.09,12,,19,,,,yes,0.02
-1 node,speed (noglobe 0.2),ApacheBench,garage,GET,64KiB,128,2545.0,159.1,50.30,50,,1968,,,,yes,0.02
-1 node,speed (noglobe 0.2),ApacheBench,garage,PUT,1MiB,1,295.0,295.0,3.39,3,,4,,,,yes,0.16
-1 node,speed (noglobe 0.2),ApacheBench,garage,PUT,1MiB,32,486.0,486.0,65.89,64,,1974,,,,yes,0.10
-1 node,speed (noglobe 0.2),ApacheBench,garage,PUT,1MiB,128,404.0,404.0,316.70,296,,527,,,,yes,0.12
-1 node,speed (noglobe 0.2),ApacheBench,garage,GET,1MiB,1,372.0,372.0,2.69,3,,3,,,,yes,0.13
-1 node,speed (noglobe 0.2),ApacheBench,garage,GET,1MiB,32,955.0,955.0,33.52,33,,45,,,,yes,0.05
-1 node,speed (noglobe 0.2),ApacheBench,garage,GET,1MiB,128,926.0,926.0,138.18,137,,2054,,,,yes,0.05
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,PUT,4KiB,1,136.0,0.5,7.35,7,,13,,,,yes,23.36
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,PUT,4KiB,32,180.0,0.7,177.46,161,,451,,,,yes,15.53
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,PUT,4KiB,128,173.0,0.7,741.71,660,,946,,,,yes,17.16
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,GET,4KiB,1,1410.0,5.5,0.71,1,,1,,,,yes,0.03
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,GET,4KiB,32,4397.0,17.2,7.28,7,,14,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,GET,4KiB,128,4299.0,16.8,29.77,29,,46,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,PUT,64KiB,1,114.0,7.1,8.74,8,,15,,,,yes,23.45
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,PUT,64KiB,32,167.0,10.4,191.34,187,,459,,,,yes,15.88
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,PUT,64KiB,128,154.0,9.6,829.13,740,,1228,,,,yes,18.42
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,GET,64KiB,1,942.0,58.9,1.06,1,,1,,,,yes,0.05
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,GET,64KiB,32,2513.0,157.1,12.73,13,,20,,,,yes,0.02
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,GET,64KiB,128,2433.0,152.1,52.61,52,,1971,,,,yes,0.02
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,PUT,1MiB,1,101.0,101.0,9.91,9,,17,,,,yes,26.64
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,PUT,1MiB,32,158.0,158.0,202.87,186,,2152,,,,yes,15.80
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,PUT,1MiB,128,135.0,135.0,949.58,826,,1409,,,,yes,19.02
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,GET,1MiB,1,368.0,368.0,2.72,3,,3,,,,yes,0.13
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,GET,1MiB,32,929.0,929.0,34.43,34,,46,,,,yes,0.05
-1 node,speed (noglobe 0.2),ApacheBench,garage-fsync,GET,1MiB,128,906.0,906.0,141.29,140,,2065,,,,yes,0.05
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,PUT,4KiB,1,1148.0,4.5,0.87,1,,1,,,,yes,0.05
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,PUT,4KiB,32,5225.0,20.4,6.12,6,,14,,,,yes,0.02
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,PUT,4KiB,128,6223.0,24.3,20.57,19,,45,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,GET,4KiB,1,2308.0,9.0,0.43,0,,1,,,,yes,0.02
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,GET,4KiB,32,20407.0,79.7,1.57,1,,3,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,GET,4KiB,128,21800.0,85.2,5.87,6,,13,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,PUT,64KiB,1,633.0,39.6,1.58,2,,2,,,,yes,0.08
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,PUT,64KiB,32,2838.0,177.4,11.28,11,,23,,,,yes,0.02
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,PUT,64KiB,128,4353.0,272.1,29.41,40,,94,,,,yes,0.02
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,GET,64KiB,1,2134.0,133.4,0.47,0,,1,,,,yes,0.02
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,GET,64KiB,32,10972.0,685.8,2.92,2,,4,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,GET,64KiB,128,19680.0,1230.0,6.50,6,,15,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,PUT,1MiB,1,80.0,80.0,12.45,12,,15,,,,yes,0.58
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,PUT,1MiB,32,314.0,314.0,101.87,86,,2006,,,,yes,0.16
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,PUT,1MiB,128,291.0,291.0,440.23,344,,1164,,,,yes,0.16
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,GET,1MiB,1,949.0,949.0,1.05,1,,1,,,,yes,0.05
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,GET,1MiB,32,7270.0,7270.0,4.40,4,,11,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs,GET,1MiB,128,6479.0,6479.0,19.75,17,,40,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,PUT,4KiB,1,199.0,0.8,5.04,5,,7,,,,yes,6.25
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,PUT,4KiB,32,866.0,3.4,36.94,37,,46,,,,yes,3.74
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,PUT,4KiB,128,1120.0,4.4,114.23,103,,2064,,,,yes,3.92
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,GET,4KiB,1,2367.0,9.2,0.42,0,,1,,,,yes,0.02
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,GET,4KiB,32,20785.0,81.2,1.54,1,,3,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,GET,4KiB,128,21993.0,85.9,5.82,6,,13,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,PUT,64KiB,1,101.0,6.3,9.93,5,,7,,,,yes,6.48
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,PUT,64KiB,32,1011.0,63.2,31.67,31,,47,,,,yes,3.70
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,PUT,64KiB,128,619.0,38.7,206.68,209,,2113,,,,yes,3.69
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,GET,64KiB,1,2157.0,134.8,0.46,0,,1,,,,yes,0.02
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,GET,64KiB,32,18630.0,1164.4,1.72,2,,4,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,GET,64KiB,128,19548.0,1221.8,6.55,6,,15,,,,yes,0.00
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,PUT,1MiB,1,70.0,70.0,14.19,14,,16,,,,yes,6.69
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,PUT,1MiB,32,257.0,257.0,124.38,104,,341,,,,yes,5.50
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,PUT,1MiB,128,246.0,246.0,520.35,419,,2789,,,,yes,5.20
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,GET,1MiB,1,934.0,934.0,1.07,1,,1,,,,yes,0.05
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,GET,1MiB,32,7268.0,7268.0,4.40,4,,13,,,,yes,0.01
-1 node,speed (noglobe 0.2),ApacheBench,seaweedfs-fsync,GET,1MiB,128,6913.0,6913.0,18.52,18,,37,,,,yes,0.01
+1 node,"reads from 100,000 objects",s3-load,noglobe,GET,4KiB,64,142660.8,557.3,0.45,0.43,0.72,0.92,3,0.00,,yes,
+1 node,"reads from 100,000 objects",s3-load,noglobe,GET,4KiB,512,140344.7,548.2,3.65,3.47,5.59,7.12,19,0.00,,yes,
+4 nodes,speed,s3-load,noglobe,PUT,4KiB,32,5728.5,22.4,5.57,4.35,12.27,20.73,44,0.00,,yes,
+4 nodes,speed,s3-load,noglobe,PUT,4KiB,256,15046.0,58.8,17.01,16.20,26.52,35.59,110,0.00,,yes,
+4 nodes,speed,s3-load,noglobe,GET,4KiB,32,52195.4,203.9,0.61,0.64,0.87,0.99,10,0.00,,yes,
+4 nodes,speed,s3-load,noglobe,GET,4KiB,256,111605.1,436.0,2.29,2.29,3.40,3.70,7,0.00,,yes,
+4 nodes,speed,s3-load,noglobe,PUT,64KiB,32,1646.3,102.9,19.43,16.68,35.43,83.08,115,0.00,,yes,
+4 nodes,speed,s3-load,noglobe,PUT,64KiB,256,3080.4,192.5,82.98,67.24,161.27,203.09,232,0.00,,yes,
+4 nodes,speed,s3-load,noglobe,GET,64KiB,32,33453.9,2090.9,0.96,0.89,1.36,4.03,44,0.00,,yes,
+4 nodes,speed,s3-load,noglobe,GET,64KiB,256,54796.6,3424.8,4.68,4.58,6.80,9.36,29,0.00,,yes,
+4 nodes,speed,s3-load,noglobe,PUT,1MiB,32,301.4,301.4,104.98,68.00,295.33,340.90,408,0.00,,yes,
+4 nodes,speed,s3-load,noglobe,PUT,1MiB,256,263.3,263.3,852.97,833.20,1179.53,1375.52,1544,0.00,,yes,
+4 nodes,speed,s3-load,noglobe,GET,1MiB,32,6317.0,6317.0,5.07,4.81,8.08,11.16,28,0.00,,yes,
+4 nodes,speed,s3-load,noglobe,GET,1MiB,256,7438.5,7438.5,34.38,34.08,48.85,57.59,77,0.00,,yes,
+4 nodes,speed,s3-load,noglobe,PUT,16MiB,16,32.1,514.2,476.77,478.58,540.36,570.88,584,0.00,,yes,
+4 nodes,speed,s3-load,noglobe,GET,16MiB,16,269.5,4312.5,59.32,55.00,99.72,154.75,223,0.00,,yes,
+4 nodes,one node killed,s3-load,noglobe,MIXED,64KiB,64,3578.0,223.6,17.85,5.46,59.70,171.83,325,0.04,connection broken: 16,yes,
+1 node,speed,ApacheBench,noglobe,PUT,4KiB,1,4110.0,16.1,0.24,0,,0,,,,yes,1.01
+1 node,speed,ApacheBench,noglobe,PUT,4KiB,32,8492.0,33.2,3.77,4,,7,,,,yes,0.13
+1 node,speed,ApacheBench,noglobe,PUT,4KiB,128,29195.0,114.0,4.38,5,,12,,,,yes,0.04
+1 node,speed,ApacheBench,noglobe,GET,4KiB,1,15552.0,60.8,0.06,0,,0,,,,yes,0.00
+1 node,speed,ApacheBench,noglobe,GET,4KiB,32,139851.0,546.3,0.23,0,,0,,,,yes,0.00
+1 node,speed,ApacheBench,noglobe,GET,4KiB,128,157798.0,616.4,0.81,1,,2,,,,yes,0.00
+1 node,speed,ApacheBench,noglobe,PUT,64KiB,1,1917.0,119.8,0.52,0,,3,,,,yes,3.05
+1 node,speed,ApacheBench,noglobe,PUT,64KiB,32,6514.0,407.1,4.91,5,,11,,,,yes,0.39
+1 node,speed,ApacheBench,noglobe,PUT,64KiB,128,9740.0,608.8,13.14,13,,33,,,,yes,0.11
+1 node,speed,ApacheBench,noglobe,GET,64KiB,1,14102.0,881.4,0.07,0,,0,,,,yes,0.00
+1 node,speed,ApacheBench,noglobe,GET,64KiB,32,100146.0,6259.1,0.32,0,,0,,,,yes,0.00
+1 node,speed,ApacheBench,noglobe,GET,64KiB,128,101844.0,6365.3,1.26,1,,2,,,,yes,0.00
+1 node,speed,ApacheBench,noglobe,PUT,1MiB,1,316.0,316.0,3.17,3,,7,,,,yes,4.20
+1 node,speed,ApacheBench,noglobe,PUT,1MiB,32,1195.0,1195.0,26.78,25,,59,,,,yes,0.52
+1 node,speed,ApacheBench,noglobe,PUT,1MiB,128,1699.0,1699.0,75.35,68,,2309,,,,yes,0.22
+1 node,speed,ApacheBench,noglobe,GET,1MiB,1,3333.0,3333.0,0.30,0,,0,,,,yes,0.01
+1 node,speed,ApacheBench,noglobe,GET,1MiB,32,10818.0,10818.0,2.96,2,,5,,,,yes,0.00
+1 node,speed,ApacheBench,noglobe,GET,1MiB,128,10914.0,10914.0,11.73,11,,23,,,,yes,0.00

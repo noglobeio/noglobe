@@ -24,7 +24,7 @@ export function FileIcon({ kind, className }: { kind: PreviewKind | null; classN
   return <I className={className} />;
 }
 
-export function ObjectPanel({ bucket, objects, open, onOpen, onClose, onChanged }: { bucket: BucketDetail; objects: ObjectEntry[]; open: ObjectEntry; onOpen: (o: ObjectEntry) => void; onClose: () => void; onChanged: () => void }) {
+export function ObjectPanel({ bucket, objects, open, onOpen, onClose, onChanged, onShare }: { bucket: BucketDetail; objects: ObjectEntry[]; open: ObjectEntry; onOpen: (o: ObjectEntry) => void; onClose: () => void; onChanged: () => void; onShare?: (key: string) => void }) {
   const { data, error } = useData(() => buckets.object(bucket.name, open.key), [bucket.name, open.key]);
   const i = objects.findIndex((o) => o.key === open.key);
   const prev = objects[i - 1];
@@ -51,6 +51,7 @@ export function ObjectPanel({ bucket, objects, open, onOpen, onClose, onChanged 
         <>
           <Button variant="ghost" size="sm" iconOnly label="Previous object" disabled={!prev} icon={<Icon.ChevronLeft />} onClick={() => prev && onOpen(prev)} />
           <Button variant="ghost" size="sm" iconOnly label="Next object" disabled={!next} icon={<Icon.ChevronRight />} onClick={() => next && onOpen(next)} />
+          {onShare ? <Button variant="ghost" size="sm" iconOnly label="Share" icon={<Icon.ExternalLink />} onClick={() => onShare(open.key)} /> : null}
           {bucket.can.download ? <DownloadLink url={buckets.downloadUrl(bucket.name, open.key)} label="Download" /> : null}
         </>
       }
@@ -107,6 +108,7 @@ function Properties({ o }: { o: ObjectInfo }) {
           ["Size", `${bytes(o.size)} (${count(o.size)} bytes)`],
           ["Modified", dateTime(o.modified)],
           ["Type", o.content_type ?? "Not set"],
+          ["Access", o.public_by === null ? "Private" : o.public_by === o.key ? "Public" : o.public_by === "" ? "Public, like the whole bucket" : `Public, like the folder ${o.public_by}`],
           ["Encryption", o.customer_key ? "AES-256-GCM on disk, with a key of the client" : o.encrypted ? "AES-256-GCM on disk" : "Not encrypted on disk"],
           ["ETag", <code>{o.etag}</code>],
           ...o.checksums.map((c): [string, ReactNode] => [`Checksum ${c.algorithm}`, <code>{c.value}</code>]),

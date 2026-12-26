@@ -305,6 +305,11 @@ pub fn apply_command(
             for s in Setting::ALL {
                 del(&mut kv, &keys::bucket_setting(name, s))?;
             }
+            // A new bucket of this name must not be public because of the old.
+            let shares = keys::join2(keys::SHARE, name.as_str().as_bytes(), b"");
+            let end = keys::prefix_end(&shares);
+            kv.retain_in(shares.as_slice()..end.as_slice(), |_, _| false)
+                .map_err(store_err)?;
             Ok(Ok(Outcome::Done))
         }
         Command::BeginIntent {
@@ -500,6 +505,14 @@ pub fn apply_command(
                 del(kv, &keys::lifecycle(bucket))?;
             }
             events::set_routes(kv, bucket, *setting, routes)?;
+            Ok(Ok(Outcome::Done))
+        }),
+        Command::SetShare { bucket, id, value } => with_bucket(&mut kv, bucket, |kv, _| {
+            let key = keys::join2(keys::SHARE, bucket.as_str().as_bytes(), id.as_bytes());
+            match value {
+                Some(v) => put(kv, &key, v)?,
+                None => _ = del(kv, &key)?,
+            }
             Ok(Ok(Outcome::Done))
         }),
         Command::SetServerSetting { name, value } => {

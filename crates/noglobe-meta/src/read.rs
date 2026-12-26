@@ -321,6 +321,26 @@ impl ReadView {
         self.get(&keys::bucket_setting(b, s))
     }
 
+    pub fn share(&self, b: &BucketName, id: &str) -> io::Result<Option<String>> {
+        self.get(&keys::join2(
+            keys::SHARE,
+            b.as_str().as_bytes(),
+            id.as_bytes(),
+        ))
+    }
+
+    /// What is shared of a bucket and has an id that begins with `prefix`, by
+    /// the rest of the id.
+    pub fn shares(
+        &self,
+        b: &BucketName,
+        prefix: &str,
+        limit: usize,
+    ) -> io::Result<Vec<(String, String)>> {
+        let prefix = keys::join2(keys::SHARE, b.as_str().as_bytes(), prefix.as_bytes());
+        self.scan_keys(&prefix, limit, |k| String::from_utf8(k.to_vec()).ok())
+    }
+
     /// JSON of a setting of the whole deployment.
     pub fn server_setting(&self, name: &str) -> io::Result<Option<String>> {
         self.get(&keys::join(keys::SERVER_SETTING, name.as_bytes()))

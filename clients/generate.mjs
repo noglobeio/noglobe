@@ -16,6 +16,7 @@ const NAMES = {
   "GET /buckets/{bucket}/policy": "getBucketPolicy", "PUT /buckets/{bucket}/policy": "putBucketPolicy", "DELETE /buckets/{bucket}/policy": "deleteBucketPolicy",
   "GET /buckets/{bucket}/objects": "listObjects", "GET /buckets/{bucket}/object": "getObjectDetails", "PUT /buckets/{bucket}/object": "putObject",
   "GET /buckets/{bucket}/download": "getObject", "POST /buckets/{bucket}/delete": "deleteObjects",
+  "GET /buckets/{bucket}/sharing": "getSharing", "PUT /buckets/{bucket}/sharing/public": "setPublic", "POST /buckets/{bucket}/sharing/links": "createLink", "DELETE /buckets/{bucket}/sharing/links": "endLink",
   "GET /buckets/{bucket}/uploads": "listUploads", "POST /buckets/{bucket}/uploads": "beginUpload", "PUT /buckets/{bucket}/uploads/part": "uploadPart", "POST /buckets/{bucket}/uploads/complete": "completeUpload", "DELETE /buckets/{bucket}/uploads": "abortUpload",
   "PUT /buckets/{bucket}/versioning": "setBucketVersioning", "PUT /buckets/{bucket}/encryption": "setBucketEncryption", "PUT /buckets/{bucket}/object-lock": "setBucketObjectLock",
   "GET /buckets/{bucket}/lifecycle": "getBucketLifecycle", "PUT /buckets/{bucket}/lifecycle": "putBucketLifecycle",

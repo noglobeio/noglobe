@@ -35,9 +35,10 @@ async fn admin(state: &AppState, req: Request, action: &str) -> ApiResult<Authed
 async fn overview(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
     admin(&state, req, "iam:ListUsers").await?;
     let now = state.clock.now();
-    let (users, keys, sessions, providers, linked) = state
+    let sharing = state.config.s3.sharing;
+    let (users, keys, sessions, providers, linked, public) = state
         .meta
-        .read(|v| {
+        .read(move |v| {
             let users = v.users()?;
             let (mut keys, mut sessions) = (Vec::new(), Vec::new());
             for u in &users {
@@ -49,7 +50,14 @@ async fn overview(State(state): State<Arc<AppState>>, req: Request) -> ApiResult
                 .into_iter()
                 .map(|e| e.user)
                 .collect();
-            Ok((users, keys, sessions, v.identity_providers()?, linked))
+            let mut public = Vec::new();
+            for b in v.buckets()?.into_iter().filter(|_| sharing) {
+                if let Some(e) = crate::s3::sharing::exposure(v, &b.name)? {
+                    public.push(json!({"bucket": b.name.as_str(), "all": e == "all"}));
+                }
+            }
+            let providers = v.identity_providers()?;
+            Ok((users, keys, sessions, providers, linked, public))
         })
         .await?;
     let names = |f: &dyn Fn(&&UserRecord) -> bool| -> Vec<&str> {
@@ -88,6 +96,7 @@ async fn overview(State(state): State<Arc<AppState>>, req: Request) -> ApiResult
             "total": providers.len(),
             "enabled": providers.iter().filter(|p| p.enabled).count(),
         },
+        "public": public,
         "transport": {
             "tls": state.config.s3.tls_cert_file.is_some(),
             "proxied": state.config.auth.console_without_tls,

@@ -59,6 +59,7 @@ pub fn routes() -> Router<Arc<AppState>> {
             post(complete_upload),
         )
         .merge(crate::bucket_settings_api::routes())
+        .merge(crate::sharing_api::routes())
 }
 
 /// Session, permissions and query of one console request.
@@ -171,7 +172,7 @@ pub(crate) fn arn(b: &BucketName) -> String {
     format!("arn:noglobe:s3:::{b}")
 }
 
-fn bucket_name(s: &str) -> ApiResult<BucketName> {
+pub(crate) fn bucket_name(s: &str) -> ApiResult<BucketName> {
     BucketName::new(s).map_err(|e| ApiError::bad_request(e.to_string()))
 }
 
@@ -198,7 +199,8 @@ async fn list(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
                 .map(|b| {
                     let usage = v.bucket_usage(&b.name)?;
                     let policy = v.bucket_policy(&b.name)?.is_some();
-                    Ok((b, usage, policy))
+                    let public = s3::sharing::exposure(v, &b.name)?;
+                    Ok((b, usage, policy, public))
                 })
                 .collect::<std::io::Result<Vec<_>>>()
         })
@@ -207,7 +209,7 @@ async fn list(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
         .may(None, "ListAllMyBuckets", "arn:noglobe:s3:::*")
         .await?;
     let mut list = Vec::new();
-    for (b, usage, policy) in all {
+    for (b, usage, policy, public) in all {
         if see_all || c.may(Some(&b.name), "ListBucket", &arn(&b.name)).await? {
             list.push(json!({
                 "name": b.name.as_str(),
@@ -215,6 +217,7 @@ async fn list(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
                 "objects": usage.objects,
                 "bytes": usage.bytes,
                 "has_policy": policy,
+                "public": public.filter(|_| state.config.s3.sharing),
             }));
         }
     }
@@ -270,13 +273,14 @@ async fn detail(
     let b = c.bucket(&name, "ListBucket").await?;
     let rec = s3::bucket(&state, &b).await?;
     let n = b.clone();
-    let (usage, policy, uploads) = state
+    let (usage, policy, uploads, public) = state
         .meta
         .read(move |v| {
             Ok((
                 v.bucket_usage(&n)?,
                 v.bucket_policy(&n)?.is_some(),
                 v.uploads(&n, "", None, 1000)?.len(),
+                s3::sharing::exposure(v, &n)?,
             ))
         })
         .await?;
@@ -309,6 +313,8 @@ async fn detail(
         "bytes": usage.bytes,
         "has_policy": policy,
         "uploads": uploads,
+        "public": public.filter(|_| state.config.s3.sharing),
+        "sharing": state.config.s3.sharing,
         "durability": durability(rec.default_policy),
         "durability_large": durability(large),
         "region": state.config.s3.region,
@@ -388,9 +394,21 @@ async fn list_objects(
         .with("s3:max-keys", "200");
     let b = c.bucket(&name, "ListBucket").await?;
     let after = c.arg("after");
-    let page = state
+    let sharing = state.config.s3.sharing;
+    let (page, public) = state
         .meta
-        .read(move |v| v.list_page(&b, &prefix, Some("/"), after.as_deref(), 200))
+        .read(move |v| {
+            let page = v.list_page(&b, &prefix, Some("/"), after.as_deref(), 200)?;
+            let mut public = std::collections::HashSet::new();
+            if sharing && s3::sharing::exposure(v, &b)?.is_some() {
+                for name in page.entries.iter().map(ListEntry::name) {
+                    if s3::sharing::public_by(v, &b, name)?.is_some() {
+                        public.insert(name.to_string());
+                    }
+                }
+            }
+            Ok((page, public))
+        })
         .await?;
     let next = page
         .entries
@@ -401,13 +419,16 @@ async fn list_objects(
         .entries
         .iter()
         .filter_map(|e| match e {
-            ListEntry::Prefix(p) => Some(json!({"prefix": p})),
+            ListEntry::Prefix(p) => {
+                Some(json!({"prefix": p, "public": public.contains(p.as_str())}))
+            }
             ListEntry::Object(o) => match &o.version.body {
                 VersionBody::Data(d) => Some(json!({
                     "key": o.key.as_str(),
                     "size": d.size(),
                     "modified": ts(o.version.created_at),
                     "preview": preview::of(o.key.as_str(), d).map(|p| p.kind),
+                    "public": public.contains(o.key.as_str()),
                 })),
                 VersionBody::DeleteMarker => None,
             },
@@ -443,6 +464,13 @@ async fn head(
         .await?
         .then(|| noglobe_s3::tagging::of(&d));
     let may_tag = c.may(Some(&b), "PutObjectTagging", &mine).await?;
+    let (bucket, key) = (b.clone(), k.clone());
+    let public = state
+        .meta
+        .read(move |v| s3::sharing::public_by(v, &bucket, key.as_str()))
+        .await?
+        .filter(|_| state.config.s3.sharing);
+    let may_publish = crate::sharing_api::may_publish(&c, &b, k.as_str()).await?;
     ok(json!({
         "key": k.as_str(),
         "size": d.size(),
@@ -456,6 +484,11 @@ async fn head(
         "metadata": d.user_metadata,
         "tags": tags,
         "may_tag": may_tag,
+        // The path that makes it public: its own, a folder's, or the empty
+        // one of the bucket.
+        "public_by": public,
+        "may_publish": may_publish,
+        "address": s3::sharing::address(&b, k.as_str()),
         "checksums": sums,
         "parts": d.manifest.parts.len(),
         "chunks": d.manifest.parts.iter().map(|p| p.chunks.len()).sum::<usize>(),

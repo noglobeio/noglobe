@@ -11,6 +11,8 @@ The first public release.
 **New**
 
 - Tags for buckets and objects, which lifecycle rules can select by
+- Sharing: links that end by themselves, and public files, folders or buckets. Everything
+  stays private until somebody shares it, and one setting switches it off
 - CORS for web pages that talk to buckets directly
 - Notifications: signed web hooks when objects are created or deleted
 - Replication of buckets to a second site, another noglobe or a different S3 server
@@ -26,6 +28,8 @@ The first public release.
 
 **Safer**
 
+- After a change of the master key, new access keys and two-factor secrets are sealed with
+  the new key. Until now they were still sealed with the oldest one
 - A full disk no longer stops the server: uploads are refused with `507 InsufficientStorage`
   while there is still room to delete
 - Nobody can hand out or take over administrative rights that they lack. Before, an

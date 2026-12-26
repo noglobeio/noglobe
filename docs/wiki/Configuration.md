@@ -57,6 +57,8 @@ refuse `/_noglobe/`. No S3 request uses that path.
 | `listen` | `127.0.0.1:9000` | Address of the S3 API and the console |
 | `region` | `us-east-1` | Region name that clients sign with |
 | `tls_cert_file`, `tls_key_file` | none | PEM certificate chain and private key. With both set, the port speaks HTTPS only |
+| `public_url` | none | Address in links to objects, for example `https://s3.example.com`. Without it, the one the console was opened at |
+| `sharing` | `true` | May objects be [made public or shared with links](Buckets-and-objects.md#sharing)? `false` also closes what is open already |
 
 ## TLS
 
@@ -200,7 +202,7 @@ server {                                   # the web console and its API
 ```
 
 In `noglobe.toml`, set `public_url = "https://console.example.com"` under `[auth]` for single
-sign-on. For several nodes, name them in an `upstream` block and use that in `proxy_pass`.
+sign-on, and `public_url = "https://s3.example.com"` under `[s3]` for links to files. For several nodes, name them in an `upstream` block and use that in `proxy_pass`.
 
 noglobe does not trust `X-Forwarded-For`. Behind a proxy, `aws:SourceIp` in
 policies and the per-address sign-in limit see the proxy's address.

@@ -86,6 +86,14 @@ pub struct Identity {
     pub master_keys: Vec<MasterKey>,
 }
 
+impl Identity {
+    /// The key new secrets are sealed with; the others only open old ones.
+    #[must_use]
+    pub fn active_key(&self) -> Option<&MasterKey> {
+        self.master_keys.last()
+    }
+}
+
 /// Check bootstrap state and load the master key, verifying it is the key
 /// this cluster was bootstrapped with.
 pub async fn load(config: &Config, group: &MetaGroup) -> anyhow::Result<Identity> {

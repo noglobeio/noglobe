@@ -8,6 +8,7 @@ import { Alert, Art, Badge, Breadcrumbs, Button, Card, Checkbox, ConfirmDialog, 
 import { Deleted, Lifecycle, Settings } from "./BucketSettings";
 import { Forwarding } from "./Forwarding";
 import { Browser, Uploads } from "./Objects";
+import { SharingTab } from "./Sharing";
 
 const page = (name: string) => `/buckets/${encodeURIComponent(name)}`;
 
@@ -53,7 +54,11 @@ export function Buckets() {
                         </div>,
                         count(b.objects),
                         bytes(b.bytes),
-                        b.has_policy ? <Badge tone="info">Bucket policy</Badge> : <span className="muted">User policies only</span>,
+                        <div className="row">
+                          {b.public ? <Badge tone="warning">{b.public === "all" ? "Public" : "Partly public"}</Badge> : null}
+                          {b.has_policy ? <Badge tone="info">Bucket policy</Badge> : null}
+                          {b.public || b.has_policy ? null : <span className="muted">User policies only</span>}
+                        </div>,
                         <span title={dateTime(b.created_at)}>{relative(b.created_at)}</span>,
                       ],
                     }))}
@@ -142,6 +147,7 @@ export function BucketPage({ name }: { name: string }) {
               title={b.name}
               badges={
                 <>
+                  {b.public ? <Badge tone="warning">{b.public === "all" ? "Public" : "Partly public"}</Badge> : null}
                   {b.versioning === "enabled" ? <Badge tone="info">Versioning</Badge> : null}
                   {b.object_lock ? <Badge tone="info">Object lock</Badge> : null}
                   {b.encryption.enabled ? <Badge tone="info">Encrypted</Badge> : null}
@@ -157,6 +163,7 @@ export function BucketPage({ name }: { name: string }) {
               options={[
                 { value: "objects", label: "Objects" },
                 ...(b.can.list_uploads ? [{ value: "uploads", label: b.uploads ? `Unfinished uploads (${count(b.uploads)})` : "Unfinished uploads" }] : []),
+                ...(b.sharing || b.public ? [{ value: "sharing", label: "Sharing" }] : []),
                 ...(b.can.read_policy ? [{ value: "policy", label: "Access policy" }] : []),
                 ...(b.versioning !== "off" && b.can.list_versions ? [{ value: "deleted", label: "Deleted objects" }] : []),
                 ...(b.can.read_lifecycle ? [{ value: "lifecycle", label: "Lifecycle" }] : []),
@@ -166,6 +173,7 @@ export function BucketPage({ name }: { name: string }) {
             />
             {tab === "objects" ? <Browser bucket={b} onChanged={() => void reload()} /> : null}
             {tab === "uploads" ? <Uploads bucket={b.name} onChanged={() => void reload()} /> : null}
+            {tab === "sharing" ? <SharingTab bucket={b} onChanged={() => void reload()} /> : null}
             {tab === "policy" ? <PolicyTab bucket={b} onChanged={() => void reload()} /> : null}
             {tab === "deleted" ? <Deleted bucket={b} onChanged={() => void reload()} /> : null}
             {tab === "lifecycle" ? <Lifecycle bucket={b} /> : null}
@@ -250,7 +258,7 @@ function PolicyForm({ bucket, saved, onChanged }: { bucket: BucketDetail; saved:
             <li>
               <code>Principal</code> names who it applies to, e.g. <code>arn:noglobe:iam:::user/alice</code>. <code>"*"</code> means every signed-in user.
             </li>
-            <li>Anonymous access is not available: every request must be signed.</li>
+            <li>People without an account read only what is made public or shared with a link, under Sharing. A Deny for <code>"*"</code> applies to them too.</li>
             <li>The root user is never locked out.</li>
           </ul>
           {edit ? (

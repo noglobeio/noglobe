@@ -47,6 +47,7 @@ pub const S3: &[&str] = &[
     "PutEncryptionConfiguration",
     "PutLifecycleConfiguration",
     "PutObject",
+    "PutObjectAcl",
     "PutObjectLegalHold",
     "PutObjectRetention",
     "PutObjectTagging",

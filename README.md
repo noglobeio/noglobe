@@ -75,7 +75,7 @@ Three nodes, also on one computer to try it: [cluster](docs/wiki/Cluster.md).
 | **Access control** | Users, groups, service accounts and JSON policies in the AWS format, a policy simulator, OpenID Connect, two-factor sign-in, an audit log. [Users and policies](docs/wiki/Users-and-policies.md) |
 | **Encryption** | TLS 1.3 with a post-quantum key exchange, mutual TLS between nodes, AES-256 on disk, keys of the client (SSE-C), a KMS for the master key. [Security](docs/wiki/Security.md) |
 | **Connections** | Signed web hooks when objects change, replication to a second site. [Notifications and replication](docs/wiki/Notifications-and-replication.md) |
-| **Web console** | Files with previews, users, policies, security findings, state of the cluster. Same program, same port. [Console](docs/wiki/Console.md) |
+| **Web console** | Files with previews, links to share them, users, policies, security findings, state of the cluster. Same program, same port. [Console](docs/wiki/Console.md) |
 | **Operation** | Prometheus metrics, health checks, one configuration file. [Monitoring](docs/wiki/Monitoring.md) |
 
 ## Speed
@@ -83,6 +83,18 @@ Three nodes, also on one computer to try it: [cluster](docs/wiki/Cluster.md).
 One server with 4 CPUs and 4 GiB of memory, 32 parallel requests (8 for 16 MiB):
 
 <!-- table:readme -->
+
+|  | Requests/s | MiB/s | Mean ms | p99 ms |
+|---|---:|---:|---:|---:|
+| PUT 4 KiB | **16,862** | 65.9 | 2.4 | 6.7 |
+| GET 4 KiB | **74,575** | 291 | 0.51 | 1.9 |
+| PUT 64 KiB | **6,306** | 394 | 6.7 | 16 |
+| GET 64 KiB | **65,306** | 4,082 | 0.59 | 1.8 |
+| PUT 1 MiB | **1,168** | 1,168 | 34.8 | 83.7 |
+| GET 1 MiB | **9,588** | 9,588 | 4.3 | 7.4 |
+| PUT 16 MiB | **80.1** | 1,282 | 96.6 | 225 |
+| GET 16 MiB | **768** | 12,282 | 9.7 | 16.6 |
+
 <!-- end -->
 
 Every write is flushed to disk before it is confirmed. Measured by us on a laptop:

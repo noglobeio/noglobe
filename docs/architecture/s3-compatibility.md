@@ -11,7 +11,8 @@ Principles:
   got it.
 - Errors have S3's codes, status and XML, because SDKs decide by them whether to
   try again.
-- Deviations are deliberate and documented: no anonymous access, keys without
+- Deviations are deliberate and documented: no anonymous access except
+  for reading what was made public ([ADR-025](../adr/ADR-025-sharing.md)), keys without
   U+0000, `AccessDenied` instead of `NoSuchKey` for callers who may not list.
 
 Tested with `crates/noglobe-server/tests/s3.rs` and with the AWS CLI,

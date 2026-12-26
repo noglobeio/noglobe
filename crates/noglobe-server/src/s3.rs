@@ -1,7 +1,8 @@
 //! The S3 API: authentication, authorization and one handler per operation.
 //!
-//! Every request must be signed (Signature V4, header or presigned URL);
-//! anonymous requests are refused. Operations and request headers that are
+//! Every request must be signed (Signature V4, header or presigned URL),
+//! except for reading what was made public or is opened with a link
+//! ([`sharing`]). Operations and request headers that are
 //! not implemented are answered with `NotImplemented` instead of being
 //! ignored, because silently dropping, say, an encryption header would
 //! mislead the client. See docs/architecture/s3-compatibility.md.
@@ -59,9 +60,11 @@ use crate::state::AppState;
 use zeroize::Zeroizing;
 
 pub(crate) mod forward;
+pub(crate) mod sharing;
 pub(crate) mod tags;
 pub(crate) mod versions;
 
+use sharing::By;
 use versions::{load_version, parse_version, version_name};
 
 type Failure = noglobe_s3::S3Error;
@@ -116,6 +119,7 @@ async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
     }
     let request_id = Uuid::now_v7().simple().to_string();
     let origin = req.headers().get(header::ORIGIN).cloned();
+    let visitor = is_visitor(&method, &uri, req.headers());
     let work = async {
         if req.method() != Method::OPTIONS {
             return dispatch(&state, req).await;
@@ -128,14 +132,19 @@ async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
         Err(e) => {
             tracing::debug!(%method, path = uri.path(), %request_id, code = e.code.as_str(), "S3 request failed");
             let headers = e.headers.clone();
-            let mut r = S3Error {
-                status: status(&e),
-                code: e.code.as_str(),
-                message: e.message,
-                resource: uri.path().to_owned(),
-                request_id: request_id.clone(),
-            }
-            .into_response_for(&method);
+            let shared = uri.query().is_some_and(|q| q.contains("share="));
+            let page = Some(()).filter(|()| visitor);
+            let page = page.and_then(|()| visitor_page(&e, shared));
+            let mut r = page.unwrap_or_else(|| {
+                S3Error {
+                    status: status(&e),
+                    code: e.code.as_str(),
+                    message: e.message,
+                    resource: uri.path().to_owned(),
+                    request_id: request_id.clone(),
+                }
+                .into_response_for(&method)
+            });
             for (k, v) in headers {
                 put_header(r.headers_mut(), k, &v);
             }
@@ -189,7 +198,9 @@ struct Call {
     headers: HeaderMap,
     query: Query,
     signed: Signed,
-    signer: ChunkSigner,
+    /// None if there is no signature.
+    signer: Option<ChunkSigner>,
+    by: By,
     /// Is the connection encrypted, or does it stay on this machine?
     private: bool,
 }
@@ -231,12 +242,14 @@ async fn authenticate(
         headers: &list,
     };
     let now = state.clock.now();
-    let auth = Auth::parse(
+    let Some(auth) = Auth::parse(
         &signed,
         &state.config.s3.region,
         now.0.div_euclid(1_000_000_000),
     )?
-    .ok_or_else(|| Failure::new(Code::AccessDenied, "anonymous access is not allowed"))?;
+    else {
+        return sharing::visitor(state, method, target, headers, query, ip).await;
+    };
     let id = auth.access_key.clone();
     let found = state
         .meta
@@ -267,16 +280,7 @@ async fn authenticate(
             "the access key or its owner is disabled",
         ));
     }
-    let mut context = crate::auth::request_context(state, &user.name, ip, false);
-    for (name, key) in [
-        ("user-agent", "aws:UserAgent"),
-        ("referer", "aws:Referer"),
-        (ENCRYPTED, "s3:x-amz-server-side-encryption"),
-    ] {
-        if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
-            context = context.with(key, v);
-        }
-    }
+    let mut context = describe_client(state, &user.name, ip, &headers);
     if let Some(t) = headers.get(TAGGING).and_then(|t| t.to_str().ok()) {
         context = tags::with_tags(context, &tagging::from_query(t)?);
     }
@@ -288,9 +292,34 @@ async fn authenticate(
         headers,
         query,
         signed: auth.payload,
-        signer,
-        private: state.config.s3.tls_cert_file.is_some() || ip.is_some_and(|i| i.is_loopback()),
+        signer: Some(signer),
+        by: By::Signature,
+        private: is_private(state, ip),
     })
+}
+
+/// What policies can ask about a request.
+fn describe_client(
+    state: &AppState,
+    user: &str,
+    ip: Option<IpAddr>,
+    headers: &HeaderMap,
+) -> Context {
+    let mut context = crate::auth::request_context(state, user, ip, false);
+    for (name, key) in [
+        ("user-agent", "aws:UserAgent"),
+        ("referer", "aws:Referer"),
+        (ENCRYPTED, "s3:x-amz-server-side-encryption"),
+    ] {
+        if let Some(v) = headers.get(name).and_then(|v| v.to_str().ok()) {
+            context = context.with(key, v);
+        }
+    }
+    context
+}
+
+fn is_private(state: &AppState, ip: Option<IpAddr>) -> bool {
+    state.config.s3.tls_cert_file.is_some() || ip.is_some_and(|i| i.is_loopback())
 }
 
 fn bucket_arn(b: &BucketName) -> String {
@@ -307,6 +336,14 @@ impl Call {
     }
 
     async fn may(&self, bucket: Option<&BucketName>, action: &str, arn: &str) -> Outcome<bool> {
+        if self.by == By::Everybody {
+            // That the path is public has been checked.
+            let Some(b) = bucket.filter(|_| action == "GetObject") else {
+                return Ok(false);
+            };
+            let denied = crate::auth::denied_to_everybody(&self.state, b, arn, &self.context);
+            return Ok(!denied.await?);
+        }
         Ok(crate::auth::allowed_s3(
             &self.state,
             &self.user,
@@ -345,6 +382,9 @@ impl Call {
 
     /// Hide whether a key exists from callers who may not list the bucket.
     async fn missing_key(&self, b: &BucketName) -> Failure {
+        if self.by != By::Signature {
+            return Code::NoSuchKey.into();
+        }
         match self.may(Some(b), "ListBucket", &bucket_arn(b)).await {
             Ok(true) => Code::NoSuchKey.into(),
             Ok(false) => Code::AccessDenied.into(),
@@ -408,6 +448,7 @@ impl Call {
             query: Query::default(),
             signed: Signed::Unsigned,
             signer: self.signer.clone(),
+            by: self.by,
             private: false,
         }
     }
@@ -439,7 +480,7 @@ impl Call {
             Signed::Sha256(d) => sha256 = Some(*d),
             Signed::Unsigned => {}
             Signed::SignedChunks { trailer } => {
-                chunked = Some((Some(self.signer.clone()), *trailer));
+                chunked = Some((self.signer.clone(), *trailer));
             }
             Signed::UnsignedChunksTrailer => chunked = Some((None, true)),
         }
@@ -1458,12 +1499,81 @@ async fn get_object(c: &Call, b: &BucketName, k: &ObjectKey, with_body: bool) ->
             put_header(h, name, v);
         }
     }
+    if c.by != By::Signature {
+        for_visitors(c.by, k, &d, h);
+    }
     let ByteRange { start, len } = apply_range(&mut resp, range, size);
     if with_body {
         let reader = ObjectReader::new(c.state.clone(), &d, customer.as_ref(), start, len)?;
         *resp.body_mut() = reader.into_body().await?;
     }
     Ok(resp)
+}
+
+/// People open these in a browser.
+fn for_visitors(by: By, k: &ObjectKey, d: &ObjectData, h: &mut HeaderMap) {
+    if by == By::Link {
+        // The end of a link should be the end, also for caches and searches.
+        put_header(h, "cache-control", "private, no-cache");
+        put_header(h, "x-robots-tag", "noindex");
+        put_header(h, "referrer-policy", "no-referrer");
+    }
+    let unknown = matches!(
+        d.content_type.as_deref(),
+        None | Some("" | "application/octet-stream" | "binary/octet-stream")
+    );
+    if unknown && let Some(p) = crate::preview::of(k.as_str(), d) {
+        put_header(h, "content-type", p.mime);
+    }
+    if h.get(header::CONTENT_TYPE)
+        .is_some_and(|t| t == "application/pdf")
+    {
+        // The browser's viewer refuses to run in a sandbox and isolates the
+        // document itself.
+        let csp = "script-src 'none'; frame-ancestors 'none'";
+        put_header(h, "content-security-policy", csp);
+    }
+}
+
+/// Is this an address without a signature, opened in a browser?
+fn is_visitor(method: &Method, uri: &Uri, headers: &HeaderMap) -> bool {
+    method == Method::GET
+        && !headers.contains_key(header::AUTHORIZATION)
+        && !uri.query().is_some_and(|q| q.contains("X-Amz-"))
+        && headers
+            .get(header::ACCEPT)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|v| v.contains("text/html"))
+}
+
+/// Why a visitor sees nothing, as a page instead of XML.
+fn visitor_page(e: &Failure, shared: bool) -> Option<Response> {
+    let (title, text) = match e.code {
+        Code::NoSuchKey => ("There is nothing here", "The file was deleted or renamed."),
+        Code::AccessDenied if shared => (
+            "This link does not work any more",
+            "It has ended, or a part of it is missing. Ask whoever sent it for a new one.",
+        ),
+        Code::AccessDenied => (
+            "This file is not public",
+            "Ask its owner for a link that lets you open it.",
+        ),
+        _ => return None,
+    };
+    let page = format!(
+        "<!doctype html><html lang=\"en\"><meta charset=\"utf-8\">\
+         <meta name=\"viewport\" content=\"width=device-width\"><meta name=\"robots\" content=\"noindex\">\
+         <title>{title}</title><style>:root{{color-scheme:light dark}}\
+         body{{font:16px/1.5 system-ui,sans-serif;margin:0;min-height:100vh;display:grid;place-content:center;\
+         text-align:center;padding:24px;background:light-dark(#F4F6F9,#0A0C0F);color:light-dark(#11161F,#EAEFF5)}}\
+         h1{{font-size:22px;margin:0 0 8px}}p{{margin:0;opacity:.75}}</style><h1>{title}</h1><p>{text}</p></html>"
+    );
+    let mut r = (status(e), axum::response::Html(page)).into_response();
+    let csp = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'";
+    put_header(r.headers_mut(), "content-security-policy", csp);
+    put_header(r.headers_mut(), "x-content-type-options", "nosniff");
+    put_header(r.headers_mut(), "cache-control", "no-store");
+    Some(r)
 }
 
 /// Length, status and `Content-Range` of a full or partial answer.

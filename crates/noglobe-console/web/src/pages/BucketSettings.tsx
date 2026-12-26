@@ -183,7 +183,7 @@ function CorsDialog({ rule, busy, error, onClose, onSave }: { rule?: CorsRule; b
         <ListEditor label="Request headers they may send" items={headers} onChange={setHeaders} placeholder="content-type" empty="Only simple headers" />
         <ListEditor label="Response headers they may read" items={expose} onChange={setExpose} placeholder="ETag" empty="Only simple headers" />
         <Field label="Browsers remember this for (seconds)" type="number" min={0} max={86400} value={age} onChange={(e) => setAge(e.target.value)} />
-        <p className="muted small">This does not give access to anybody: requests still need a signature or a presigned address.</p>
+        <p className="muted small">This does not give access to anybody: requests still need a signature, unless the object is public or opened with a link.</p>
       </div>
     </Modal>
   );

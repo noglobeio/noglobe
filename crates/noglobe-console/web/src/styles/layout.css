@@ -121,3 +121,9 @@
 .wrap { overflow-wrap: anywhere; min-width: 0; flex: 1; }
 
 .capitalize { text-transform: capitalize; }
+
+/* Fields and a button in one line; the button stands on their lower edge. */
+.form-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: var(--space-3); }
+.form-row > .field { flex: 1 1 160px; }
+/* An address with its copy button. */
+.address { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: end; gap: var(--space-2); }

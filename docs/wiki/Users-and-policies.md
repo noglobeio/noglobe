@@ -148,7 +148,8 @@ document while you type.
 ## Bucket policies
 
 Set on the bucket's **Access policy** tab or with `PutBucketPolicy`. They need a
-`Principal`: `"*"` for every signed-in user, or
+`Principal`: `"*"` for every signed-in user (in a `Deny` also for visitors of
+[public files](Buckets-and-objects.md#public-files)), or
 `{"AWS": "arn:noglobe:iam:::user/anna"}`.
 
 ## Testing

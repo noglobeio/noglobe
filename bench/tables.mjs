@@ -40,7 +40,7 @@ if (existsSync(FS)) {
   const step = (r) => `${r.op.toUpperCase()} ${size(bytes(r.size))}, ${r.connections}`;
   const systems = uniq(runs.map((r) => r.system));
   const mean = (s, k) => { const v = runs.filter((r) => r.system === s && step(r) === k).map((r) => r.rps); return v.reduce((a, b) => a + b, 0) / v.length; };
-  tables.filesystems = table(["Requests/s", ...systems], uniq(runs.map(step)).map((k) => [k, ...best(systems.map((s) => mean(s, k)))]));
+  tables.filesystems = table(["Requests/s", ...systems], uniq(runs.map(step)).filter((k) => systems.every((s) => mean(s, k) > 0)).map((k) => [k, ...best(systems.map((s) => mean(s, k)))]));
 }
 if (process.argv.includes("--write")) {
   const used = new Set();

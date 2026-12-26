@@ -232,6 +232,14 @@ pub enum Command {
         to: PlacementTarget,
         at: Timestamp,
     },
+    /// Something of a bucket that is open to people without an account; the
+    /// state machine does not look inside. `None` removes it.
+    SetShare {
+        bucket: BucketName,
+        id: String,
+        /// JSON.
+        value: Option<String>,
+    },
 }
 
 /// Settings of a bucket that the state machine stores without looking inside.
@@ -482,6 +490,7 @@ impl std::fmt::Display for Command {
                 write!(f, "EnqueueExisting({} in {bucket})", items.len())
             }
             Self::SetServerSetting { name, .. } => write!(f, "SetServerSetting({name})"),
+            Self::SetShare { bucket, .. } => write!(f, "SetShare(of {bucket})"),
             Self::Quiet(c) => write!(f, "Quiet({c})"),
             Self::FinishAborted { intents } => write!(f, "FinishAborted({})", intents.len()),
         }

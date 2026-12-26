@@ -7,12 +7,12 @@ there is nothing else to install.
 |---|---|
 | **Overview** | Version, disks and health of this node |
 | **Cluster** | Nodes, leader, disks, copies waiting for repair; check all stored data, spread it over new disks, remove a node, declare a disk lost |
-| **Buckets** | Create buckets, browse folders, upload, preview, download, delete, bucket policy, unfinished uploads, versions and deleted objects, lifecycle rules, encryption, object lock, tags, access from web pages, replication, notifications |
+| **Buckets** | Create buckets, browse folders, upload, preview, download, delete, [share](Buckets-and-objects.md#sharing) with links or make public, bucket policy, unfinished uploads, versions and deleted objects, lifecycle rules, encryption, object lock, tags, access from web pages, replication, notifications |
 | **Targets** | Web hooks and S3 servers that buckets may send to |
 | **My access keys** | Credentials for your S3 tools |
 | **Users, Groups, Policies** | Who may do what; JSON editor that checks as you type |
 | **Policy simulator** | Why something is allowed or refused |
-| **Security center** | What needs attention: users without two-factor, root keys, old keys, missing TLS |
+| **Security center** | What needs attention: users without two-factor, root keys, old keys, missing TLS, public buckets |
 | **Single sign-on (OIDC)** | Identity providers |
 | **All access keys, Sessions** | Everything that is valid at the moment, with one click to end it |
 | **My account** | Password, two-factor, own sessions |
