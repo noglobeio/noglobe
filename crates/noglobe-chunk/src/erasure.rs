@@ -12,12 +12,14 @@ use bytes::Bytes;
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::manifest::{Shard, shard_len};
 use noglobe_core::policy::{DurabilityPolicy, Redundancy};
-use reed_solomon_simd::{ReedSolomonDecoder, ReedSolomonEncoder};
+use reed_solomon_simd::ReedSolomonEncoder;
+
+use crate::matrix;
 
 /// Bytes of a chunk that are coded together. Part of the on-disk format.
 pub const STRIPE: u64 = 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub struct Code {
     pub data: u8,
     pub parity: u8,
@@ -155,29 +157,34 @@ impl Encoder {
     }
 }
 
-/// Fill in the data units of a stripe that are not in `have`, which holds
-/// `data` units with their shard numbers. Returns all data units in order.
+/// Fill in the data units of a stripe that are not in `have`, which holds at
+/// least `data` units with their shard numbers. Returns all data units in order.
 pub fn data_units(code: Code, have: &[(usize, Bytes)]) -> Result<Vec<Bytes>, ErasureError> {
-    let (k, m) = (usize::from(code.data), usize::from(code.parity));
+    let k = usize::from(code.data);
     let unit = have.first().map_or(0, |(_, b)| b.len());
-    let mut rs = ReedSolomonDecoder::new(k, m, unit)?;
+    let wrong = || ErasureError::Length(unit);
+    if have.len() < k || unit % 2 != 0 || have.iter().any(|(_, b)| b.len() != unit) {
+        return Err(wrong());
+    }
     let mut units: Vec<Option<Bytes>> = vec![None; k];
     for (i, b) in have {
         if let Some(u) = units.get_mut(*i) {
-            rs.add_original_shard(*i, b)?;
             *u = Some(b.clone());
-        } else {
-            rs.add_recovery_shard(*i - k, b)?;
         }
     }
-    if units.iter().any(Option::is_none) {
-        let done = rs.decode()?;
-        for (i, b) in done.restored_original_iter() {
-            units[i] = Some(Bytes::copy_from_slice(b));
+    let missing: Vec<usize> = (0..k).filter(|i| units[*i].is_none()).collect();
+    if !missing.is_empty() {
+        // Data first, since it needs no computing.
+        let mut have: Vec<(usize, &[u8])> = have.iter().map(|(i, b)| (*i, &b[..])).collect();
+        have.sort_unstable_by_key(|(i, _)| *i);
+        have.truncate(k);
+        let found = matrix::data(code, &have, &missing, unit)?;
+        for (i, b) in missing.into_iter().zip(found) {
+            units[i] = Some(b.into());
         }
     }
     let all: Option<Vec<Bytes>> = units.into_iter().collect();
-    all.ok_or(ErasureError::Length(unit))
+    all.ok_or_else(wrong)
 }
 
 /// Compute unit `wanted` of a stripe from `have`, which holds at least `data`
@@ -189,9 +196,8 @@ pub fn restore(code: Code, have: &[(usize, Bytes)], wanted: usize) -> Result<Byt
     if wanted < k {
         return Ok(data.swap_remove(wanted));
     }
-    let parity = Encoder::new(code).parity(unit, &data)?;
-    let lost = ErasureError::Length(unit);
-    parity.into_iter().nth(wanted - k).ok_or(lost)
+    let data: Vec<&[u8]> = data.iter().map(|b| &b[..]).collect();
+    matrix::parity(code, &data, wanted - k, unit).map(Bytes::from)
 }
 
 /// Digest of an erasure-coded chunk: BLAKE3 over number and digest of every
@@ -267,6 +273,26 @@ mod tests {
                     read.extend_from_slice(&s[p.shard][p.at as usize..(p.at + p.len) as usize]);
                 }
                 assert!(read == chunk, "{code:?} {len}");
+            }
+        }
+    }
+
+    /// The parity on the disks is that of the library.
+    #[test]
+    fn both_ways_to_compute_parity_agree() {
+        for code in CODES {
+            for unit in [2, 30, 64, 66, 8192, 8194, 100_000] {
+                let k = usize::from(code.data);
+                let all = sample(unit * k);
+                let data: Vec<Bytes> = (0..k)
+                    .map(|i| all.slice(i * unit..(i + 1) * unit))
+                    .collect();
+                let theirs = Encoder::new(code).parity(unit, &data).unwrap();
+                let data: Vec<&[u8]> = data.iter().map(|b| &b[..]).collect();
+                for (i, p) in theirs.iter().enumerate() {
+                    let ours = matrix::parity(code, &data, i, unit).unwrap();
+                    assert!(ours[..] == p[..], "{code:?} {unit} {i}");
+                }
             }
         }
     }

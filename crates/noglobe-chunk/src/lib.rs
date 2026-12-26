@@ -20,6 +20,7 @@
 pub mod erasure;
 pub mod error;
 pub mod format;
+mod matrix;
 pub mod pack;
 pub mod reader;
 pub mod store;
