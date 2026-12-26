@@ -8,6 +8,8 @@ name: Release
 on:
   push: { branches: [main] }
   pull_request:
+    # edited: pointing a pull request at another branch checks it again.
+    types: [opened, synchronize, reopened, edited]
   workflow_dispatch:
     inputs:
       try: { type: boolean, default: true, description: "Build and try only, publish nothing" }
