@@ -8,6 +8,10 @@ use noglobe_server::config::{Config, LogFormat};
 use noglobe_server::{Server, startup};
 use tracing_subscriber::EnvFilter;
 
+#[cfg(all(target_os = "linux", target_env = "gnu"))]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 #[derive(Debug, Parser)]
 #[command(name = "noglobed", version, about = "Noglobe object storage server")]
 struct Args {

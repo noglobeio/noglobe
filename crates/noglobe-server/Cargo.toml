@@ -47,6 +47,11 @@ prometheus-client.workspace = true
 reqwest.workspace = true
 jsonwebtoken.workspace = true
 
+# The allocator of glibc makes reads of many small objects a third slower. On
+# ARM systems with pages of 64 KiB, build with JEMALLOC_SYS_WITH_LG_PAGE=16.
+[target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
+tikv-jemallocator = { version = "0.8", features = ["background_threads"] }
+
 [dev-dependencies]
 rcgen.workspace = true
 tempfile.workspace = true

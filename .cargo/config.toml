@@ -1,0 +1,3 @@
+[env]
+# jemalloc returns unused memory after one second instead of ten.
+JEMALLOC_SYS_WITH_MALLOC_CONF = "dirty_decay_ms:1000,muzzy_decay_ms:0"

@@ -37,8 +37,10 @@ use crate::command::{CommandResult, Outcome};
 use crate::snapshot::{SnapshotReader, SnapshotWriter};
 use crate::types::{Entry, LogId, SnapshotMeta, StoredMembership, TypeConfig};
 
-/// Memory for pages of the database.
-const CACHE: usize = 128 * 1024 * 1024;
+/// Memory for pages of the database. What they take is about four times this
+/// number, and a larger cache gains little: other pages come from the cache of
+/// the operating system.
+const CACHE: usize = 16 * 1024 * 1024;
 
 pub const SYS: TableDefinition<&str, &[u8]> = TableDefinition::new("sys");
 const APPLIED: &str = "applied";

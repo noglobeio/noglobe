@@ -48,6 +48,10 @@ struct Args {
     /// Object size in bytes.
     #[arg(long)]
     size: usize,
+    /// How many different objects are read, in mixed order. Default: 64, but at
+    /// most 2 GiB in total.
+    #[arg(long)]
+    objects: Option<u64>,
     /// Connections in each step.
     #[arg(long, value_delimiter = ',')]
     steps: Vec<usize>,
@@ -215,7 +219,7 @@ impl Load {
             let (bucket, size) = (&self.args.bucket, self.args.size);
             let begun = Instant::now();
             let r = if read {
-                let path = format!("/{bucket}/ramp-{size}/{}", n % self.objects());
+                let path = format!("/{bucket}/ramp-{size}/{}", self.nth(n));
                 timeout(REQUEST, self.send(&mut c, Method::GET, &path, Bytes::new())).await
             } else {
                 let path = format!("/{bucket}/ramp-new/{n}");
@@ -300,9 +304,45 @@ impl Load {
         *lock(&self.live) = s;
     }
 
-    /// How many different objects are read: 64, but at most 2 GiB in total.
+    /// Every object once in each round, but not in the order of their names.
+    fn nth(&self, n: u64) -> u64 {
+        // A prime, so it shares no factor with a smaller number of objects.
+        let n = u128::from(n) * 2_654_435_761 % u128::from(self.objects());
+        u64::try_from(n).unwrap_or(0)
+    }
+
     fn objects(&self) -> u64 {
-        ((2 << 30) / self.args.size.max(1) as u64).clamp(1, 64)
+        let few = ((2 << 30) / self.args.size.max(1) as u64).clamp(1, 64);
+        self.args.objects.unwrap_or(few).max(1)
+    }
+
+    /// Store the objects that will be read. Not part of any measurement.
+    async fn seed(self: &Arc<Self>) -> anyhow::Result<()> {
+        let next = Arc::new(AtomicU64::new(0));
+        let tasks: Vec<_> = (0..self.objects().min(64))
+            .map(|slot| {
+                let (load, next) = (self.clone(), next.clone());
+                tokio::spawn(async move {
+                    let mut c = load.connect(usize::try_from(slot)?).await?;
+                    loop {
+                        let i = next.fetch_add(1, Ordering::Relaxed);
+                        if i >= load.objects() {
+                            return anyhow::Ok(());
+                        }
+                        let path = format!("/{}/ramp-{}/{i}", load.args.bucket, load.args.size);
+                        let put = load.send(&mut c, Method::PUT, &path, load.body.clone());
+                        let (s, _) = put.await?;
+                        if !s.is_success() {
+                            bail!("storing {path}: {s}");
+                        }
+                    }
+                })
+            })
+            .collect();
+        for t in tasks {
+            t.await??;
+        }
+        Ok(())
     }
 
     /// Delete what a step has written, so that long tests do not fill the
@@ -334,7 +374,7 @@ impl Load {
     }
 
     /// Create the bucket and the objects that are read.
-    async fn prepare(&self) -> anyhow::Result<()> {
+    async fn prepare(self: &Arc<Self>) -> anyhow::Result<()> {
         let mut c = self.connect(0).await.context("connecting")?;
         let bucket = format!("/{}", self.args.bucket);
         let (s, _) = self
@@ -344,15 +384,7 @@ impl Load {
             bail!("creating the bucket: {s}");
         }
         if self.args.op != "put" {
-            for i in 0..self.objects() {
-                let path = format!("{bucket}/ramp-{}/{i}", self.args.size);
-                let (s, _) = self
-                    .send(&mut c, Method::PUT, &path, self.body.clone())
-                    .await?;
-                if !s.is_success() {
-                    bail!("storing {path}: {s}");
-                }
-            }
+            self.seed().await?;
         }
         Ok(())
     }
