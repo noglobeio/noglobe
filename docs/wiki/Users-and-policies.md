@@ -2,7 +2,7 @@
 
 ## Users
 
-- **root** is created by `noglobe admin bootstrap`. It may do everything and
+- **root** is created by `noglobe setup`, or in a cluster by `noglobe admin bootstrap`. It may do everything and
   cannot be limited by policies. Use it to set things up, then work with normal
   users.
 - **Users** sign in to the console and own access keys. A user without a
@@ -110,7 +110,7 @@ document while you type.
 
 ## Bucket policies
 
-Set on the bucket's **Policy** tab or with `PutBucketPolicy`. They need a
+Set on the bucket's **Access policy** tab or with `PutBucketPolicy`. They need a
 `Principal`: `"*"` for every signed-in user, or
 `{"AWS": "arn:noglobe:iam:::user/anna"}`.
 

@@ -57,7 +57,8 @@ This writes `/etc/noglobe/noglobe.toml`, prepares the directory, and prints the
 password of the user `root`, **once**. It also creates `/etc/noglobe/master.key`:
 [keep a copy](Backup-and-recovery.md) somewhere else.
 
-To use disks of their own, mount them, give them to the server's user and name each:
+To use disks of their own, mount them, not below `/home`, which the service cannot see. Give
+them to the server's user and name each:
 
 ```sh
 sudo chown noglobe: /srv/disk1 /srv/disk2

@@ -14,5 +14,5 @@ Principles:
 - Deviations are deliberate and documented: no anonymous access, keys without
   U+0000, `AccessDenied` instead of `NoSuchKey` for callers who may not list.
 
-Tested with `crates/noglobe-server/tests/s3.rs` and with AWS CLI and boto3
-against a running server. The Ceph `s3-tests` suite has not been run yet.
+Tested with `crates/noglobe-server/tests/s3.rs` and with the AWS CLI,
+boto3, the AWS SDKs for JavaScript and Go, and rclone against a running server. The Ceph `s3-tests` suite has not been run yet.

@@ -14,29 +14,36 @@ if [ -z "${SKIP_CONSOLE:-}" ]; then
     node:24-alpine sh -c 'npm ci --no-audit --no-fund --silent && npm run -s build'
 fi
 
+# Compilers for both architectures, kept for the next time. The system is old on
+# purpose, for its glibc; its security updates are no longer published, and only
+# the compilers come from it.
+builder=noglobe-builder:1
+docker image inspect "$builder" > /dev/null 2>&1 || docker build -t "$builder" - <<'D'
+FROM rust:1-slim-bullseye
+RUN sed -i "/security\|updates/d" /etc/apt/sources.list && apt-get update -qq \
+ && apt-get install -y -qq make g++ > /dev/null \
+ && case $(dpkg --print-architecture) in \
+      amd64) apt-get install -y -qq g++-aarch64-linux-gnu > /dev/null ;; \
+      arm64) apt-get install -y -qq g++-x86-64-linux-gnu > /dev/null ;; \
+    esac && apt-get clean
+RUN rustup -q target add x86_64-unknown-linux-gnu aarch64-unknown-linux-gnu
+D
+
 docker run --rm -v "$PWD:/src:ro" -v "$PWD/$out:/out" -v noglobe-release:/target \
-  -v noglobe-release-cargo:/usr/local/cargo/registry -w /src \
-  -e CARGO_TARGET_DIR=/target -e CARGO_HTTP_MULTIPLEXING=false \
-  rust:1-slim-bullseye bash -euc '
-    # An old system on purpose, for its glibc. Only compilers come from there,
-    # and its security updates are no longer published.
-    sed -i "/security\|updates/d" /etc/apt/sources.list
-    apt-get update -qq; apt-get install -y -qq make g++ >/dev/null
+  -v noglobe-release-cargo:/usr/local/cargo/registry -w /src --entrypoint bash \
+  -e CARGO_TARGET_DIR=/target -e CARGO_HTTP_MULTIPLEXING=false "$builder" -euc '
     # The compiler of the image, not a download of the newest one.
     export RUSTUP_TOOLCHAIN=$(ls /usr/local/rustup/toolchains | head -1)
     own=$(dpkg --print-architecture)
     for arch in "$@"; do
       case $arch in
-        amd64) t=x86_64-unknown-linux-gnu g=x86-64-linux-gnu ;;
+        amd64) t=x86_64-unknown-linux-gnu g=x86_64-linux-gnu ;;
         arm64) t=aarch64-unknown-linux-gnu g=aarch64-linux-gnu ;;
         *) echo "unknown architecture $arch" >&2; exit 1 ;;
       esac
       if [ "$arch" != "$own" ]; then
-        apt-get install -y -qq "g++-$g" >/dev/null
-        rustup -q target add "$t"
         u=${t//-/_}
-        export "CC_$u=${g/x86-64/x86_64}-gcc" "CXX_$u=${g/x86-64/x86_64}-g++" \
-          "AR_$u=${g/x86-64/x86_64}-ar" "CARGO_TARGET_${u^^}_LINKER=${g/x86-64/x86_64}-gcc"
+        export "CC_$u=$g-gcc" "CXX_$u=$g-g++" "AR_$u=$g-ar" "CARGO_TARGET_${u^^}_LINKER=$g-gcc"
       fi
       cargo build --release --locked --target "$t" -p noglobe-server -p noglobe-cli
       cargo metadata --format-version 1 --locked --filter-platform "$t" > "/target/$arch.json"

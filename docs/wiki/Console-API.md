@@ -11,10 +11,12 @@ server's routes.
 > The API may still change between versions until 1.0. For storing and reading
 > objects, applications should use the [S3 API](S3-API.md).
 
-Libraries for [JavaScript](../../clients/js/README.md),
-[Python](../../clients/python/README.md), [Go](../../clients/go/README.md),
-[Rust](../../clients/rust/README.md) and [Java](../../clients/java/README.md) wrap every call and take care of signing
-in, the second factor and the tokens. The rest of this page is for other
+Libraries for [JavaScript](https://github.com/noglobeio/noglobe-js),
+[Python](https://github.com/noglobeio/noglobe-python),
+[Go](https://github.com/noglobeio/noglobe-go),
+[Rust](https://github.com/noglobeio/noglobe-rust) and
+[Java](https://github.com/noglobeio/noglobe-java) wrap every call and take care of
+signing in, the second factor and the tokens. The rest of this page is for other
 languages.
 
 ## Signing in

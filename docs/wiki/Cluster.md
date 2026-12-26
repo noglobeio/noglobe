@@ -34,7 +34,10 @@ survive two failures; up to seven are supported.
 ## Set it up
 
 You need three machines that can reach each other on one extra port (9100
-here), and the noglobe programs on each.
+here), and [noglobe installed](Installation.md) on each. Do not run `noglobe setup`; it
+is for single servers. With the Linux package, run the commands below as the server's
+user, for example `sudo -u noglobe noglobe disk format ...`, and give it the files:
+`sudo chown noglobe: /srv/noglobe/disk1`.
 
 **1. Certificates.** The nodes identify each other with certificates of their
 own small authority. On any machine:
@@ -98,7 +101,7 @@ same path on the other nodes:
 noglobe admin bootstrap --config /etc/noglobe/noglobe.toml --generate-password
 ```
 
-**5. Start all nodes.** Nodes 2 and 3 join by themselves. The **Cluster** page
+**5. Start all nodes**, with the package by `sudo systemctl enable --now noglobed`. Nodes 2 and 3 join by themselves. The **Cluster** page
 of the console shows when all three are online.
 
 > Never bootstrap a second node. That would create a second, separate cluster.

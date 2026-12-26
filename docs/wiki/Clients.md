@@ -121,10 +121,18 @@ secret_access_key = ...
 force_path_style = true
 ```
 
+Copy everything from another S3 server, which is a second section in the same file, and
+compare afterwards:
+
+```sh
+rclone sync old:photos noglobe:photos --progress
+rclone check old:photos noglobe:photos
+```
+
 ## What has been tested
 
-The project's own test run uses AWS CLI and boto3 against a real server:
-buckets, small and multipart uploads, ranges, copies, listings, batch deletes,
-presigned addresses and awkward key names. The JavaScript, Go, Rust and rclone
-settings above follow those tools' documentation and have not been run by us
-yet.
+The AWS CLI, boto3, the AWS SDKs for JavaScript and Go, and rclone were run with the
+settings above against a real server: buckets, small and multipart uploads, ranges,
+copies, listings, batch deletes and awkward key names, and where the tool has them
+presigned addresses and conditional writes. The settings for Rust follow the
+documentation of its SDK and have not been run by us yet.

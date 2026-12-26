@@ -12,11 +12,14 @@ On the **Targets** page of the console, or with the
 | Kind | Needs |
 |---|---|
 | Web hook | an address that receives `POST` requests, and a signing secret if you want one |
-| S3 server | address, region, access key and secret key: another noglobe or any S3 server |
+| S3 server | address, region, access key and secret key: another noglobe, or another S3 server that accepts path-style addresses |
 
 **Test** sends a test message or signs in at the server. Only users with
 `admin:ManageConfig` can add targets, because the server sends requests to these
 addresses. Secrets are stored encrypted and never shown again.
+
+Replication is tested between noglobe servers. With another product as the target, try it
+with your own data first.
 
 A server with a certificate of a private authority needs that authority's
 certificate in PEM format.

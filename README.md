@@ -69,7 +69,7 @@ Three nodes, also on one computer to try it: [cluster](docs/wiki/Cluster.md).
 
 | | |
 |---|---|
-| **S3 API** | Multipart uploads, presigned URLs, conditional writes, checksums, versioning, object lock, lifecycle rules, tags, CORS. Tested with the AWS CLI, boto3, the AWS SDKs and rclone. [All operations](docs/wiki/S3-API.md) |
+| **S3 API** | Multipart uploads, presigned URLs, conditional writes, checksums, versioning, object lock, lifecycle rules, tags, CORS. Tested with the AWS CLI, boto3, the AWS SDKs for JavaScript and Go, and rclone. [All operations](docs/wiki/S3-API.md) |
 | **Survives failures** | Three copies, or erasure coding for large objects from four nodes. Raft for the metadata, automatic failover and repair, regular checks of all stored data. [How a cluster works](docs/wiki/Cluster.md) |
 | **Consistent and durable** | A confirmed write is on stable storage and visible on every node, listings included. There is no switch to turn that off. [Details](docs/architecture/consistency-and-durability.md) |
 | **Access control** | Users, groups, service accounts and JSON policies in the AWS format, a policy simulator, OpenID Connect, two-factor sign-in, an audit log. [Users and policies](docs/wiki/Users-and-policies.md) |

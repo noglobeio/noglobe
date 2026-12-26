@@ -34,7 +34,7 @@ enum Command {
     ///
     /// Run it once, as the user the server runs as. It only takes empty
     /// directories and never replaces a file. For a cluster, see
-    /// https://noglobe.io/docs/cluster/
+    /// https://noglobe.io/docs/cluster.html
     Setup(setup::Args),
     /// Local disk management.
     #[command(subcommand)]

@@ -62,7 +62,7 @@ impl Args {
         let key = self.config.with_file_name("master.key");
         let mut t = format!(
             "# Written by `noglobe setup`. Every setting is explained at\n\
-             # https://noglobe.io/docs/configuration/\n\n\
+             # https://noglobe.io/docs/configuration.html\n\n\
              [s3]\nlisten = \"{}\"\nregion = {}\n",
             self.listen,
             quoted(&self.region)?

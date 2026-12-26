@@ -13,7 +13,7 @@ The first public release.
 - Tags for buckets and objects, which lifecycle rules can select by
 - CORS for web pages that talk to buckets directly
 - Notifications: signed web hooks when objects are created or deleted
-- Replication of buckets to a second site, with any S3-compatible server as the target
+- Replication of buckets to a second site, another noglobe or a different S3 server
 - Encryption with a key of the client (SSE-C), and a KMS for the master key
 - Regular checks of all stored data, and spreading data evenly over new nodes and disks
 - Packages for Debian, Ubuntu, RHEL, Fedora and SUSE, a Docker image, an install script,
