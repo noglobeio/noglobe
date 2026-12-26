@@ -3,5 +3,5 @@ description: Say that you are interested. This page is public, so please no conf
 labels: [commercial]
 body:
   - type: textarea
-    attributes: { label: What is it about?, description: "One or two sentences, and how to reach you in public, for example a web site." }
+    attributes: { label: "What is it about?", description: "One or two sentences, and how to reach you in public, for example a web site." }
     validations: { required: true }

@@ -1,8 +1,8 @@
 # Noglobe Storage — Architecture Overview
 
-> Status: **milestone 2** (architecture baseline, skeleton, local chunk engine). Most of what this document
-> describes is *planned*. The "Implementation status" table is the source of
-> truth for what exists today.
+> This describes version 0.5. What does not exist yet is marked "planned" in
+> [Implementation status](#7-implementation-status), which counts if anything here disagrees. A short
+> introduction for contributors is [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 ## 1. Goals
 
@@ -27,11 +27,9 @@ Where the name appears:
 | Crate names `noglobe-*`, binaries `noglobed`/`noglobe` | Cargo manifests | Mechanical rename |
 | Metric prefix `noglobe_`, `x-amz`-unrelated headers, reserved path `/_noglobe/` | `metrics.rs`, `s3.rs` | One constant each |
 | Config/env names (`NOGLOBE_CONFIG`, `NOGLOBE_LOG`) | `main.rs` | Mechanical |
-| On-disk magic `NOGLOBSB`, `NOGLOBCK`, `NOGLOBLG`, `NOGLOBSN` (footers `VCFOOTER`, `VSFOOTER`) | `noglobe-disk`, `noglobe-chunk` | **Free until the first release, permanent afterwards** |
+| On-disk magic `NOGLOBSB`, `NOGLOBCK`, `NOGLOBLG`, `NOGLOBSN` (footers `VCFOOTER`, `VSFOOTER`) | `noglobe-disk`, `noglobe-chunk` | Permanent |
 
-Rule: the name, magic bytes and reserved path are **frozen at the first
-tagged release**; until then they may change with a disk-format version
-bump and no migration (there are no production disks).
+Rule: the name, magic bytes and reserved path are **frozen** since the first public release, 0.4.0.
 
 ## 3. System context
 
@@ -95,7 +93,7 @@ The same code runs in both paths. Standalone is a one-node cluster.
   domains.
 - Any node accepts S3, admin and console requests; gateways route metadata
   operations to range leaders and stream chunks to storage nodes chosen by
-  placement (ADR-007) over gRPC (ADR-008).
+  placement (ADR-007) over the cluster transport (ADR-016).
 - Failure model: each Raft group tolerates the loss of a minority of its
   voters; payload tolerates failures up to the policy's guarantee. A
   partition makes only the groups without a majority on the reachable side
@@ -103,33 +101,19 @@ The same code runs in both paths. Standalone is a one-node cluster.
 
 ## 5. Workspace
 
-Current crates (milestone 1):
-
-```
-noglobe-cli ─────────┐
-   (bin noglobe)     ├──▶ noglobe-chunk ──▶ noglobe-disk ──▶ noglobe-core
-noglobe-server ──────┘
-   (lib + bin noglobed)   (every crate also depends on noglobe-core directly)
-```
+A crate depends only on those below it. The drawing is in [ARCHITECTURE.md](../ARCHITECTURE.md).
 
 | Crate | Responsibility | I/O |
 |---|---|---|
 | `noglobe-core` | Identifiers, validated names, manifests, topology, durability policy | none |
 | `noglobe-disk` | Superblock, disk layout, explicit format, exclusive open, crash-safe file primitives | sync fs |
-| `noglobe-chunk` | Chunk file format v1, streaming crash-safe writer, verified range reads, staging recovery, quarantine | sync fs |
-| `noglobe-server` | Config, startup checks, S3 and admin listeners, metrics | async |
-| `noglobe-cli` | Operator commands | sync |
-
-Planned crates, added only when their implementation starts:
-
-| Crate | Milestone | Purpose |
-|---|---|---|
-| `noglobe-meta` | M3 | Raft log storage, redb state machine, command set, single-voter groups (ADR-014 P1) |
-| `noglobe-iam` | M4 | Identities, credentials, policy engine and simulator, SigV4, login/sessions/MFA |
-| `noglobe-s3` | M5 | S3 protocol: routing, XML, error mapping |
-| `web/console` (not a crate) | M4 onwards | Web console, compiled into `noglobed` and served at `/_noglobe/console/` (ADR-013) |
-| `noglobe-proto` | M6 | Protobuf/gRPC definitions |
-| `noglobe-cluster` | M6 | Membership, multi-voter Raft transport (mTLS), range directory and routing, scheduler, remote chunk transport |
+| `noglobe-chunk` | Chunk files and packs, streaming crash-safe writer, verified range reads, staging recovery, quarantine | sync fs |
+| `noglobe-iam` | Identities, credentials, policy engine and simulator, sessions, second factors | none |
+| `noglobe-meta` | Raft log, state machine, snapshots, reads on every node | sync fs, async |
+| `noglobe-s3` | Signatures, S3 documents and errors | none |
+| `noglobe-console` | The web console (`web/`, React and TypeScript), compiled into the server and served at `/_noglobe/console/` (ADR-013) | none |
+| `noglobe-server` | Config, startup checks, S3 and management API, cluster transport, background work, metrics; the program `noglobed` | async |
+| `noglobe-cli` | Commands for operators; the program `noglobe` | sync |
 
 ## 6. Technology choices
 
@@ -138,9 +122,9 @@ Planned crates, added only when their implementation starts:
 | Language | Rust stable (MSRV 1.89, built with 1.101) | `unsafe_code = forbid` workspace-wide |
 | Async | Tokio | Blocking fs work on `spawn_blocking` / dedicated I/O pool |
 | HTTP | Axum 0.8 / hyper 1 | |
-| RPC | Tonic + Prost (planned) | ADR-008 |
-| Embedded metadata | redb 5 (proposed) | ADR-002, behind trait |
-| Consensus | OpenRaft 0.10 (proposed), Multi-Raft | ADR-002, ADR-014; behind trait |
+| Between nodes | HTTP/1.1 over mutual TLS 1.3, postcard bodies | ADR-016 |
+| Embedded metadata | redb 5 | ADR-002 |
+| Consensus | OpenRaft 0.10, one group today; Multi-Raft is planned | ADR-002, ADR-014 |
 | Integrity | CRC32C (blocks, records), BLAKE3 (chunks) | ADR-001 |
 | Observability | tracing, Prometheus/OpenMetrics (`prometheus-client`), OpenTelemetry export (planned) | |
 | CLI | clap 4 | |

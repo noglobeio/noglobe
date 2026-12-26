@@ -9,7 +9,7 @@ body:
     attributes: { label: Setup, placeholder: "Ubuntu 24.04, package, three nodes, ext4" }
     validations: { required: true }
   - type: textarea
-    attributes: { label: What did you do, and what happened?, description: "Commands, the request id from the answer, lines of the log. Remove keys, passwords and private names." }
+    attributes: { label: "What did you do, and what happened?", description: "Commands, the request id from the answer, lines of the log. Remove keys, passwords and private names." }
     validations: { required: true }
   - type: textarea
-    attributes: { label: What did you expect? }
+    attributes: { label: "What did you expect?" }

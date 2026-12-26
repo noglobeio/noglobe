@@ -1,0 +1,11 @@
+name: Question
+description: Something the documentation does not answer. Open questions and ideas fit better into Discussions.
+labels: [question]
+body:
+  - type: textarea
+    attributes: { label: "What do you want to know?", description: "What are you trying to do? Remove keys, passwords and private names." }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Version and setup, placeholder: "0.5.0, Docker, one node" }
+  - type: input
+    attributes: { label: "Which page did you read already?" }
