@@ -4,9 +4,9 @@
 import { useEffect, useState, type ReactNode } from "react";
 import { buckets, type BucketDetail, type ObjectEntry, type ObjectInfo, type PreviewKind } from "../api";
 import { bytes, count, dateTime } from "../format";
-import { useData } from "../hooks";
+import { useAction, useData } from "../hooks";
 import { Icon } from "../icons";
-import { Alert, Button, CopyButton, DownloadLink, Drawer, KeyValue, Loader, Spinner } from "../ui";
+import { Alert, Button, CopyButton, DownloadLink, Drawer, KeyValue, Loader, Spinner, TagEditor } from "../ui";
 import { Versions } from "./Versions";
 
 const TEXT_LIMIT = 256 * 1024;
@@ -57,10 +57,43 @@ export function ObjectPanel({ bucket, objects, open, onOpen, onClose, onChanged 
     >
       {bucket.can.download ? <Preview key={open.key} bucket={bucket.name} o={open} /> : null}
       <Loader data={data} error={error}>
-        {(o) => <Properties o={o} />}
+        {(o) => (
+          <>
+            {o.customer_key ? <Alert tone="info">This object is encrypted with a key that only its owner has. The console cannot show or download it.</Alert> : null}
+            <Properties o={o} />
+            {o.tags && (o.may_tag || Object.keys(o.tags).length) ? <ObjectTags key={o.key} bucket={bucket.name} o={o} /> : null}
+          </>
+        )}
       </Loader>
       {bucket.versioning !== "off" && bucket.can.list_versions ? <Versions bucket={bucket} objectKey={open.key} onChanged={onChanged} /> : null}
     </Drawer>
+  );
+}
+
+function ObjectTags({ bucket, o }: { bucket: string; o: ObjectInfo }) {
+  const [tags, setTags] = useState(o.tags ?? {});
+  const act = useAction();
+  if (!o.may_tag)
+    return (
+      <div className="stack">
+        <h3 className="subhead">Tags</h3>
+        <KeyValue items={Object.entries(tags)} />
+      </div>
+    );
+  return (
+    <div className="stack">
+      <h3 className="subhead">Tags</h3>
+      {act.error ? <Alert>{act.error}</Alert> : null}
+      <TagEditor
+        label="Add tag"
+        tags={tags}
+        onChange={(t) => {
+          const old = tags;
+          setTags(t);
+          void act.run(() => buckets.setObjectTags(bucket, o.key, t)).then((ok) => ok || setTags(old));
+        }}
+      />
+    </div>
   );
 }
 
@@ -74,7 +107,7 @@ function Properties({ o }: { o: ObjectInfo }) {
           ["Size", `${bytes(o.size)} (${count(o.size)} bytes)`],
           ["Modified", dateTime(o.modified)],
           ["Type", o.content_type ?? "Not set"],
-          ["Encryption", o.encrypted ? "AES-256-GCM on disk" : "Not encrypted on disk"],
+          ["Encryption", o.customer_key ? "AES-256-GCM on disk, with a key of the client" : o.encrypted ? "AES-256-GCM on disk" : "Not encrypted on disk"],
           ["ETag", <code>{o.etag}</code>],
           ...o.checksums.map((c): [string, ReactNode] => [`Checksum ${c.algorithm}`, <code>{c.value}</code>]),
         ]}

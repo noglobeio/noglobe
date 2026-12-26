@@ -432,12 +432,25 @@ export function Segmented({ label, value, onChange, options, hideLabel }: { labe
   );
 }
 
+/** Tags as chips: `key=value`. A second value for a key replaces the first. */
+export function TagEditor({ label, tags, onChange }: { label: string; tags: Record<string, string>; onChange: (t: Record<string, string>) => void }) {
+  const items = Object.entries(tags).map(([k, v]) => `${k}=${v}`);
+  const parse = (all: string[]) =>
+    Object.fromEntries(
+      all.map((x) => {
+        const i = x.indexOf("=");
+        return i < 0 ? [x, ""] : [x.slice(0, i).trim(), x.slice(i + 1).trim()];
+      }),
+    );
+  return <ListEditor label={label} items={items} onChange={(v) => onChange(parse(v))} placeholder="project=apollo" empty="No tags" spaces />;
+}
+
 /** Editable list of strings: chips plus a field. Enter or a paste of several lines adds. */
-export function ListEditor({ label, items, onChange, placeholder, empty }: { label: string; items: string[]; onChange: (v: string[]) => void; placeholder?: string; empty: string }) {
+export function ListEditor({ label, items, onChange, placeholder, empty, spaces }: { label: string; items: string[]; onChange: (v: string[]) => void; placeholder?: string; empty: string; /** Items may contain spaces. */ spaces?: boolean }) {
   const [text, setText] = useState("");
   function add() {
     const fresh = text
-      .split(/\s+/)
+      .split(spaces ? /[\r\n]+/ : /\s+/)
       .map((x) => x.trim())
       .filter((x) => x && !items.includes(x));
     if (fresh.length) onChange([...items, ...new Set(fresh)]);

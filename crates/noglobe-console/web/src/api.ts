@@ -242,6 +242,7 @@ export interface BucketSummary {
 }
 
 type BucketRight = "upload" | "download" | "delete_objects" | "delete_bucket" | "read_policy" | "write_policy" | "list_uploads"
+  | "read_tags" | "write_tags" | "read_cors" | "write_cors" | "read_notifications" | "write_notifications" | "read_replication" | "write_replication"
   | "write_versioning" | "write_encryption" | "write_object_lock" | "read_lifecycle" | "write_lifecycle" | "list_versions" | "read_versions" | "delete_versions";
 
 export interface ObjectLock {
@@ -261,7 +262,53 @@ export interface LifecycleRule {
   noncurrent_days: number | null;
   noncurrent_keep: number | null;
   abort_days: number | null;
+  /** Only objects with all of these. */
+  tags: Tags;
 }
+
+export type Tags = Record<string, string>;
+
+/** Which web pages of other origins may use the bucket. */
+export interface CorsRule {
+  id: string;
+  origins: string[];
+  methods: string[];
+  headers: string[];
+  expose: string[];
+  max_age: number | null;
+}
+
+/** What waits to be sent by a rule. */
+export interface Queue {
+  waiting: number;
+  lost: number;
+  error: string | null;
+  since: number | null;
+  syncing?: boolean;
+}
+
+export interface NotificationRule {
+  id: string;
+  target: string;
+  events: string[];
+  prefix: string;
+  suffix: string;
+  queue?: Queue;
+}
+
+export interface ReplicationRule {
+  id: string;
+  enabled: boolean;
+  target: string;
+  bucket: string;
+  prefix: string;
+  deletes: boolean;
+  existing: boolean;
+  queue?: Queue;
+}
+
+/** The state of the queue is only reported, never sent. */
+const plain = <T extends { queue?: Queue }>(rules: T[]) => rules.map(({ queue: _, ...r }) => r);
 
 export interface ObjectVersion {
   id: string;
@@ -293,6 +340,9 @@ export interface BucketDetail extends BucketSummary {
   versioning: "off" | "enabled" | "suspended";
   object_lock: ObjectLock | null;
   encryption: { enabled: boolean; by_server: boolean };
+  /** Missing without the permission to read them. */
+  tags?: Tags;
+  cors?: CorsRule[];
   /** What the signed-in user may do here; the server checks again. */
   can: Record<BucketRight, boolean>;
 }
@@ -311,6 +361,10 @@ export interface ObjectInfo extends ObjectEntry {
   etag: string;
   content_type: string | null;
   encrypted: boolean;
+  /** Encrypted with a key that only the client has. */
+  customer_key: boolean;
+  tags: Tags | null;
+  may_tag: boolean;
   headers: Record<string, string>;
   metadata: Record<string, string>;
   checksums: { algorithm: string; value: string }[];
@@ -339,6 +393,15 @@ export const buckets = {
   setObjectLock: (b: string, lock: ObjectLock) => request<unknown>("PUT", `${at(b)}/object-lock`, lock),
   lifecycle: (b: string) => request<{ rules: LifecycleRule[] }>("GET", `${at(b)}/lifecycle`).then((r) => r.rules),
   setLifecycle: (b: string, rules: LifecycleRule[]) => request<unknown>("PUT", `${at(b)}/lifecycle`, { rules }),
+  setTags: (b: string, tags: Tags) => request<unknown>("PUT", `${at(b)}/tags`, { tags }),
+  setObjectTags: (b: string, key: string, tags: Tags) => request<unknown>("PUT", `${at(b)}/object/tags?key=${enc(key)}`, { tags }),
+  setCors: (b: string, rules: CorsRule[]) => request<unknown>("PUT", `${at(b)}/cors`, { rules }),
+  notifications: (b: string) => request<{ rules: NotificationRule[]; targets: string[] }>("GET", `${at(b)}/notifications`),
+  setNotifications: (b: string, rules: NotificationRule[]) => request<unknown>("PUT", `${at(b)}/notifications`, { rules: plain(rules) }),
+  replication: (b: string) => request<{ rules: ReplicationRule[]; targets: string[] }>("GET", `${at(b)}/replication`),
+  setReplication: (b: string, rules: ReplicationRule[]) => request<unknown>("PUT", `${at(b)}/replication`, { rules: plain(rules) }),
+  /** Send all objects of the bucket again. */
+  syncReplication: (b: string, id: string) => request<unknown>("POST", `${at(b)}/replication/sync`, { id }),
   versions: (b: string, key: string) => request<{ versions: ObjectVersion[]; more: boolean }>("GET", `${at(b)}/versions?key=${enc(key)}`),
   changeVersion: (b: string, key: string, id: string, action: "restore" | "delete") => request<unknown>("POST", `${at(b)}/versions`, { key, id, action }),
   /** Objects hidden by a delete marker. */
@@ -426,11 +489,59 @@ export interface ClusterInfo {
   nodes: ClusterNode[];
   disks: ClusterDisk[];
   repair: { queued: number; more: boolean };
+  /** The last or running check of each disk, by its id. */
+  scrub: { days: number; disks: Record<string, DiskCheck> };
+  rebalance: Rebalance | null;
 }
+
+export interface DiskCheck {
+  started_at: number | null;
+  finished_at: number | null;
+  chunks: number;
+  bytes: number;
+  replaced: number;
+  lost: number;
+  lost_objects: string[];
+  stopped: string | null;
+}
+
+export interface Rebalance {
+  running: boolean;
+  started_at: number | null;
+  finished_at: number | null;
+  checked: number;
+  moved: number;
+  bytes: number;
+  failed: number;
+  waiting: string | null;
+}
+
+export interface Target {
+  name: string;
+  kind: "webhook" | "s3";
+  url: string;
+  region: string;
+  access_key: string;
+  has_secret: boolean;
+  ca: string;
+  buckets: string[];
+}
+
+export type TargetInput = { kind: Target["kind"]; url: string; region?: string; access_key?: string; secret?: string; ca?: string };
+
+export const targets = {
+  list: () => request<{ targets: Target[] }>("GET", "/admin/targets").then((r) => r.targets),
+  create: (t: TargetInput & { name: string }) => request<unknown>("POST", "/admin/targets", t),
+  update: (name: string, t: TargetInput) => request<unknown>("PUT", `/admin/targets/${enc(name)}`, t),
+  remove: (name: string) => request<unknown>("DELETE", `/admin/targets/${enc(name)}`),
+  test: (name: string) => request<{ ok: boolean; message: string }>("POST", `/admin/targets/${enc(name)}/test`),
+};
 
 export const cluster = {
   info: () => request<ClusterInfo>("GET", "/cluster"),
   markLost: (disk_id: string) => request<void>("POST", "/cluster/lost-disks", { disk_id }),
+  checkDisks: () => request<void>("POST", "/cluster/scrub"),
+  rebalance: (running: boolean) => request<void>("POST", "/cluster/rebalance", { running }),
   removeNode: (id: number) => request<void>("DELETE", `/cluster/nodes/${id}`),
 };
 

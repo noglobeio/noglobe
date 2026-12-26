@@ -23,6 +23,8 @@ const PAGE: usize = 256;
 const DAY: i64 = 24 * 3600 * 1_000_000_000;
 /// How often the position is written down.
 const SAVE: Duration = Duration::from_secs(60);
+/// How often a node looks whether somebody asked for a check.
+const LOOK: Duration = Duration::from_secs(5);
 /// So many bad chunks in a row mean that the whole disk has a problem, for
 /// example that it is not mounted. That is for a person to decide.
 const TROUBLE: u32 = 16;
@@ -120,6 +122,7 @@ pub async fn run_once(state: &Arc<AppState>, i: usize, p: &mut Progress) -> anyh
     let speed = u64::from(state.config.storage.scrub_mib_per_second.max(1)) << 20;
     if p.started == 0 {
         p.started = state.clock.now().0;
+        save(state, disk, p).await?;
     }
     let (mut after, mut saved, mut in_a_row) = (None, Instant::now(), 0);
     if let Some(a) = &p.after {
@@ -264,8 +267,21 @@ async fn one_disk(state: Arc<AppState>, i: usize) {
         if let Err(e) = r {
             tracing::warn!(disk_id = %disk, error = %e, "checking the disk was interrupted; will continue");
         }
-        tokio::time::sleep(SAVE).await;
+        let begun = Instant::now();
+        while begun.elapsed() < SAVE {
+            tokio::time::sleep(LOOK).await;
+            if requested(&state, disk) {
+                break;
+            }
+        }
     }
+}
+
+fn requested(state: &AppState, disk: DiskId) -> bool {
+    let v = state.meta.read_local(|v| v.server_setting(&name(disk)));
+    let p = v.ok().flatten();
+    let p = p.and_then(|p| serde_json::from_str::<Progress>(&p).ok());
+    p.is_some_and(|p| p.started == 0 && p.finished.is_none())
 }
 
 /// Run until the server drains.

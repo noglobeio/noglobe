@@ -6,6 +6,7 @@ import { Icon } from "../icons";
 import { navigate } from "../router";
 import { Alert, Art, Badge, Breadcrumbs, Button, Card, Checkbox, ConfirmDialog, EntityHeader, Field, Link, Loader, Modal, SearchField, Stat, Table, Tabs, TextArea, Toolbar } from "../ui";
 import { Deleted, Lifecycle, Settings } from "./BucketSettings";
+import { Forwarding } from "./Forwarding";
 import { Browser, Uploads } from "./Objects";
 
 const page = (name: string) => `/buckets/${encodeURIComponent(name)}`;
@@ -159,6 +160,7 @@ export function BucketPage({ name }: { name: string }) {
                 ...(b.can.read_policy ? [{ value: "policy", label: "Access policy" }] : []),
                 ...(b.versioning !== "off" && b.can.list_versions ? [{ value: "deleted", label: "Deleted objects" }] : []),
                 ...(b.can.read_lifecycle ? [{ value: "lifecycle", label: "Lifecycle" }] : []),
+                ...(b.can.read_replication || b.can.read_notifications ? [{ value: "forwarding", label: "Replication & events" }] : []),
                 { value: "settings", label: "Settings" },
               ]}
             />
@@ -167,6 +169,7 @@ export function BucketPage({ name }: { name: string }) {
             {tab === "policy" ? <PolicyTab bucket={b} onChanged={() => void reload()} /> : null}
             {tab === "deleted" ? <Deleted bucket={b} onChanged={() => void reload()} /> : null}
             {tab === "lifecycle" ? <Lifecycle bucket={b} /> : null}
+            {tab === "forwarding" ? <Forwarding bucket={b} /> : null}
             {tab === "settings" ? <Settings bucket={b} onChanged={() => void reload()} /> : null}
           </>
         )}

@@ -39,6 +39,8 @@ pub struct AppState {
     pub md5: crate::hashing::Md5Queue,
     /// Transfers of large objects to clients that are under way.
     pub long_reads: AtomicUsize,
+    /// Starts the next maintenance pass at once.
+    pub upkeep: tokio::sync::Notify,
     /// Processors this process may use.
     pub cpus: usize,
 }
@@ -137,6 +139,7 @@ impl AppState {
             upload_copies: if cluster.is_some() { 3 } else { 1 },
             md5: crate::hashing::Md5Queue::default(),
             long_reads: AtomicUsize::new(0),
+            upkeep: tokio::sync::Notify::new(),
             cpus: std::thread::available_parallelism().map_or(1, usize::from),
             small_uploads: Arc::new(tokio::sync::Semaphore::new(
                 usize::try_from(upload_memory() / UPLOAD_UNIT).unwrap_or(1),

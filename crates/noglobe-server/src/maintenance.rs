@@ -475,6 +475,7 @@ pub async fn run(state: Arc<AppState>, mut stop: tokio::sync::watch::Receiver<bo
         };
         tokio::select! {
             () = tokio::time::sleep(pause) => {}
+            () = state.upkeep.notified() => {}
             _ = stop.wait_for(|s| *s) => return,
         }
     }

@@ -5,6 +5,7 @@ import { Login, MfaChallenge, MfaEnroll } from "./pages/Auth";
 import { ClusterPage } from "./pages/Cluster";
 import { Overview } from "./pages/Overview";
 import { Simulator } from "./pages/Simulator";
+import { Targets } from "./pages/Targets";
 import { Account } from "./pages/Account";
 import { BucketPage, Buckets } from "./pages/Buckets";
 import { AllKeys, AllSessions, SecurityCenter } from "./pages/Security";
@@ -86,6 +87,7 @@ const PAGES: Page[] = [
   { path: "/cluster", label: "Cluster", subtitle: "Nodes, disks and repairs", section: "", icon: <Icon.Cluster /> },
   { path: "/buckets", label: "Buckets", subtitle: "Store, browse and share objects", section: "Storage", icon: <Icon.Buckets /> },
   { path: "/access-keys", label: "My access keys", subtitle: "Your credentials for S3 clients", section: "Storage", icon: <Icon.AccessKeys /> },
+  { path: "/targets", label: "Targets", subtitle: "Where buckets send notifications and copies", section: "Storage", icon: <Icon.Replication /> },
   { path: "/iam/users", label: "Users", subtitle: "People and applications that can sign in", section: "Identity", icon: <Icon.Users /> },
   { path: "/iam/groups", label: "Groups", subtitle: "Grant policies to many users at once", section: "Identity", icon: <Icon.Groups /> },
   { path: "/iam/policies", label: "Policies", subtitle: "What identities are allowed to do", section: "Identity", icon: <Icon.Policies /> },
@@ -113,6 +115,8 @@ function route(path: string, session: Session, onSessionChanged: () => void): { 
       return { page: p(path), body: <ClusterPage /> };
     case "/buckets":
       return { page: p(path), body: <Buckets /> };
+    case "/targets":
+      return { page: p(path), body: <Targets /> };
     case "/security":
       return { page: p(path), body: <SecurityCenter /> };
     case "/security/keys":

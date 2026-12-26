@@ -219,6 +219,7 @@ async fn rebalance(State(state): State<Arc<AppState>>, req: Request) -> ApiResul
     if done.map_err(ApiError::internal)? {
         let event = if on { "start" } else { "stop" };
         tracing::warn!(target: "audit", event = "cluster.rebalance", user = %a.user.name, change = event);
+        state.upkeep.notify_one();
     }
     Ok(StatusCode::NO_CONTENT.into_response())
 }

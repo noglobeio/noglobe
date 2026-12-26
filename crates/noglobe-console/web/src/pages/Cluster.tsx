@@ -2,11 +2,11 @@
 // take: a disk is lost for good, a node will not come back.
 
 import { useEffect, useState } from "react";
-import { cluster, errorText, type ClusterDisk, type ClusterInfo, type ClusterNode } from "../api";
-import { count } from "../format";
-import { useData } from "../hooks";
+import { cluster, errorText, type ClusterDisk, type ClusterInfo, type ClusterNode, type DiskCheck } from "../api";
+import { bytes, count, dateTime, relative } from "../format";
+import { useAction, useData } from "../hooks";
 import { Icon } from "../icons";
-import { Alert, Badge, Button, Card, ConfirmDialog, Loader, Stat, Table, Tag, type Tone } from "../ui";
+import { Alert, Badge, Button, Card, ConfirmDialog, Loader, SettingRow, Stat, Table, Tag, type Tone } from "../ui";
 
 const DISK_TONE: Record<ClusterDisk["status"], Tone> = { online: "success", missing: "warning", lost: "neutral" };
 
@@ -31,6 +31,70 @@ function Summary({ c }: { c: ClusterInfo }) {
     );
   if (total === 2) return <Alert tone="info">With two nodes, both are needed. Add a third so that one may fail.</Alert>;
   return null;
+}
+
+function LastCheck({ c }: { c?: DiskCheck }) {
+  if (!c) return <span className="muted">Not yet</span>;
+  if (!c.started_at) return <Badge tone="neutral">Waiting</Badge>;
+  if (c.stopped) return <Badge tone="danger">Stopped</Badge>;
+  if (!c.finished_at) return <Badge tone="info">{`Running, ${bytes(c.bytes)}`}</Badge>;
+  return (
+    <span className="row" title={dateTime(c.finished_at)}>
+      <Badge tone={c.lost ? "danger" : c.replaced ? "warning" : "success"}>{c.lost ? `${count(c.lost)} lost` : c.replaced ? `${count(c.replaced)} replaced` : "No damage"}</Badge>
+      <span className="muted small">{relative(c.finished_at)}</span>
+    </span>
+  );
+}
+
+/** What runs in the background, and what is only started by a person. */
+function Upkeep({ c, onChanged }: { c: ClusterInfo; onChanged: () => void }) {
+  const act = useAction();
+  const run = (f: () => Promise<unknown>) => void act.run(f).then((ok) => ok && onChanged());
+  const checks = Object.values(c.scrub.disks);
+  const checking = checks.some((d) => !d.finished_at);
+  const problems = checks.filter((d) => d.stopped);
+  const lost = [...new Set(checks.flatMap((d) => d.lost_objects))];
+  const r = c.rebalance;
+  const moved = r ? `${count(r.moved)} pieces, ${bytes(r.bytes)}` : "";
+  return (
+    <Card title="Upkeep" icon={<Icon.Heartbeat />}>
+      <div className="settings">
+        {act.error ? <Alert>{act.error}</Alert> : null}
+        {problems.map((d, i) => (
+          <Alert key={i}>The check of a disk stopped: {d.stopped}. Make sure that the disk is mounted and healthy, then check again.</Alert>
+        ))}
+        {lost.length ? (
+          <Alert>
+            There is no good copy of these objects, restore them from a backup: <code>{lost.join(", ")}</code>
+          </Alert>
+        ) : null}
+        <SettingRow
+          icon={<Icon.ShieldCheck />}
+          title="Check stored data"
+          state={<Badge tone={checking ? "info" : c.scrub.days ? "success" : "neutral"}>{checking ? "Running" : c.scrub.days ? `Every ${c.scrub.days} days` : "Off"}</Badge>}
+          hint="Every node reads its disks again, slowly, and replaces damaged copies from good ones."
+          action={
+            c.scrub.days ? (
+              <Button variant="secondary" size="sm" busy={act.busy} disabled={checking} onClick={() => run(() => cluster.checkDisks())}>
+                Check now
+              </Button>
+            ) : null
+          }
+        />
+        <SettingRow
+          icon={<Icon.Disks />}
+          title="Spread data evenly"
+          state={r?.running ? <Badge tone={r.waiting ? "warning" : "info"}>{r.waiting ? "Waiting" : "Running"}</Badge> : r?.finished_at ? <Badge tone="success">{`Done ${relative(r.finished_at)}`}</Badge> : <Badge tone="neutral">Not needed yet</Badge>}
+          hint={r?.waiting ? `It goes on when everything is reachable: ${r.waiting}.` : r?.running ? `Moved so far: ${moved}.` : `Moves existing data to disks and nodes that were added. ${r?.finished_at ? `Last time: ${moved}.` : "New data is spread by itself."}`}
+          action={
+            <Button variant="secondary" size="sm" busy={act.busy} onClick={() => run(() => cluster.rebalance(!r?.running))}>
+              {r?.running ? "Stop" : "Start"}
+            </Button>
+          }
+        />
+      </div>
+    </Card>
+  );
 }
 
 type Decision = { kind: "node"; node: ClusterNode } | { kind: "disk"; disk: ClusterDisk };
@@ -106,7 +170,7 @@ export function ClusterPage() {
             </Card>
             <Card title="Disks" icon={<Icon.Disks />} flush>
               <Table
-                head={["Disk ID", "Node", "Status", "Holds data", ""]}
+                head={["Disk ID", "Node", "Status", "Holds data", "Last check", ""]}
                 rows={c.disks.map((d) => ({
                   key: d.id,
                   cells: [
@@ -114,6 +178,7 @@ export function ClusterPage() {
                     d.node === null ? <span className="muted">unknown</span> : `Node ${d.node}`,
                     <Badge tone={DISK_TONE[d.status]}>{d.status}</Badge>,
                     d.in_use ? "Yes" : "No",
+                    <LastCheck c={c.scrub.disks[d.id]} />,
                     d.status === "missing" ? (
                       <Button variant="danger" size="sm" onClick={() => open({ kind: "disk", disk: d })}>
                         Declare lost
@@ -123,6 +188,7 @@ export function ClusterPage() {
                 }))}
               />
             </Card>
+            <Upkeep c={c} onChanged={() => void reload()} />
             {alone ? (
               <p className="muted small">This is a single server. To survive the loss of a machine, run three or more nodes.</p>
             ) : (

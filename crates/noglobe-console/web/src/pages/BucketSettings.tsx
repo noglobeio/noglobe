@@ -2,12 +2,12 @@
 // list of deleted objects, which versioning makes recoverable.
 
 import { useState, type ReactNode } from "react";
-import { buckets, type BucketDetail, type DeletedObject, type LifecycleRule, type ObjectLock } from "../api";
+import { buckets, type BucketDetail, type CorsRule, type DeletedObject, type LifecycleRule, type ObjectLock } from "../api";
 import { bytes, count, dateTime, relative } from "../format";
 import { useAction, useData } from "../hooks";
 import { Icon } from "../icons";
 import { navigate } from "../router";
-import { Alert, Badge, Button, Card, Checkbox, ConfirmDialog, Empty, Field, KeyValue, Loader, Modal, Segmented, Select, SettingRow, Table } from "../ui";
+import { Alert, Badge, Button, Card, Checkbox, ConfirmDialog, Empty, Field, KeyValue, ListEditor, Loader, Modal, Segmented, Select, SettingRow, Table, Tag, TagEditor } from "../ui";
 
 type Props = { bucket: BucketDetail; onChanged: () => void };
 
@@ -40,6 +40,8 @@ export function Settings({ bucket: b, onChanged }: Props) {
         />
       </Card>
       <Protection bucket={b} onChanged={onChanged} />
+      {b.cors ? <WebAccess bucket={b} rules={b.cors} onChanged={onChanged} /> : null}
+      {b.tags && (b.can.write_tags || Object.keys(b.tags).length) ? <BucketTags bucket={b} onChanged={onChanged} /> : null}
       {b.can.delete_bucket ? (
         <Card title="Delete bucket" icon={<Icon.Delete />}>
           <div className="row row--between">
@@ -66,6 +68,124 @@ export function Settings({ bucket: b, onChanged }: Props) {
         Its policy and settings are removed as well. This cannot be undone.
       </ConfirmDialog>
     </div>
+  );
+}
+
+function BucketTags({ bucket: b, onChanged }: Props) {
+  const act = useAction();
+  const tags = b.tags ?? {};
+  return (
+    <Card title="Tags" icon={<Icon.Filter />}>
+      <div className="stack">
+        {act.error ? <Alert>{act.error}</Alert> : null}
+        {b.can.write_tags ? <TagEditor label="Add tag" tags={tags} onChange={(t) => void act.run(() => buckets.setTags(b.name, t)).then((ok) => ok && onChanged())} /> : <KeyValue items={Object.entries(tags)} />}
+      </div>
+    </Card>
+  );
+}
+
+function WebAccess({ bucket: b, rules, onChanged }: Props & { rules: CorsRule[] }) {
+  const [editing, setEditing] = useState<number | null>(null);
+  const act = useAction();
+  const save = (next: CorsRule[]) =>
+    act.run(() => buckets.setCors(b.name, next)).then((ok) => {
+      if (ok) onChanged();
+      return ok;
+    });
+  return (
+    <Card
+      flush
+      title="Access from web pages (CORS)"
+      icon={<Icon.Network />}
+      actions={
+        b.can.write_cors ? (
+          <Button size="sm" icon={<Icon.Add />} onClick={() => setEditing(-1)}>
+            Add rule
+          </Button>
+        ) : null
+      }
+    >
+      {act.error && editing === null ? <Alert>{act.error}</Alert> : null}
+      {rules.length ? (
+        <Table
+          head={["Pages from", "May", "Headers", ""]}
+          rows={rules.map((r, i) => ({
+            key: `${i} ${r.id}`,
+            cells: [
+              <div className="stack stack--sm">{r.origins.map((o) => <code key={o} className="mono">{o}</code>)}</div>,
+              <div className="row">{r.methods.map((m) => <Tag key={m}>{m}</Tag>)}</div>,
+              r.headers.length ? <code className="mono">{r.headers.join(", ")}</code> : <span className="muted">Only simple ones</span>,
+              b.can.write_cors ? (
+                <div className="row row--end">
+                  <Button variant="ghost" size="sm" iconOnly label={`Edit rule ${i + 1}`} icon={<Icon.Edit />} onClick={() => setEditing(i)} />
+                  <Button variant="ghost" size="sm" iconOnly label={`Delete rule ${i + 1}`} icon={<Icon.Delete />} busy={act.busy} onClick={() => void save(rules.filter((_, j) => j !== i))} />
+                </div>
+              ) : null,
+            ],
+          }))}
+        />
+      ) : (
+        <Empty icon={<Icon.Network />}>Scripts of other web sites cannot use this bucket. Add a rule if a web application uploads or loads objects directly.</Empty>
+      )}
+      {editing !== null ? (
+        <CorsDialog
+          rule={rules[editing]}
+          busy={act.busy}
+          error={act.error}
+          onClose={() => {
+            setEditing(null);
+            act.setError(null);
+          }}
+          onSave={(r) => void save(editing < 0 ? [...rules, r] : rules.map((o, i) => (i === editing ? r : o))).then((ok) => ok && setEditing(null))}
+        />
+      ) : null}
+    </Card>
+  );
+}
+
+const METHODS = ["GET", "HEAD", "PUT", "POST", "DELETE"];
+
+function CorsDialog({ rule, busy, error, onClose, onSave }: { rule?: CorsRule; busy: boolean; error: string | null; onClose: () => void; onSave: (r: CorsRule) => void }) {
+  const [origins, setOrigins] = useState(rule?.origins ?? []);
+  const [methods, setMethods] = useState(rule?.methods ?? ["GET", "HEAD"]);
+  const [headers, setHeaders] = useState(rule?.headers ?? ["*"]);
+  const [expose, setExpose] = useState(rule?.expose ?? ["ETag"]);
+  const [age, setAge] = useState(rule?.max_age?.toString() ?? "3600");
+  return (
+    <Modal
+      open
+      wide
+      title={rule ? "Edit rule for web pages" : "Add rule for web pages"}
+      onClose={onClose}
+      onSubmit={() => onSave({ id: rule?.id ?? "", origins, methods, headers, expose, max_age: age.trim() ? Number(age) : null })}
+      footer={
+        <>
+          <Button variant="secondary" onClick={onClose}>
+            Cancel
+          </Button>
+          <Button type="submit" busy={busy} disabled={!origins.length || !methods.length} icon={<Icon.Network />}>
+            Save rule
+          </Button>
+        </>
+      }
+    >
+      <div className="stack stack--lg">
+        {error ? <Alert>{error}</Alert> : null}
+        <ListEditor label="Origin of the pages" items={origins} onChange={setOrigins} placeholder="https://app.example.com" empty="Add at least one. A * stands for any text." />
+        <div className="stack stack--sm" role="group" aria-label="They may">
+          <h3 className="subhead">They may</h3>
+          <div className="row">
+            {METHODS.map((m) => (
+              <Checkbox key={m} label={m} checked={methods.includes(m)} onChange={(on) => setMethods(METHODS.filter((x) => (x === m ? on : methods.includes(x))))} />
+            ))}
+          </div>
+        </div>
+        <ListEditor label="Request headers they may send" items={headers} onChange={setHeaders} placeholder="content-type" empty="Only simple headers" />
+        <ListEditor label="Response headers they may read" items={expose} onChange={setExpose} placeholder="ETag" empty="Only simple headers" />
+        <Field label="Browsers remember this for (seconds)" type="number" min={0} max={86400} value={age} onChange={(e) => setAge(e.target.value)} />
+        <p className="muted small">This does not give access to anybody: requests still need a signature or a presigned address.</p>
+      </div>
+    </Modal>
   );
 }
 
@@ -204,6 +324,9 @@ function scope(r: LifecycleRule): ReactNode {
   return (
     <>
       {r.prefix ? <code className="mono">{r.prefix}</code> : "All objects"}
+      {Object.entries(r.tags).map(([k, v]) => (
+        <Tag key={k}>{`${k}=${v}`}</Tag>
+      ))}
       {sizes ? <span className="muted small">{` ${sizes}`}</span> : null}
     </>
   );
@@ -307,6 +430,8 @@ function RuleDialog({ rule, taken, versioned, busy, error, onClose, onSave }: { 
   const [old, setOld] = useState(rule?.noncurrent_days?.toString() ?? "");
   const [keep, setKeep] = useState(rule?.noncurrent_keep ? String(rule.noncurrent_keep) : "");
   const [abort, setAbort] = useState(rule?.abort_days?.toString() ?? "");
+  const [tags, setTags] = useState(rule?.tags ?? {});
+  const tagged = Object.keys(tags).length > 0;
   const clash = taken.includes(id.trim());
   const nothing = when === "never" && !old.trim() && !abort.trim();
   return (
@@ -328,6 +453,7 @@ function RuleDialog({ rule, taken, versioned, busy, error, onClose, onSave }: { 
           noncurrent_days: number(old),
           noncurrent_keep: number(old) ? number(keep) : null,
           abort_days: number(abort),
+          tags,
         })
       }
       footer={
@@ -368,7 +494,8 @@ function RuleDialog({ rule, taken, versioned, busy, error, onClose, onSave }: { 
           <Field label="Only larger than (bytes)" type="number" min={0} disabled={!!abort.trim()} value={larger} onChange={(e) => setLarger(e.target.value)} />
           <Field label="Only smaller than (bytes)" type="number" min={1} disabled={!!abort.trim()} value={smaller} onChange={(e) => setSmaller(e.target.value)} />
         </div>
-        <Field label="Abort unfinished uploads after (days)" type="number" min={1} max={36500} disabled={!!larger.trim() || !!smaller.trim()} value={abort} onChange={(e) => setAbort(e.target.value)} hint="Empty: never. Cannot be combined with object sizes." />
+        <TagEditor label="Only objects with these tags" tags={tags} onChange={setTags} />
+        <Field label="Abort unfinished uploads after (days)" type="number" min={1} max={36500} disabled={!!larger.trim() || !!smaller.trim() || tagged} value={abort} onChange={(e) => setAbort(e.target.value)} hint="Empty: never. Cannot be combined with object sizes or tags." />
         <Checkbox label="This rule is active" checked={enabled} onChange={setEnabled} />
       </div>
     </Modal>
