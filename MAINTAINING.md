@@ -10,9 +10,10 @@ How changes get in, who decides, and what the repository enforces. For contribut
 | `main` changes through pull requests only; no force pushes, no deletion | every public repository |
 | One approval from an owner in [CODEOWNERS](.github/CODEOWNERS); new commits cancel it | every public repository |
 | All review conversations are resolved | every public repository |
-| `test (ubuntu-latest)`, `docs` and `agreement` have passed | noglobe |
+| `test (ubuntu-latest)`, `docs`, `version` and `agreement` have passed | noglobe |
 | Squash merge only: one pull request is one commit, its title the message | every public repository |
-| Only administrators make version tags (`v*`), so only they can publish a release | every public repository |
+| Version tags (`v*`) are never moved or deleted | every public repository |
+| `version`: not lower than the last release; in a library, changed code needs a higher one | every repository that publishes |
 | Workflows of outside contributors wait for a maintainer's click | every public repository |
 
 Administrators can pass these rules, because GitHub lets nobody approve their own pull
@@ -74,15 +75,31 @@ reporter by name if they like.
 
 ## A release
 
-1. `main` is green, the macOS tests included. [CHANGELOG.md](CHANGELOG.md) names what changed
-   and what an administrator has to do.
-2. Version numbers in `Cargo.toml` and `clients/`; upgrade a running cluster of the previous
-   version, node by node.
-3. Tag `vX.Y.Z`. The workflow builds packages, image and release; a release in a library's
-   repository sends it to its registry.
-4. A published version is never replaced. If something is wrong, publish the next one.
+Everything is published by GitHub Actions, and only from `main`. **Raising the version is
+the release:** the merge that brings a higher version publishes it, any other merge
+publishes nothing.
 
-Versions: before 1.0 a minor version (0.5) may change the API, a patch (0.4.1) only fixes.
+1. `main` is green, the macOS tests included. Try the upgrade of a running cluster of the
+   previous version, node by node.
+2. A pull request raises the version and names in [CHANGELOG.md](CHANGELOG.md) what changed
+   and what an administrator has to do.
+3. Merge it. The workflow builds, publishes, and makes the tag and the release at the end.
+   If it stops halfway, "Re-run failed jobs" goes on from there.
+
+| Repository | Version in | Goes to |
+|---|---|---|
+| noglobe | `Cargo.toml` | GitHub release, Docker Hub |
+| noglobe-js | `package.json` | npm |
+| noglobe-python | `pyproject.toml` | PyPI |
+| noglobe-csharp | `src/Noglobe.csproj` | NuGet |
+| noglobe-java | `build.gradle.kts` | Maven Central |
+| noglobe-ruby | `noglobe.gemspec` | RubyGems |
+| noglobe-rust | `Cargo.toml` | crates.io |
+| noglobe-go, noglobe-php, noglobe-swift | `VERSION` | the tag is the release |
+
+A published version is never replaced. If something is wrong, publish the next one. Before
+1.0 a minor version (0.5) may change the API, a patch (0.4.1) only fixes. The libraries
+count for themselves.
 
 ## New maintainers
 

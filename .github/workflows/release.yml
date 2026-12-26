@@ -1,32 +1,31 @@
-# A tag such as v0.4.0 makes a release: packages for Linux and macOS, and the
-# image if the secrets DOCKERHUB_USERNAME and DOCKERHUB_TOKEN exist. If there is
-# a release for the tag already, nothing happens.
+# Every merge into main: if the version in Cargo.toml is higher than the last tag,
+# this builds the packages for Linux and macOS, pushes the image to Docker Hub and
+# creates the tag and the release. Otherwise nothing happens. In a pull request
+# only the version is checked.
 name: Release
 on:
-  push:
-    tags: ["v*"]
-permissions:
-  contents: write
+  push: { branches: [main] }
+  pull_request:
+  workflow_dispatch:
+permissions: { contents: read }
+concurrency: { group: "release-${{ github.ref }}", cancel-in-progress: false }
 jobs:
-  check:
+  version:
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     outputs:
-      needed: ${{ steps.exists.outputs.needed }}
+      version: ${{ steps.version.outputs.version }}
+      publish: ${{ steps.version.outputs.publish }}
     steps:
       - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: The tag must match the version
-        run: test "$GITHUB_REF_NAME" = "v$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
-      - id: exists
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          if gh release view "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1
-          then echo "needed=false"; else echo "needed=true"; fi >> "$GITHUB_OUTPUT"
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - id: version
+        run: bash .github/version.sh "$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
   macos:
-    needs: check
-    if: needs.check.outputs.needed == 'true'
+    needs: version
+    if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && needs.version.outputs.publish == 'true'
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
     runs-on: macos-latest
     timeout-minutes: 60
     steps:
@@ -35,16 +34,19 @@ jobs:
           persist-credentials: false
       - run: npm ci && npm run -s build
         working-directory: crates/noglobe-console/web
-      - run: mkdir -p "dist/${GITHUB_REF_NAME#v}" && bash packaging/build-macos.sh arm64 amd64
+      - run: mkdir -p "dist/$VERSION" && bash packaging/build-macos.sh arm64 amd64
       - uses: actions/upload-artifact@v4
         with:
           name: macos
           path: dist/*/noglobe-*-darwin-*.tar.gz
   release:
-    needs: [check, macos]
+    needs: [version, macos]
+    permissions:
+      contents: write
     runs-on: ubuntu-latest
     timeout-minutes: 90
     env:
+      VERSION: ${{ needs.version.outputs.version }}
       DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
     steps:
       - uses: actions/checkout@v4
@@ -55,15 +57,6 @@ jobs:
         with:
           name: macos
           path: macos
-      - name: Create the release
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          out="dist/${GITHUB_REF_NAME#v}"
-          find macos -name '*.tar.gz' -exec cp {} "$out/" \;
-          (cd "$out" && sha256sum noglobe-* > SHA256SUMS)
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag \
-            --title "noglobe ${GITHUB_REF_NAME#v}" --generate-notes "$out"/noglobe-* "$out/SHA256SUMS"
       - uses: docker/setup-qemu-action@v3
         if: env.DOCKERHUB_USERNAME != ''
       - uses: docker/setup-buildx-action@v3
@@ -77,6 +70,16 @@ jobs:
         if: env.DOCKERHUB_USERNAME != ''
         run: >
           docker buildx build --push --platform linux/amd64,linux/arm64
-          --build-arg "VERSION=${GITHUB_REF_NAME#v}"
-          -t "noglobe/noglobe:${GITHUB_REF_NAME#v}" -t noglobe/noglobe:latest
-          -f packaging/Dockerfile "dist/${GITHUB_REF_NAME#v}"
+          --build-arg "VERSION=$VERSION"
+          -t "noglobe/noglobe:$VERSION" -t noglobe/noglobe:latest
+          -f packaging/Dockerfile "dist/$VERSION"
+      # Last, so that a run that stopped before can be started again.
+      - name: Create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          out="dist/$VERSION"
+          find macos -name '*.tar.gz' -exec cp {} "$out/" \;
+          (cd "$out" && sha256sum noglobe-* > SHA256SUMS)
+          gh release create "v$VERSION" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "noglobe $VERSION" --generate-notes "$out"/noglobe-* "$out/SHA256SUMS"
