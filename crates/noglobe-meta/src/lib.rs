@@ -40,3 +40,4 @@ pub use command::{
 pub use error::MetaError;
 pub use group::{MetaGroup, one_request};
 pub use types::{MetaNode, RaftNodeId, TypeConfig};
+pub use versions::ObjectExpiry;

@@ -252,6 +252,8 @@ handling, drain, superblock repair command. Console: jobs with progress
 - [x] Attack scripts for the S3 API and the console (`tests/security`)
 - [x] Benchmarks against RustFS, MinIO, Garage and SeaweedFS (`bench/`)
 - [x] Client libraries for the console API (`clients/`)
+- [x] 0.5: libraries with access keys instead of a sign-in, for files, links and administration;
+  files that end by themselves (ADR-026)
 
 ## M8 — Erasure coding *(done)*
 

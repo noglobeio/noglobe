@@ -13,3 +13,4 @@ crates/noglobe-console/web/src/icons.generated.tsx
 .env
 .env.*
 /dist/
+__pycache__/

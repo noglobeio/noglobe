@@ -18,7 +18,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Request, State};
+use axum::extract::{ConnectInfo, OriginalUri, Request, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -29,7 +29,8 @@ use noglobe_iam::model::{
     UserStatus,
 };
 use noglobe_iam::policy::{
-    self, Context, Named, Policy, PolicyKind, PolicySet, Principal, Request as PolicyRequest,
+    self, Context, Effect, Named, Policy, PolicyKind, PolicySet, Principal,
+    Request as PolicyRequest, Spec,
 };
 use noglobe_iam::totp::{self, TotpSecret};
 use noglobe_iam::{password, secret, token};
@@ -247,10 +248,96 @@ pub async fn gate(State(state): State<Arc<AppState>>, req: Request, next: Next) 
             .into_response(),
         );
     }
-    if req.method() != Method::GET && req.method() != Method::HEAD && !same_origin(req.headers()) {
+    // A signature cannot come from a page of another site, as a cookie can.
+    let req = match signed_request(&state, req).await {
+        Ok(r) => r,
+        Err(e) => return with_headers(e.into_response()),
+    };
+    if req.method() != Method::GET
+        && req.method() != Method::HEAD
+        && req.extensions().get::<KeyCaller>().is_none()
+        && !same_origin(req.headers())
+    {
         return with_headers(ApiError::forbidden("cross-origin request refused").into_response());
     }
     noglobe_meta::one_request(next.run(req)).await
+}
+
+/// Who signed a request to this API with an access key, instead of signing in.
+/// Set by [`gate`] only.
+#[derive(Clone)]
+pub(crate) struct KeyCaller {
+    user: UserRecord,
+    policy: Option<String>,
+}
+
+/// Bodies of signed requests are read before their digest is compared.
+const MAX_SIGNED_BODY: usize = 1024 * 1024;
+
+/// Checks the signature, if there is one, the same way as for S3.
+async fn signed_request(state: &AppState, req: Request) -> ApiResult<Request> {
+    if !req.headers().contains_key(header::AUTHORIZATION) {
+        return Ok(req);
+    }
+    let (mut parts, body) = req.into_parts();
+    // Routing has cut the path, and what was signed is the whole one.
+    let uri = parts.extensions.get::<OriginalUri>().map(|u| u.0.clone());
+    let uri = uri.unwrap_or_else(|| parts.uri.clone());
+    let query = noglobe_s3::uri::Query::parse(uri.query().unwrap_or(""))?;
+    let by = crate::s3::signer(state, &parts.method, &uri, &parts.headers, &query).await?;
+    let by = by
+        .filter(|b| !b.presigned)
+        .ok_or_else(ApiError::unauthenticated)?;
+    let noglobe_s3::sigv4::Payload::Sha256(want) = by.payload else {
+        return Err(ApiError::bad_request(
+            "x-amz-content-sha256 must be the SHA-256 of the body",
+        ));
+    };
+    let body = axum::body::to_bytes(body, MAX_SIGNED_BODY)
+        .await
+        .map_err(|_| {
+            ApiError::bad_request("request body too large; objects belong to the S3 API")
+        })?;
+    if <[u8; 32]>::from(<sha2::Sha256 as sha2::Digest>::digest(&body)) != want {
+        return Err(ApiError::bad_request(
+            "x-amz-content-sha256 is not the SHA-256 of the body",
+        ));
+    }
+    parts.extensions.insert(KeyCaller {
+        user: by.user,
+        policy: by.key.session_policy,
+    });
+    Ok(Request::from_parts(parts, axum::body::Body::from(body)))
+}
+
+/// The session of the browser, or the access key that signed the request.
+pub(crate) async fn identify(
+    state: &AppState,
+    h: &HeaderMap,
+    key: Option<KeyCaller>,
+    csrf: bool,
+) -> ApiResult<Authed> {
+    let Some(k) = key else {
+        return authenticate(state, h, true, csrf).await;
+    };
+    let now = state.clock.now();
+    Ok(Authed {
+        // Stands for no stored session, and never counts as a second factor.
+        session: SessionRecord {
+            digest: [0; 32],
+            csrf_digest: [0; 32],
+            user: k.user.name.clone(),
+            created_at: now,
+            last_seen: now,
+            expires_at: now,
+            mfa_satisfied: false,
+            source_ip: String::new(),
+            user_agent: String::new(),
+        },
+        user: k.user,
+        csrf: String::new(),
+        key: Some(ByKey { policy: k.policy }),
+    })
 }
 
 /// `Origin` must be present and match `Host`; `Sec-Fetch-Site`, if sent,
@@ -417,6 +504,19 @@ pub(crate) struct Authed {
     pub(crate) session: SessionRecord,
     pub(crate) user: UserRecord,
     pub(crate) csrf: String,
+    /// The caller has no session, but an access key.
+    pub(crate) key: Option<ByKey>,
+}
+
+pub(crate) struct ByKey {
+    /// The key's own policy, which narrows what its owner may do.
+    pub(crate) policy: Option<String>,
+}
+
+impl Authed {
+    pub(crate) fn key_policy(&self) -> Option<&str> {
+        self.key.as_ref()?.policy.as_deref()
+    }
 }
 
 /// Did this session really pass a second factor? `mfa_satisfied` only says
@@ -436,6 +536,10 @@ pub(crate) fn session_has_mfa(session: &SessionRecord, user: &UserRecord) -> boo
 /// Besides the policy decision this demands a session with a real second
 /// factor. Sign-in already forces enrollment for administrators, but a user
 /// can be promoted while holding a password-only session.
+///
+/// An access key has no second factor. It may do this only if it was made for
+/// it: with a policy of its own that allows the action. Making such a key takes
+/// a session with a second factor, and keys for S3 stay without these rights.
 pub(crate) async fn authorize_admin(
     state: &AppState,
     a: &Authed,
@@ -445,13 +549,19 @@ pub(crate) async fn authorize_admin(
 ) -> ApiResult<()> {
     let mfa = session_has_mfa(&a.session, &a.user);
     let ctx = request_context(state, &a.user.name, ip, mfa);
-    if !allowed(state, &a.user, action, resource, &ctx).await? {
+    if a.key.is_some() && a.key_policy().is_none() {
+        tracing::info!(target: "audit", event = "iam.denied", reason = "key", user = %a.user.name, action, resource);
+        return Err(ApiError::forbidden(
+            "this access key is for files; administration needs one with a policy that names iam: or admin: actions",
+        ));
+    }
+    if !allowed(state, &a.user, a.key_policy(), action, resource, &ctx).await? {
         tracing::info!(target: "audit", event = "iam.denied", user = %a.user.name, action, resource);
         return Err(ApiError::forbidden(format!(
             "{action} is not allowed on {resource}"
         )));
     }
-    if !mfa {
+    if !mfa && a.key.is_none() {
         tracing::info!(target: "audit", event = "iam.denied", reason = "mfa", user = %a.user.name, action, resource);
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -538,6 +648,7 @@ pub(crate) async fn authenticate(
         session,
         user,
         csrf: expected,
+        key: None,
     })
 }
 
@@ -707,18 +818,7 @@ pub(crate) async fn allowed_s3(
     if user.is_root && session_policy.is_none() {
         return Ok(true);
     }
-    let mut pols = identity_policies(state, user).await?;
-    if user.is_root {
-        let all = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}"#;
-        let p = state.auth.policy(PolicyKind::Identity, all.into());
-        let p = p.map_err(ApiError::internal)?;
-        pols.push(("root".into(), p));
-    }
-    // A stored policy that no longer parses must not grant anything.
-    let session = session_policy
-        .map(|d| state.auth.policy(PolicyKind::Identity, d.into()))
-        .transpose()
-        .map_err(ApiError::internal)?;
+    let (pols, session) = policies_of(state, user, session_policy).await?;
     let bucket_policy = match bucket.filter(|_| !user.is_root) {
         Some(b) => {
             let b = b.clone();
@@ -753,6 +853,55 @@ pub(crate) async fn allowed_s3(
         },
     )
     .allowed)
+}
+
+type Parsed = Arc<Policy>;
+
+/// What the policy of an access key says about people and the deployment. It
+/// has to name `iam:` or `admin:`: many keys for files allow `*`, and nobody
+/// who made one wanted it to administer anything.
+pub(crate) fn administrative_part(p: &Policy) -> Policy {
+    let names = |a: &&String| {
+        ADMINISTRATIVE
+            .iter()
+            .any(|s| a.strip_prefix(s).is_some_and(|r| r.starts_with(':')))
+    };
+    let mut p = p.clone();
+    p.statements.retain_mut(|st| {
+        if st.effect == Effect::Deny {
+            return true;
+        }
+        let Spec::Is(actions) = &st.actions else {
+            return false;
+        };
+        let named: Vec<_> = actions.iter().filter(names).cloned().collect();
+        let any = !named.is_empty();
+        st.actions = Spec::Is(named);
+        any
+    });
+    p
+}
+
+/// The policies of a user, and that of the access key in use. Root, who needs
+/// none, gets one that allows everything, for its keys to narrow.
+async fn policies_of(
+    state: &AppState,
+    user: &UserRecord,
+    session_policy: Option<&str>,
+) -> ApiResult<(Vec<(String, Parsed)>, Option<Parsed>)> {
+    let mut pols = identity_policies(state, user).await?;
+    if user.is_root {
+        let all = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"*","Resource":"*"}]}"#;
+        let p = state.auth.policy(PolicyKind::Identity, all.into());
+        let p = p.map_err(ApiError::internal)?;
+        pols.push(("root".into(), p));
+    }
+    // A stored policy that no longer parses must not grant anything.
+    let session = session_policy
+        .map(|d| state.auth.policy(PolicyKind::Identity, d.into()))
+        .transpose()
+        .map_err(ApiError::internal)?;
+    Ok((pols, session))
 }
 
 /// Conditions about the tags of the object that a request is for.
@@ -829,19 +978,25 @@ async fn existing_tags(
 pub(crate) async fn allowed(
     state: &AppState,
     user: &UserRecord,
+    session_policy: Option<&str>,
     action: &str,
     resource: &str,
     ctx: &Context,
 ) -> ApiResult<bool> {
-    if user.is_root {
+    if user.is_root && session_policy.is_none() {
         return Ok(true);
     }
-    let pols = identity_policies(state, user).await?;
+    let (pols, session) = policies_of(state, user, session_policy).await?;
+    let session = session.map(|p| administrative_part(&p));
     let set = PolicySet {
         identity: pols
             .iter()
             .map(|(n, p)| Named { name: n, policy: p })
             .collect(),
+        session: session.as_ref().map(|p| Named {
+            name: "session",
+            policy: p,
+        }),
         ..Default::default()
     };
     let principal = Principal {
@@ -862,14 +1017,14 @@ pub(crate) async fn allowed(
 /// The first right in `wanted` that the user does not have, if any.
 pub(crate) async fn missing_right(
     state: &AppState,
-    user: &UserRecord,
+    a: &Authed,
     wanted: &policy::Rights,
     ctx: &Context,
 ) -> ApiResult<Option<String>> {
-    if user.is_root || wanted.is_empty() {
+    if (a.user.is_root && a.key.is_none()) || wanted.is_empty() {
         return Ok(None);
     }
-    let held = held(state, user, wanted, ctx).await?;
+    let held = held(state, &a.user, a.key_policy(), wanted, ctx).await?;
     Ok(wanted
         .iter()
         .zip(held)
@@ -881,15 +1036,21 @@ pub(crate) async fn missing_right(
 async fn held(
     state: &AppState,
     user: &UserRecord,
+    session_policy: Option<&str>,
     wanted: &policy::Rights,
     ctx: &Context,
 ) -> ApiResult<Vec<bool>> {
-    let pols = identity_policies(state, user).await?;
+    let (pols, session) = policies_of(state, user, session_policy).await?;
+    let session = session.map(|p| administrative_part(&p));
     let set = PolicySet {
         identity: pols
             .iter()
             .map(|(n, p)| Named { name: n, policy: p })
             .collect(),
+        session: session.as_ref().map(|p| Named {
+            name: "session",
+            policy: p,
+        }),
         ..Default::default()
     };
     let me = Principal {
@@ -930,7 +1091,7 @@ async fn permissions(state: &AppState, user: &UserRecord, ctx: &Context) -> ApiR
         .into_iter()
         .map(|(a, r)| (a, r.replace("${aws:username}", &user.name)))
         .collect();
-    let held = held(state, user, &wanted, ctx).await?;
+    let held = held(state, user, None, &wanted, ctx).await?;
     let mut list: Vec<String> = wanted
         .into_iter()
         .zip(held)
@@ -1031,6 +1192,7 @@ async fn login(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
     if !allowed(
         &state,
         &user,
+        None,
         "console:Login",
         policy::action::CONSOLE_RESOURCE,
         &ctx,
@@ -1433,11 +1595,12 @@ struct SimulateBody {
 
 async fn simulate(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
     let ip = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
+    let key = req.extensions().get::<KeyCaller>().cloned();
     let headers = req.headers().clone();
     let body = axum::body::to_bytes(req.into_body(), 64 * 1024)
         .await
         .map_err(|_| ApiError::bad_request("body too large"))?;
-    let a = authenticate(&state, &headers, true, true).await?;
+    let a = identify(&state, &headers, key, true).await?;
     authorize_admin(&state, &a, ip, "iam:SimulatePolicy", "arn:noglobe:iam:::*").await?;
     let b: SimulateBody = parse(&body)?;
     if !policy::action::is_known(&b.action) {
@@ -1497,7 +1660,8 @@ async fn simulate(State(state): State<Arc<AppState>>, req: Request) -> ApiResult
 
 async fn system_info(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
     let ip = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
-    let a = authenticate(&state, req.headers(), true, false).await?;
+    let key = req.extensions().get::<KeyCaller>().cloned();
+    let a = identify(&state, req.headers(), key, false).await?;
     authorize_admin(
         &state,
         &a,

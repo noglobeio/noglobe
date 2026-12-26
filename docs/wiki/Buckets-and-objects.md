@@ -58,6 +58,34 @@ Without versioning, a deleted object is gone for users at once. The space of lar
 [`keep_deleted_hours`](Configuration.md#storage); until then the chunk
 files still exist on disk, which can help in an emergency but is not a backup.
 
+## Files that end by themselves
+
+An upload can say how long the file is needed. After that time nobody can read it, and the
+server deletes it within seconds. No rule and no clean-up job is needed.
+
+- **In the console:** choose **Keep for** when you upload. Lists show when a file ends.
+- **In an application:** `expiresIn` in the [libraries](Clients.md).
+- **With any S3 tool:** the header `x-noglobe-expires-in` with the number of seconds, from 60
+  up to 315360000 (3650 days).
+
+```sh
+curl --aws-sigv4 "aws:amz:us-east-1:s3" --user "$KEY:$SECRET" -T report.pdf \
+  -H "x-amz-content-sha256: UNSIGNED-PAYLOAD" -H "x-noglobe-expires-in: 2592000" \
+  https://storage.example.com/documents/report.pdf
+```
+
+| | |
+|---|---|
+| Uploading again under the same name | the new file has its own time, or none |
+| Copying or restoring a file | the copy stays, unless you give it a time |
+| Versioning | only this version is deleted; older ones stay in the list, and the name shows nothing |
+| Object lock | the file is hidden, and deleted when its lock ends |
+| Replication | the other side gets the same end |
+| Changing the time | upload the file again, or copy it onto itself with the header |
+
+The space of large files is freed like after any [deletion](#deleting). For "delete
+everything under `logs/` after 30 days", a [lifecycle rule](#lifecycle-rules) is simpler.
+
 ## Versioning
 
 Turn it on in the **Settings** of a bucket, when you create it, or with
@@ -171,7 +199,7 @@ people without an account; all of them only read.
 |---|---|---|---|
 | **Link** | after a time you choose, up to 366 days, or when you end it | console | sending somebody a file |
 | **Public** object, folder or bucket | when you make it private again | console | images and downloads of a web site |
-| **Presigned address** | after up to 7 days | any S3 tool | applications |
+| **Link of an application** | after a time it chooses, up to 366 days | [library](Clients.md) or any S3 tool | a mail for each customer |
 
 ### Links
 
@@ -211,9 +239,20 @@ Links contain the address you opened the console at. If applications use another
 [`public_url`](Configuration.md#s3) under `[s3]`. There, `sharing = false` switches all of
 this off.
 
-### Presigned addresses
+### Links made by applications
 
-One operation on one key for up to seven days, made by any S3 tool. They can also upload.
+An application makes a link with its access key, without asking the server, so there may be
+millions of them. S3 calls this a presigned address. The person who gets it needs no account
+and no password and can open the file as often as they like until the link ends.
+
+- Reading: up to 366 days. Uploading: up to 7 days.
+- A link opens one file. Changing anything in it makes it invalid.
+- It ends early when the file is deleted, or when the key that made it is disabled. Give each
+  application its own key.
+- **Whoever has the link can open the file.** Send it only to the person it is for, let it live
+  as short as possible, and let the file [end by itself](#files-that-end-by-themselves) too.
+- For very sensitive files, let people sign in to your application and make a link for a few
+  minutes when they press Download.
 
 ```sh
 aws --profile noglobe s3 presign s3://documents/report.pdf --expires-in 86400

@@ -4,6 +4,36 @@ Versions follow [semantic versioning](https://semver.org). While they start with
 minor version may change behaviour; this file says so. Disks written by an older version
 can always be read by a newer one, not the other way round.
 
+## 0.5.0, December 2026
+
+For applications that give files to people.
+
+**New**
+
+- Files that end by themselves: an upload says how long to keep the file, in the console with
+  **Keep for**, in a library with `expiresIn`, or with the header `x-noglobe-expires-in`. From that
+  moment nobody can read it, and the server deletes it within seconds
+- Links made by applications (presigned `GET`) can work for up to 366 days instead of 7. People who
+  open one that has ended see a page that says so
+- **Connect an application** on the page of a bucket: an access key for this bucket only, and the
+  first lines of code in nine languages
+- The management API accepts access keys, so programs need no password, no second factor and no
+  session. Users and the deployment need a key whose own policy names the `iam:` or `admin:` actions;
+  a key made for files, even one that allows `*`, administers nothing
+
+**Changed**
+
+- The libraries are new. `NoglobeClient` stores files and makes links, `NoglobeAdmin` administers;
+  both take an access key. `login`, `logout` and everything around them are gone, and several calls
+  have clearer names, such as `createAccessKey` and `setBucketPolicy`. Version 0.4 of a library keeps
+  working with this server
+- Nobody can make an access key with `iam:` or `admin:` rights that they do not have themselves
+- The console asks how long to keep files before it uploads them
+- The Security center no longer warns about keys of root that have a policy of their own
+
+**Upgrading a cluster:** update all nodes, one after the other. Uploads with an end are refused until
+every node has the new version.
+
 ## 0.4.0, December 2026
 
 The first public release.

@@ -447,7 +447,7 @@ async fn finish(
         .await?
         .ok_or_else(|| refused("not_allowed", "user was deleted"))?;
     let ctx = request_context(state, &user.name, ip, false);
-    if !allowed(state, &user, "console:Login", CONSOLE_RESOURCE, &ctx).await? {
+    if !allowed(state, &user, None, "console:Login", CONSOLE_RESOURCE, &ctx).await? {
         return Err(refused(
             "not_allowed",
             format!("{name} lacks console:Login"),

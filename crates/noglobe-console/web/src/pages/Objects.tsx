@@ -5,7 +5,7 @@ import { ApiError, buckets, errorText, type BucketDetail, type ObjectEntry } fro
 import { bytes, count, dateTime, relative } from "../format";
 import { useAction, useData } from "../hooks";
 import { Icon } from "../icons";
-import { Alert, Art, Badge, Button, Card, Checkbox, ConfirmDialog, DownloadLink, DropZone, Empty, FileButton, Loader, Modal, PathBar, Progress, Segmented, Table, TextButton, Tile, Tiles, Toolbar } from "../ui";
+import { Alert, Art, Badge, Button, Card, Checkbox, ConfirmDialog, DownloadLink, DropZone, Empty, FileButton, KeyValue, LifetimeSelect, Loader, Modal, PathBar, Progress, Segmented, Table, TextButton, Tile, Tiles, Toolbar } from "../ui";
 import { FileIcon, ObjectPanel } from "./Preview";
 import { PublishDialog, ShareDialog } from "./Sharing";
 
@@ -141,7 +141,7 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
                           <Tile
                             key={id}
                             label={label}
-                            meta={`${"prefix" in e ? "Folder" : bytes(e.size)}${e.public ? " · Public" : ""}`}
+                            meta={`${"prefix" in e ? "Folder" : bytes(e.size)}${e.public ? " · Public" : ""}${"key" in e && e.expires_at !== null ? ` · Ends ${relative(e.expires_at)}` : ""}`}
                             image={thumb ? buckets.previewUrl(name, id) : undefined}
                             icon={"prefix" in e ? <Icon.Folder /> : <FileIcon kind={e.preview} />}
                             selected={can.delete_objects ? picked.includes(id) : undefined}
@@ -166,6 +166,7 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
                               {label}
                             </TextButton>
                             {e.public ? <Badge tone="warning">Public</Badge> : null}
+                            {"key" in e && e.expires_at !== null ? <span title={`Deleted on ${dateTime(e.expires_at)}`}><Badge tone="info">{`Ends ${relative(e.expires_at)}`}</Badge></span> : null}
                           </div>,
                           "prefix" in e ? <span className="muted">Folder</span> : bytes(e.size),
                           "prefix" in e ? <span className="muted">—</span> : <span title={dateTime(e.modified)}>{relative(e.modified)}</span>,
@@ -243,9 +244,11 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
 
 type Job = { file: File; key: string; sent: number; state: "waiting" | "sending" | "done" | "exists" | "failed" | "cancelled"; error?: string };
 
-/** Uploads the chosen files one after another and shows their progress. */
+/** Asks how long to keep the chosen files, uploads one after another and shows the progress. */
 function Uploader({ bucket, prefix, files, onClose, onChanged }: { bucket: string; prefix: string; files: File[]; onClose: () => void; onChanged: () => void }) {
   const [jobs, setJobs] = useState<Job[]>([]);
+  const [started, setStarted] = useState(false);
+  const [keep, setKeep] = useState<number | null>(null);
   const abort = useRef<AbortController | null>(null);
   const update = (i: number, p: Partial<Job>) => setJobs((js) => js.map((j, n) => (n === i ? { ...j, ...p } : j)));
 
@@ -259,7 +262,7 @@ function Uploader({ bucket, prefix, files, onClose, onChanged }: { bucket: strin
       }
       update(i, { state: "sending", sent: 0, error: undefined });
       try {
-        await buckets.upload(bucket, list[i]!.key, list[i]!.file, { overwrite, signal: ctl.signal, onProgress: (sent) => update(i, { sent }) });
+        await buckets.upload(bucket, list[i]!.key, list[i]!.file, { keep, overwrite, signal: ctl.signal, onProgress: (sent) => update(i, { sent }) });
         update(i, { state: "done", sent: list[i]!.file.size });
       } catch (e) {
         if (ctl.signal.aborted) update(i, { state: "cancelled" });
@@ -272,12 +275,49 @@ function Uploader({ bucket, prefix, files, onClose, onChanged }: { bucket: strin
   }
 
   useEffect(() => {
+    setStarted(false);
     if (!files.length) return;
-    const list = files.map((file): Job => ({ file, key: prefix + file.name, sent: 0, state: "waiting" }));
-    setJobs(list);
-    void send(list, list.map((_, i) => i), false);
+    setKeep(null);
+    setJobs(files.map((file): Job => ({ file, key: prefix + file.name, sent: 0, state: "waiting" })));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [files]);
+
+  if (files.length && !started)
+    return (
+      <Modal
+        open
+        title={files.length === 1 ? "Upload a file" : `Upload ${count(files.length)} files`}
+        onClose={onClose}
+        onSubmit={() => {
+          setStarted(true);
+          void send(jobs, jobs.map((_, i) => i), false);
+        }}
+        footer={
+          <>
+            <Button variant="secondary" onClick={onClose}>
+              Cancel
+            </Button>
+            <Button type="submit" icon={<Icon.Upload />} disabled={Number.isNaN(keep) || !jobs.length}>
+              Upload
+            </Button>
+          </>
+        }
+      >
+        <div className="stack">
+          <KeyValue
+            items={[
+              ["To", <code>{`${bucket}/${prefix}`}</code>],
+              [files.length === 1 ? "File" : "Files", files.length <= 3 ? files.map((f) => f.name).join(", ") : `${files[0]!.name} and ${count(files.length - 1)} more`],
+              ["Size", bytes(files.reduce((n, f) => n + f.size, 0))],
+            ]}
+          />
+          <div className="form-row">
+            <LifetimeSelect label="Keep for" initial={null} forever="Until somebody deletes it" onChange={setKeep} maxDays={3650} />
+          </div>
+          {keep === null ? null : <p className="muted small">The server deletes {files.length === 1 ? "the file" : "the files"} by itself after this time. It cannot be restored then.</p>}
+        </div>
+      </Modal>
+    );
 
   const running = jobs.some((j) => j.state === "sending" || j.state === "waiting");
   const existing = jobs.flatMap((j, i) => (j.state === "exists" ? [i] : []));

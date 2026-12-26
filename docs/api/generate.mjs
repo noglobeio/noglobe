@@ -93,12 +93,12 @@ const R = [
   ["Sharing", "post", "/buckets/{bucket}/sharing/links", "Create a link to an object", S({ key: str, seconds: int, download: bool }), ref("Link")],
   ["Sharing", "delete", "/buckets/{bucket}/sharing/links", "End a link", null, null, { "id!": "Id of the link" }],
   ["Objects", "get", "/buckets/{bucket}/object", "Details of an object", null, null, { "key!": "Object key" }],
-  ["Objects", "put", "/buckets/{bucket}/object", "Upload an object (the body is its content)", "binary", S({ etag: str }), { "key!": "Object key", overwrite: "true to replace an existing object" }],
+  ["Objects", "put", "/buckets/{bucket}/object", "Upload an object (the body is its content)", "binary", S({ etag: str }), { "key!": "Object key", overwrite: "true to replace an existing object", expires_in: "Seconds to keep the object, 60 to 315360000; then it is deleted. Without it, it stays" }],
   ["Objects", "get", "/buckets/{bucket}/download", "Download an object", null, "binary", { "key!": "Object key", version: "Version id; without it, the current one" }],
   ["Objects", "get", "/buckets/{bucket}/preview", "Content for safe display in a browser", null, "binary", { "key!": "Object key" }],
-  ["Objects", "post", "/buckets/{bucket}/delete", "Delete keys or a whole prefix, up to 500 objects per call", S({ keys: list(str), prefix: str }, [])],
+  ["Objects", "post", "/buckets/{bucket}/delete", "Delete up to 1000 keys, or a folder: repeat it while more is true", S({ keys: list(str), prefix: { ...str, description: "Folder, ending in /" } }, []), S({ deleted: int, more: bool })],
   ["Objects", "get", "/buckets/{bucket}/uploads", "Unfinished multipart uploads"],
-  ["Objects", "post", "/buckets/{bucket}/uploads", "Begin to upload a large object in parts", S({ key: str, content_type: str, overwrite: bool }, ["key"]), S({ id: str })],
+  ["Objects", "post", "/buckets/{bucket}/uploads", "Begin to upload a large object in parts", S({ key: str, content_type: str, overwrite: bool, expires_in: { ...int, description: "Seconds to keep the object" } }, ["key"]), S({ id: str })],
   ["Objects", "put", "/buckets/{bucket}/uploads/part", "Upload one part (the body is its content): 5 MiB to 5 GiB, the last may be smaller", "binary", S({ etag: str }), { "key!": "Object key", "id!": "Upload id", "part!": "Number of the part, 1 to 10000" }],
   ["Objects", "post", "/buckets/{bucket}/uploads/complete", "Make an object of the parts", S({ key: str, id: str, parts: list(S({ part: int, etag: str })), overwrite: bool }, ["key", "id", "parts"]), S({ etag: str })],
   ["Objects", "delete", "/buckets/{bucket}/uploads", "Abort a multipart upload", null, null, { "key!": "Object key", "id!": "Upload id" }],
@@ -149,6 +149,8 @@ const R = [
   ["Cluster", "post", "/cluster/rebalance", "Start or stop moving data to disks and nodes that were added", S({ running: bool })],
 ];
 
+// What belongs to a session of the console; access keys have none.
+const SESSION = (path) => path.startsWith("/auth/");
 const OPEN = new Set(["/auth/login", "/auth/providers", "/auth/sso/{id}/start", "/auth/sso/{id}/callback"]);
 const content = (b) => (b === "binary" ? { "application/octet-stream": { schema: { type: "string", format: "binary" } } } : { "application/json": { schema: b } });
 const paths = {};
@@ -159,18 +161,18 @@ for (const [tag, method, path, summary, body, response, query] of R) {
     tags: [tag], summary, operationId: `${method}${path.replace(/\{(\w+)\}/g, "$1").replace(/[^a-z]+(\w)/gi, (_, c) => c.toUpperCase())}`,
     ...(parameters.length ? { parameters } : {}),
     ...(body ? { requestBody: { required: true, content: content(body) } } : {}),
-    ...(OPEN.has(path) ? { security: [] } : method === "get" ? {} : { security: [{ session: [], csrf: [] }] }),
+    ...(OPEN.has(path) ? { security: [] } : SESSION(path) ? { security: [method === "get" ? { session: [] } : { session: [], csrf: [] }] } : method === "get" ? {} : { security: [{ session: [], csrf: [] }, { accessKey: [] }] }),
     responses: { "2XX": { description: "Success", ...(response ? { content: content(response) } : {}) }, "4XX": { description: "Refused", content: content(ref("Error")) } },
   };
 }
 const spec = {
   openapi: "3.1.0",
-  info: { title: "noglobe console API", version: "0.4.0", description: "Management API used by the web console. Applications store objects through the S3 API." },
+  info: { title: "noglobe management API", version: "0.5.0", description: "Buckets, people, keys and the cluster. The web console uses it with a session, programs with an access key whose own policy allows it. Applications store objects through the S3 API." },
   servers: [{ url: "/_noglobe/v1" }],
-  security: [{ session: [] }],
+  security: [{ session: [] }, { accessKey: [] }],
   tags: [...new Set(R.map((r) => r[0]))].map((name) => ({ name })),
   paths,
-  components: { schemas, securitySchemes: { session: { type: "apiKey", in: "cookie", name: "__Host-noglobe_session" }, csrf: { type: "apiKey", in: "header", name: "X-CSRF-Token" } } },
+  components: { schemas, securitySchemes: { session: { type: "apiKey", in: "cookie", name: "__Host-noglobe_session" }, csrf: { type: "apiKey", in: "header", name: "X-CSRF-Token" }, accessKey: { type: "apiKey", in: "header", name: "Authorization", description: "AWS Signature Version 4 for the service s3, over the full path /_noglobe/v1/…, with the SHA-256 of the body in x-amz-content-sha256. What administers people or the deployment needs a key with a policy of its own that allows the iam: or admin: action" } } },
 };
 writeFileSync(new URL("openapi.json", import.meta.url), JSON.stringify(spec, null, 1) + "\n");
 console.log(`${R.length} operations`);

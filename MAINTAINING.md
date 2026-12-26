@@ -99,7 +99,8 @@ to date. Do not edit it on Docker Hub.
 1. Change it in `clients/`, and raise its version there in the same pull request. The check
    `libraries` fails if you forget.
 2. After the merge, noglobe-sync opens a pull request in the library's repository.
-3. Merge that one: it publishes the library.
+3. Wait until its `test` is green, then merge that one: it publishes the library. The workflows of
+   a library live only in its own repository, the sync leaves them alone.
 
 | Repository | Version in | Goes to |
 |---|---|---|

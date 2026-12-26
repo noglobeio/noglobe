@@ -14,7 +14,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.4.0"
+version = "0.5.0"
 edition = "2024"
 rust-version = "1.89"
 license = "AGPL-3.0-only"
@@ -38,7 +38,7 @@ noglobe-console = { path = "crates/noglobe-console" }
 
 # async / http
 tokio = { version = "1.55", features = ["rt-multi-thread", "macros", "net", "signal", "fs", "io-util", "sync", "time"] }
-axum = { version = "0.8", default-features = false, features = ["tokio", "http1", "http2", "json", "query"] }
+axum = { version = "0.8", default-features = false, features = ["original-uri", "tokio", "http1", "http2", "json", "query"] }
 tower = { version = "0.5", features = ["util"] }
 # Own accept loop: TLS, header timeouts, connection limit.
 hyper = "1"
