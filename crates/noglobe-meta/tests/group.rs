@@ -286,11 +286,8 @@ async fn three_voters_replicate_and_survive_leader_loss() {
     let g3 = open(d.path(), 3, &cfg, &router).await;
     g1.initialize(members(&[1, 2, 3])).await.unwrap();
     let all = [&g1, &g2, &g3];
-    let leader_id = wait_leader(&all, None).await;
+    let (leader_id, last) = commit(&all, None, "bkt1").await;
     let leader = *all.iter().find(|g| g.id() == leader_id).unwrap();
-
-    let (last, r) = leader.write_indexed(create_bucket("bkt1")).await.unwrap();
-    r.unwrap();
     for g in all {
         wait_applied(g, last).await;
         assert!(
@@ -315,13 +312,7 @@ async fn three_voters_replicate_and_survive_leader_loss() {
 
     // Partition the leader away: the other two elect a new leader and keep committing.
     router.isolate(leader_id);
-    let new_leader_id = wait_leader(&all, Some(leader_id)).await;
-    let new_leader = *all.iter().find(|g| g.id() == new_leader_id).unwrap();
-    let (last2, r) = new_leader
-        .write_indexed(create_bucket("bkt2"))
-        .await
-        .unwrap();
-    r.unwrap();
+    let (_, last2) = commit(&all, Some(leader_id), "bkt2").await;
     // The isolated old leader must not serve a linearizable read.
     let stale = tokio::time::timeout(Duration::from_secs(3), leader.read(|v| v.buckets())).await;
     assert!(
@@ -384,11 +375,7 @@ async fn standalone_grows_to_three_voters_via_snapshot() {
     g1.raft().add_learner(3, m[&3].clone(), true).await.unwrap();
     g1.raft().change_membership([1, 2, 3], false).await.unwrap();
 
-    let (last, r) = g1
-        .write_indexed(create_bucket("after-growth"))
-        .await
-        .unwrap();
-    r.unwrap();
+    let (_, last) = commit(&[&g1, &g2, &g3], None, "after-growth").await;
     for g in [&g2, &g3] {
         wait_applied(g, last).await;
         assert_eq!(g.read_local(|v| v.buckets()).unwrap().len(), 61);
