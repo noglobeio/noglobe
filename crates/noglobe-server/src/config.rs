@@ -48,6 +48,9 @@ pub struct StorageConfig {
     pub scrub_days: u16,
     /// How fast each disk is read for that.
     pub scrub_mib_per_second: u32,
+    /// Space that stays free on each disk. Without a value 2 % of it, 1 to
+    /// 5 GiB; see [`crate::space`].
+    pub keep_free_gib: Option<u32>,
 }
 
 impl Default for StorageConfig {
@@ -58,6 +61,7 @@ impl Default for StorageConfig {
             encrypt: false,
             scrub_days: 30,
             scrub_mib_per_second: 32,
+            keep_free_gib: None,
         }
     }
 }

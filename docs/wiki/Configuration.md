@@ -92,6 +92,7 @@ it up, add the section, run `noglobe admin master-key wrap` and restart.
 | Setting | Default | Meaning |
 |---|---|---|
 | `keep_deleted_hours` | 24 | Hours until the space of deleted and overwritten objects is freed, 1 to 24. Running downloads of a deleted object can finish in this time. Use the same value on every node |
+| `keep_free_gib` | 2 % of the disk, 1 to 5 | GiB that stay free on each disk, so that deleting always works. See [When a disk is full](Disks-and-file-systems.md#when-a-disk-is-full) |
 | `scrub_days` | 30 | Read all data on this node's disks again after this many days and replace damaged copies from good ones; 0 switches it off |
 | `scrub_mib_per_second` | 32 | How fast each disk is read for that. 32 MiB/s are about 2.6 TiB a day |
 | `erasure_coding` | `true` | Store objects over 1 MiB as shards when four or more nodes are online; `false` always writes copies |

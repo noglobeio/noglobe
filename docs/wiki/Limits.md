@@ -21,9 +21,8 @@ the hard way.
   (use sticky sessions for the console)
 - Reusing the space of deleted small objects on macOS. On Linux it is free at
   once; elsewhere when everything in the same pack file (256 MiB) is deleted
-
-- Kubernetes: no operator, no Helm chart, no tested manifests. The image runs as a
-  normal container without root
+- Clusters on Kubernetes: there is a tested file for [one server](Installation.md#kubernetes),
+  but no operator and no Helm chart
 - Windows as a server
 
 **Fixed limits**
@@ -32,7 +31,7 @@ the hard way.
 |---|---|
 | Nodes | 7 |
 | Single upload | 5 GiB |
-| Multipart upload | 10,000 parts |
+| Multipart upload | 10,000 parts of up to 5 GiB, together 48.8 TiB |
 | Key length | 1024 bytes |
 | Policy document | 64 KiB request size |
 | Simultaneous uploads over 1 MiB per node | one for each 16 MiB of memory the process may use (in a cluster 32 MiB), at least 8, at most 256; more wait for their turn, and get `503 SlowDown` after 20 seconds |

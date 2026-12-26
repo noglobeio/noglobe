@@ -2608,6 +2608,83 @@
      }
     }
    },
+   "post": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "Begin to upload a large object in parts",
+    "operationId": "postBucketsBucketUploads",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "key"
+        ],
+        "properties": {
+         "key": {
+          "type": "string"
+         },
+         "content_type": {
+          "type": "string"
+         },
+         "overwrite": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "id"
+         ],
+         "properties": {
+          "id": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   },
    "delete": {
     "tags": [
      "Objects"
@@ -2651,6 +2728,198 @@
     "responses": {
      "2XX": {
       "description": "Success"
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/uploads/part": {
+   "put": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "Upload one part (the body is its content): 5 MiB to 5 GiB, the last may be smaller",
+    "operationId": "putBucketsBucketUploadsPart",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "key",
+      "in": "query",
+      "required": true,
+      "description": "Object key",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "id",
+      "in": "query",
+      "required": true,
+      "description": "Upload id",
+      "schema": {
+       "type": "string"
+      }
+     },
+     {
+      "name": "part",
+      "in": "query",
+      "required": true,
+      "description": "Number of the part, 1 to 10000",
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/octet-stream": {
+       "schema": {
+        "type": "string",
+        "format": "binary"
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "etag"
+         ],
+         "properties": {
+          "etag": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
+     },
+     "4XX": {
+      "description": "Refused",
+      "content": {
+       "application/json": {
+        "schema": {
+         "$ref": "#/components/schemas/Error"
+        }
+       }
+      }
+     }
+    }
+   }
+  },
+  "/buckets/{bucket}/uploads/complete": {
+   "post": {
+    "tags": [
+     "Objects"
+    ],
+    "summary": "Make an object of the parts",
+    "operationId": "postBucketsBucketUploadsComplete",
+    "parameters": [
+     {
+      "name": "bucket",
+      "in": "path",
+      "required": true,
+      "schema": {
+       "type": "string"
+      }
+     }
+    ],
+    "requestBody": {
+     "required": true,
+     "content": {
+      "application/json": {
+       "schema": {
+        "type": "object",
+        "required": [
+         "key",
+         "id",
+         "parts"
+        ],
+        "properties": {
+         "key": {
+          "type": "string"
+         },
+         "id": {
+          "type": "string"
+         },
+         "parts": {
+          "type": "array",
+          "items": {
+           "type": "object",
+           "required": [
+            "part",
+            "etag"
+           ],
+           "properties": {
+            "part": {
+             "type": "integer"
+            },
+            "etag": {
+             "type": "string"
+            }
+           }
+          }
+         },
+         "overwrite": {
+          "type": "boolean"
+         }
+        }
+       }
+      }
+     }
+    },
+    "security": [
+     {
+      "session": [],
+      "csrf": []
+     }
+    ],
+    "responses": {
+     "2XX": {
+      "description": "Success",
+      "content": {
+       "application/json": {
+        "schema": {
+         "type": "object",
+         "required": [
+          "etag"
+         ],
+         "properties": {
+          "etag": {
+           "type": "string"
+          }
+         }
+        }
+       }
+      }
      },
      "4XX": {
       "description": "Refused",
@@ -5534,7 +5803,10 @@
         "id",
         "node",
         "status",
-        "in_use"
+        "in_use",
+        "size_bytes",
+        "free_bytes",
+        "accepts_data"
        ],
        "properties": {
         "id": {
@@ -5556,6 +5828,25 @@
         },
         "in_use": {
          "type": "boolean"
+        },
+        "size_bytes": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "free_bytes": {
+         "type": [
+          "integer",
+          "null"
+         ]
+        },
+        "accepts_data": {
+         "type": [
+          "boolean",
+          "null"
+         ],
+         "description": "False if too little space is left for new data"
         }
        }
       }

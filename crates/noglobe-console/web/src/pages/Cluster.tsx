@@ -18,11 +18,28 @@ function seen(n: ClusterNode): string {
   return m < 1 ? "less than a minute ago" : m < 120 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
 }
 
+function Space({ d }: { d: ClusterDisk }) {
+  if (d.size_bytes == null || d.free_bytes == null) return <span className="muted">unknown</span>;
+  return (
+    <span className="row">
+      {`${bytes(d.free_bytes)} free of ${bytes(d.size_bytes)}`}
+      {d.accepts_data === false ? <Badge tone="warning">Full</Badge> : null}
+    </span>
+  );
+}
+
 /** What the state of the cluster means for the people using it. */
 function Summary({ c }: { c: ClusterInfo }) {
   const { total, online, needed } = c.voters;
   if (online < needed)
     return <Alert>Only {online} of {total} nodes can be reached, and {needed} are needed. Reads and writes are refused until more nodes are back.</Alert>;
+  const full = c.disks.filter((d) => d.accepts_data === false).length;
+  if (full)
+    return (
+      <Alert tone="warning">
+        {full === 1 ? "A disk has" : `${full} disks have`} too little space left and take no new data. Uploads are refused when no other disk can take them; reading and deleting go on. Add disks or delete data: the space of deleted objects is free again after about a day.
+      </Alert>
+    );
   if (c.leader === null) return <Alert tone="warning">The nodes are choosing a leader. This normally takes a few seconds.</Alert>;
   if (online < total)
     return (
@@ -175,13 +192,14 @@ export function ClusterPage() {
             </Card>
             <Card title="Disks" icon={<Icon.Disks />} flush>
               <Table
-                head={["Disk ID", "Node", "Status", "Holds data", "Last check", ""]}
+                head={["Disk ID", "Node", "Status", "Space", "Holds data", "Last check", ""]}
                 rows={c.disks.map((d) => ({
                   key: d.id,
                   cells: [
                     <code>{d.id}</code>,
                     d.node === null ? <span className="muted">unknown</span> : `Node ${d.node}`,
                     <Badge tone={DISK_TONE[d.status]}>{d.status}</Badge>,
+                    <Space d={d} />,
                     d.in_use ? "Yes" : "No",
                     <LastCheck c={c.scrub.disks[d.id]} />,
                     d.status === "missing" && can("admin:ManageDisks") ? (

@@ -32,6 +32,7 @@ pub mod s3;
 pub mod scrub;
 pub mod sealing;
 pub mod security_api;
+pub mod space;
 pub mod sso;
 pub mod startup;
 pub mod state;
@@ -64,6 +65,7 @@ pub struct Server {
 async fn join_cluster(
     c: &config::ClusterConfig,
     stores: &Arc<Vec<noglobe_chunk::ChunkStore>>,
+    space: &Arc<space::Meter>,
 ) -> anyhow::Result<(
     noglobe_meta::MetaGroup,
     Arc<cluster::Cluster>,
@@ -81,6 +83,7 @@ async fn join_cluster(
         id: c.node,
         cluster_id,
         stores: stores.clone(),
+        space: space.clone(),
         meta: meta.clone(),
         incoming: identity::group_dir(disk).join("incoming-snapshot"),
     };
@@ -109,6 +112,17 @@ async fn join_cluster(
     Ok((meta, view, links))
 }
 
+/// Resolves when the metadata group has given up, with the reason.
+async fn metadata_failure(state: &AppState) -> String {
+    use openraft::async_runtime::WatchReceiver;
+    loop {
+        if let Err(e) = &state.meta.raft().metrics().borrow_watched().running_state {
+            return e.to_string();
+        }
+        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+    }
+}
+
 impl Server {
     /// Open disks and bind listeners. Fails without side effects on disks
     /// other than lock files if anything is wrong.
@@ -131,11 +145,13 @@ impl Server {
             _ => None,
         };
         let stores = Arc::new(stores);
+        let space = space::Meter::new(stores.len(), config.storage.keep_free_gib);
+        let space = Arc::new(space);
         let first = stores.first().context("no disks")?.disk();
         let (meta, cluster, links) = match &config.cluster {
             None => (identity::open_group(first).await?, None, Vec::new()),
             Some(c) => {
-                let (m, c, links) = join_cluster(c, &stores).await?;
+                let (m, c, links) = join_cluster(c, &stores, &space).await?;
                 (m, Some(c), links)
             }
         };
@@ -146,7 +162,9 @@ impl Server {
                 return Err(e);
             }
         };
-        let state = Arc::new(AppState::with_cluster(config, stores, meta, ident, cluster));
+        let state = Arc::new(AppState::with_cluster(
+            config, stores, meta, ident, cluster, space,
+        ));
         if tls.is_none() && !state.config.s3.listen.ip().is_loopback() {
             tracing::warn!(
                 "the S3 API is served without TLS on a network address; object data is not encrypted in transit"
@@ -205,11 +223,20 @@ impl Server {
         let check = tokio::spawn(scrub::run(self.state.clone(), rx));
 
         let state = self.state.clone();
-        tokio::spawn(async move {
-            shutdown.await;
-            tracing::info!("shutdown requested; draining");
+        let broken = tokio::spawn(async move {
+            // Metadata that could not be written stays unusable until it is
+            // opened again. Whoever started this process starts it again.
+            let broken = tokio::select! {
+                () = shutdown => None,
+                e = metadata_failure(&state) => Some(e),
+            };
+            match &broken {
+                None => tracing::info!("shutdown requested; draining"),
+                Some(e) => tracing::error!(error = %e, "the metadata cannot be written; stopping"),
+            }
             state.ready.store(false, Ordering::SeqCst);
             let _ = tx.send(true);
+            broken
         });
 
         self.state.ready.store(true, Ordering::SeqCst);
@@ -219,6 +246,9 @@ impl Server {
         let closed = self.state.meta.shutdown().await;
         for l in self.links {
             l.abort();
+        }
+        if let Ok(Some(e)) = broken.await {
+            anyhow::bail!("the metadata cannot be written: {e}");
         }
         a.context("S3 listener")?;
         b.context("admin listener")?;

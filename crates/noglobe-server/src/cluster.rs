@@ -43,6 +43,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::ClusterConfig;
 use crate::net;
+use crate::space::{Meter, Space};
 
 const CLUSTER_HEADER: &str = "x-noglobe-cluster";
 /// A node that has not answered for this long takes no new data.
@@ -76,6 +77,8 @@ pub struct NodeInfo {
 #[derive(Debug)]
 struct Seen {
     info: NodeInfo,
+    /// Of each disk in `info`; empty for nodes before version 0.4.
+    space: Vec<Space>,
     at: Instant,
 }
 
@@ -152,12 +155,21 @@ impl Peer {
         body: &Q,
         timeout: Duration,
     ) -> Result<A, CallError> {
+        let bytes = self.call_raw(path, body, timeout).await?;
+        postcard::from_bytes(&bytes).map_err(|e| CallError::Transport(self.id, e.to_string()))
+    }
+
+    async fn call_raw<Q: Serialize>(
+        &self,
+        path: &str,
+        body: &Q,
+        timeout: Duration,
+    ) -> Result<Bytes, CallError> {
         let bad = |e: postcard::Error| CallError::Transport(self.id, e.to_string());
         let body = postcard::to_stdvec(body).map_err(bad)?;
         let req = self.http.post(format!("{}{path}", self.base));
         let r = self.send(req.timeout(timeout).body(body)).await?;
-        let bytes = r.bytes().await.map_err(|e| self.error(&e))?;
-        postcard::from_bytes(&bytes).map_err(bad)
+        r.bytes().await.map_err(|e| self.error(&e))
     }
 
     fn chunk_url(&self, disk: DiskId, chunk: ChunkId) -> String {
@@ -313,6 +325,15 @@ impl Peer {
         seen.as_ref().map(|s| s.info.clone())
     }
 
+    /// Space on its disks, in the order of [`NodeInfo::disks`]; empty if the
+    /// node does not say.
+    #[must_use]
+    pub fn space(&self) -> Vec<Space> {
+        let seen = self.seen.read().ok();
+        seen.and_then(|s| s.as_ref().map(|s| s.space.clone()))
+            .unwrap_or_default()
+    }
+
     #[must_use]
     pub fn is_alive(&self) -> bool {
         self.last_seen().is_some_and(|d| d < ALIVE)
@@ -349,15 +370,17 @@ impl Peer {
     }
 
     async fn probe(&self) -> bool {
-        let r = self
-            .call::<_, NodeInfo>("/node", &(), Duration::from_secs(2))
-            .await;
+        let r = self.call_raw("/node", &(), Duration::from_secs(2)).await;
+        let r = r.and_then(|b| {
+            decode_node(&b).map_err(|e| CallError::Transport(self.id, e.to_string()))
+        });
         match r {
-            Ok(info) if info.id == self.id => {
+            Ok((info, space)) if info.id == self.id => {
                 let was = self.is_alive();
                 if let Ok(mut s) = self.seen.write() {
                     *s = Some(Seen {
                         info,
+                        space,
                         at: Instant::now(),
                     });
                 }
@@ -366,7 +389,7 @@ impl Peer {
                 }
                 true
             }
-            Ok(info) => {
+            Ok((info, _)) => {
                 tracing::warn!(expected = self.id, got = info.id, address = %self.address, "a different node answers at this address");
                 false
             }
@@ -376,6 +399,17 @@ impl Peer {
             }
         }
     }
+}
+
+/// Nodes before version 0.4 say nothing about space.
+fn decode_node(b: &[u8]) -> Result<(NodeInfo, Vec<Space>), postcard::Error> {
+    let (info, rest) = postcard::take_from_bytes(b)?;
+    let space = if rest.is_empty() {
+        Vec::new()
+    } else {
+        postcard::from_bytes(rest)?
+    };
+    Ok((info, space))
 }
 
 /// Identity of a chunk about to be written.
@@ -862,6 +896,7 @@ pub struct Local {
     pub id: RaftNodeId,
     pub cluster_id: ClusterId,
     pub stores: Arc<Vec<ChunkStore>>,
+    pub space: Arc<Meter>,
     pub meta: MetaGroup,
     /// Where a snapshot is received (same filesystem as the metadata).
     pub incoming: PathBuf,
@@ -934,7 +969,7 @@ pub fn router(local: Local) -> Router {
 }
 
 async fn node(State(l): State<Local>) -> Answer {
-    encode(&NodeInfo {
+    let info = NodeInfo {
         id: l.id,
         version: noglobe_core::VERSION.to_string(),
         disks: l
@@ -943,7 +978,9 @@ async fn node(State(l): State<Local>) -> Answer {
             .map(|s| s.disk().superblock().disk_id)
             .collect(),
         initialized: l.meta.raft().is_initialized().await.map_err(failed)?,
-    })
+    };
+    // Older nodes read the first part and ignore what follows.
+    encode(&(info, l.space.all(&l.stores)))
 }
 
 async fn append(State(l): State<Local>, b: Bytes) -> Answer {
@@ -1069,6 +1106,13 @@ async fn put_chunk(
     let object: ObjectId = arg("object")?.parse().map_err(bad)?;
     let intent: IntentId = arg("intent")?.parse().map_err(bad)?;
     let max: u64 = arg("max")?.parse().map_err(bad)?;
+    let no_space = || {
+        let why = format!("disk {disk} has no space left for new data");
+        Refusal(StatusCode::INSUFFICIENT_STORAGE, why)
+    };
+    if l.space.read(&l.stores, i).tight {
+        return Err(no_space());
+    }
     if max <= PACK_MAX {
         let limit = usize::try_from(max).map_err(bad)?;
         let data = axum::body::to_bytes(body, limit).await.map_err(bad)?;
@@ -1100,6 +1144,9 @@ async fn put_chunk(
                 }
                 _ => break,
             }
+        }
+        if l.space.read(&l.stores, i).full {
+            return Err(no_space());
         }
         w = on_disk(move || write_all(w, &batch)).await?;
     }

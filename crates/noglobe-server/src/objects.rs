@@ -54,6 +54,11 @@ use crate::state::{AppState, UPLOAD_UNIT};
 const BATCH: usize = 1024 * 1024;
 const MIN_CHUNK: u64 = 8 * 1024 * 1024;
 const MAX_CHUNK: u64 = 256 * 1024 * 1024;
+/// An object that arrives in one piece is split into about this many chunks,
+/// a part of an object into this many. Up to 10,000 parts end up in one
+/// manifest, which is read for every request.
+const OBJECT_PIECES: u64 = 8;
+const PART_PIECES: u64 = 1;
 /// Largest object stored in the metadata itself.
 pub const INLINE_MAX: u64 = 16 * 1024;
 /// Below this, splitting work across threads costs more than it saves.
@@ -205,6 +210,8 @@ pub struct Candidate {
     pub disk: DiskId,
     pub node: RaftNodeId,
     pub place: Place,
+    /// Is there space for new data?
+    pub room: bool,
 }
 
 /// Find a disk on this node or on a node that is known to hold it.
@@ -220,10 +227,33 @@ pub fn locate(state: &AppState, disk: DiskId) -> Option<Place> {
     Some(Place::There(peer.clone()))
 }
 
-/// Disks for the replicas of a chunk, best first: rendezvous hashing, one
+/// Disks for the replicas of a new chunk, best first: rendezvous hashing, one
 /// disk per node before any node gets a second replica (which only policies
 /// that spread over disks allow).
 pub fn candidates(state: &AppState, chunk: ChunkId, spread: FailureDomainLevel) -> Vec<Candidate> {
+    let mut all = ranked(state, chunk);
+    all.retain(|c| c.room);
+    spread_out(all, spread)
+}
+
+/// Where the replicas of a chunk belong, whether there is space or not.
+pub fn homes(state: &AppState, chunk: ChunkId, spread: FailureDomainLevel) -> Vec<Candidate> {
+    spread_out(ranked(state, chunk), spread)
+}
+
+/// May uploads be accepted at all? The metadata of every object is on the
+/// first disk of each node.
+fn check_space(state: &AppState) -> Result<(), S3Error> {
+    let here = state.space.read(&state.stores, 0).full;
+    let mut peers = state.cluster.iter().flat_map(|c| c.peers.values());
+    let full = |p: &Arc<Peer>| p.is_alive() && p.space().first().is_some_and(|s| s.full);
+    if here || peers.any(full) {
+        return Err(Code::InsufficientStorage.into());
+    }
+    Ok(())
+}
+
+fn ranked(state: &AppState, chunk: ChunkId) -> Vec<Candidate> {
     let me = state.meta.id();
     let lost = state
         .lost_disks
@@ -234,29 +264,39 @@ pub fn candidates(state: &AppState, chunk: ChunkId, spread: FailureDomainLevel) 
         .stores
         .iter()
         .enumerate()
-        .map(|(i, s)| (s.disk().superblock().disk_id, me, Place::Here(i)))
+        .map(|(i, s)| Candidate {
+            disk: s.disk().superblock().disk_id,
+            node: me,
+            place: Place::Here(i),
+            room: !state.space.read(&state.stores, i).tight,
+        })
         .collect();
     for p in state.cluster.iter().flat_map(|c| c.peers.values()) {
         if p.is_alive()
             && let Some(info) = p.info()
         {
-            all.extend(
-                info.disks
-                    .iter()
-                    .map(|d| (*d, p.id, Place::There(p.clone()))),
-            );
+            let space = p.space();
+            all.extend(info.disks.iter().enumerate().map(|(i, d)| Candidate {
+                disk: *d,
+                node: p.id,
+                place: Place::There(p.clone()),
+                room: space.get(i).is_none_or(|s| !s.tight),
+            }));
         }
     }
-    all.retain(|(d, ..)| !lost.contains(d));
-    all.sort_by_cached_key(|(d, _, place)| {
-        let silent = matches!(place, Place::There(p) if !p.answers());
-        let hash = blake3::hash(&[&chunk.as_bytes()[..], d.as_bytes()].concat());
+    all.retain(|c| !lost.contains(&c.disk));
+    all.sort_by_cached_key(|c| {
+        let silent = matches!(&c.place, Place::There(p) if !p.answers());
+        let hash = blake3::hash(&[&chunk.as_bytes()[..], c.disk.as_bytes()].concat());
         (silent, *hash.as_bytes())
     });
+    all
+}
+
+fn spread_out(all: Vec<Candidate>, spread: FailureDomainLevel) -> Vec<Candidate> {
     let (mut first, mut rest) = (Vec::new(), Vec::new());
-    for (disk, node, place) in all {
-        let used = first.iter().any(|c: &Candidate| c.node == node);
-        let c = Candidate { disk, node, place };
+    for c in all {
+        let used = first.iter().any(|f: &Candidate| f.node == c.node);
         if used { rest.push(c) } else { first.push(c) }
     }
     if spread == FailureDomainLevel::Disk {
@@ -660,7 +700,7 @@ impl Sink {
                 Err(e) => tracing::warn!(error = %e, disk_id = %c.disk, "cannot create chunk"),
             }
         }
-        require(self.quorum, slots.len())?;
+        require(&self.state, self.quorum, slots.len())?;
         Ok(OpenChunk {
             id: chunk.id,
             slots,
@@ -744,7 +784,11 @@ impl Sink {
                     .map(|(disk, w, b)| async move { (disk, w.write(b).await) });
                 results.extend(self.rt.block_on(futures_util::future::join_all(sent)));
             }
+            let state = &self.state;
             let write = |(disk, w, b): (DiskId, &mut Box<ChunkWriter>, Bytes)| {
+                if state.disk_is_full(disk) {
+                    return (disk, Err("the disk has no space left".into()));
+                }
                 (disk, w.write(&b).map_err(|e| e.to_string()))
             };
             if now.len() >= PARALLEL / 4 {
@@ -762,7 +806,7 @@ impl Sink {
                     }
                     None => false,
                 });
-            require(self.quorum, c.slots.len())?;
+            require(&self.state, self.quorum, c.slots.len())?;
             c.len += now.len() as u64;
             if c.len == self.chunk_size {
                 self.close(c)?;
@@ -824,7 +868,7 @@ impl Sink {
         }
         let (digest, layout) = match &self.code {
             Some(e) => {
-                require(self.quorum, durable.len())?;
+                require(&self.state, self.quorum, durable.len())?;
                 let mut shards = vec![None; e.code.width()];
                 for (index, disk, digest) in durable {
                     let target = self.state.target(disk);
@@ -839,7 +883,7 @@ impl Sink {
             }
             None => {
                 let Some((.., digest)) = durable.first().cloned() else {
-                    return require(self.quorum, 0);
+                    return require(&self.state, self.quorum, 0);
                 };
                 durable.retain(|(_, disk, d)| {
                     if *d != digest {
@@ -847,7 +891,7 @@ impl Sink {
                     }
                     *d == digest
                 });
-                require(self.quorum, durable.len())?;
+                require(&self.state, self.quorum, durable.len())?;
                 let replicas = durable
                     .iter()
                     .map(|(_, disk, _)| self.state.target(*disk))
@@ -1000,10 +1044,10 @@ fn stored_len(len: u64, encrypted: bool) -> u64 {
     if encrypted { sealed_len(len) } else { len }
 }
 
-/// Chunk length for a payload: large payloads use larger chunks so the
-/// manifest stays small.
-fn chunk_size(len: u64) -> u64 {
-    (len / 8)
+/// Chunk length for a payload that is to have about `pieces` chunks: large
+/// payloads use larger chunks so the manifest stays small.
+fn chunk_size(len: u64, pieces: u64) -> u64 {
+    (len / pieces)
         .checked_next_power_of_two()
         .unwrap_or(MAX_CHUNK)
         .clamp(MIN_CHUNK, MAX_CHUNK)
@@ -1016,7 +1060,7 @@ async fn store(
     mut source: Source,
     (object_id, intent_id): (ObjectId, IntentId),
     intent: oneshot::Receiver<Result<(), S3Error>>,
-    policy: DurabilityPolicy,
+    (policy, pieces): (DurabilityPolicy, u64),
     key: Option<&DataKey>,
 ) -> Result<Stored, (S3Error, bool)> {
     let code = Erasure::of(policy).map_err(|e| (internal(e), true))?;
@@ -1052,7 +1096,7 @@ async fn store(
             copies,
             quorum,
             code: code.map(erasure::Encoder::new),
-            chunk_size: chunk_size(len),
+            chunk_size: chunk_size(len, pieces),
             open: None,
             chunks: Vec::new(),
             first,
@@ -1184,7 +1228,7 @@ async fn store_small(
             }
         }
     }
-    if let Err(e) = require(quorum, replicas.len()) {
+    if let Err(e) = require(state, quorum, replicas.len()) {
         let (s, rt) = (state.clone(), Handle::current());
         let gone = tokio::task::spawn_blocking(move || remove_all(&s, &rt, &touched)).await;
         return Err((e, gone.unwrap_or(false)));
@@ -1210,8 +1254,11 @@ async fn store_small(
 }
 
 /// Fails unless enough replicas could be written.
-fn require(quorum: usize, replicas: usize) -> Result<(), S3Error> {
+fn require(state: &AppState, quorum: usize, replicas: usize) -> Result<(), S3Error> {
     if replicas < quorum {
+        if ranked(state, ChunkId::generate()).iter().any(|c| !c.room) {
+            return Err(Code::InsufficientStorage.into());
+        }
         tracing::error!(
             replicas,
             required = quorum,
@@ -1232,6 +1279,7 @@ async fn upload_slot(
     state: &AppState,
     len: u64,
 ) -> Result<tokio::sync::OwnedSemaphorePermit, S3Error> {
+    check_space(state)?;
     let slot = if len <= PACK_MAX {
         // The data, the record made of it, and bookkeeping.
         let units = (2 * len * state.upload_copies).div_ceil(UPLOAD_UNIT) + 1;
@@ -1253,7 +1301,7 @@ async fn write_with_intent<T>(
     (bucket, key): (&BucketName, &ObjectKey),
     source: Source,
     object_id: ObjectId,
-    policy: DurabilityPolicy,
+    (policy, pieces): (DurabilityPolicy, u64),
     data_key: Option<DataKey>,
     publish: impl FnOnce(IntentId, Stored) -> (Command, T),
 ) -> Result<(T, noglobe_meta::Outcome), S3Error> {
@@ -1275,7 +1323,7 @@ async fn write_with_intent<T>(
         source,
         (object_id, intent_id),
         intent,
-        policy,
+        (policy, pieces),
         data_key.as_ref(),
     )
     .await
@@ -1523,8 +1571,16 @@ pub async fn put(
             };
             (cmd, written)
         };
-        let (mut written, done) =
-            write_with_intent(&state, target, source, object_id, policy, data_key, publish).await?;
+        let (mut written, done) = write_with_intent(
+            &state,
+            target,
+            source,
+            object_id,
+            (policy, OBJECT_PIECES),
+            data_key,
+            publish,
+        )
+        .await?;
         written.version = new_version(&done);
         Ok(written)
     })
@@ -1552,7 +1608,7 @@ pub async fn put_part(
             target,
             source,
             object_id,
-            upload.policy,
+            (upload.policy, PART_PIECES),
             data_key,
             |intent_id, s| {
                 let md5 = etag(s.md5);
@@ -1608,7 +1664,7 @@ pub async fn upload(
 
 // ------------------------------------------------------------- bytes out
 
-/// Consecutive bytes that lie in one file.
+/// Consecutive bytes of a chunk.
 #[derive(Debug, Clone)]
 struct Piece {
     chunk: Arc<ChunkRef>,
@@ -1627,6 +1683,24 @@ struct File {
 }
 
 impl Piece {
+    /// Take off what is read at once: up to [`BATCH`], or to the end of the
+    /// stripe. `None` if that is all of it.
+    fn split(&mut self) -> Option<Self> {
+        let most = self
+            .code
+            .map_or(BATCH as u64, |_| STRIPE - self.offset % STRIPE);
+        if self.len <= most {
+            return None;
+        }
+        let first = Self {
+            len: most,
+            ..self.clone()
+        };
+        self.offset += most;
+        self.len -= most;
+        Some(first)
+    }
+
     fn files(&self) -> Vec<File> {
         match (&self.chunk.layout, self.code) {
             (ChunkLayout::Replicated { replicas }, _) => replicas
@@ -1777,6 +1851,8 @@ impl Drop for LongRead {
 struct StoredReader {
     long: Option<LongRead>,
     state: Arc<AppState>,
+    /// What is still to be read of each chunk. It is cut into smaller pieces
+    /// only when it is their turn: an object may have terabytes.
     pieces: std::collections::VecDeque<Piece>,
     failed: Failed,
     jobs: std::collections::VecDeque<JoinHandle<Result<Vec<Bytes>, S3Error>>>,
@@ -1791,21 +1867,14 @@ impl StoredReader {
         // An unknown code leads to pieces without files, which fail.
         let code = Erasure::of(data.manifest.policy).ok().flatten();
         for c in data.manifest.parts.iter().flat_map(|p| &p.chunks) {
-            let (mut from, to) = (start.max(base), end.min(base + c.len));
+            let (from, to) = (start.max(base), end.min(base + c.len));
             if from < to {
-                let chunk = Arc::new(c.clone());
-                while from < to {
-                    let offset = from - base;
-                    let most = code.map_or(BATCH as u64, |_| STRIPE - offset % STRIPE);
-                    let len = (to - from).min(most);
-                    pieces.push_back(Piece {
-                        chunk: chunk.clone(),
-                        code,
-                        offset,
-                        len,
-                    });
-                    from += len;
-                }
+                pieces.push_back(Piece {
+                    chunk: Arc::new(c.clone()),
+                    code,
+                    offset: from - base,
+                    len: to - from,
+                });
             }
             base += c.len;
         }
@@ -1816,6 +1885,13 @@ impl StoredReader {
             failed: Failed::default(),
             jobs: std::collections::VecDeque::new(),
             ready: std::collections::VecDeque::new(),
+        }
+    }
+
+    fn take(&mut self) -> Option<Piece> {
+        match self.pieces.front_mut()?.split() {
+            Some(first) => Some(first),
+            None => self.pieces.pop_front(),
         }
     }
 
@@ -1838,7 +1914,7 @@ impl StoredReader {
                 return;
             }
             let (state, failed) = (self.state.clone(), self.failed.clone());
-            if let Some(p) = self.pieces.pop_front() {
+            if let Some(p) = self.take() {
                 let job = async move { read_piece(&state, &p, &failed).await };
                 self.jobs.push_back(tokio::spawn(job));
             }
@@ -2245,14 +2321,50 @@ mod tests {
     use super::*;
 
     #[test]
+    fn large_ranges_are_cut_one_piece_at_a_time() {
+        let layout = ChunkLayout::Replicated { replicas: vec![] };
+        let chunk = Arc::new(ChunkRef {
+            chunk_id: ChunkId::generate(),
+            offset: 0,
+            len: MAX_CHUNK,
+            digest: digest(b""),
+            layout,
+        });
+        let coded = Erasure { data: 4, parity: 2 };
+        for (code, step) in [(None, BATCH as u64), (Some(coded), STRIPE)] {
+            let (start, len) = (step / 2 + 3, 5 * step);
+            let mut rest = Piece {
+                chunk: chunk.clone(),
+                code,
+                offset: start,
+                len,
+            };
+            let mut at = start;
+            while let Some(p) = rest.split() {
+                assert_eq!(p.offset, at);
+                assert!((1..=step).contains(&p.len));
+                at += p.len;
+                // Never across two stripes.
+                assert!(code.is_none() || p.offset / step == (at - 1) / step);
+            }
+            assert_eq!((rest.offset, rest.offset + rest.len), (at, start + len));
+            assert!(rest.len <= step);
+        }
+    }
+
+    #[test]
     fn chunk_sizes_keep_manifests_small() {
         const MIB: u64 = 1024 * 1024;
-        assert_eq!(chunk_size(0), 8 * MIB);
-        assert_eq!(chunk_size(64 * MIB), 8 * MIB);
-        assert_eq!(chunk_size(MAX_PUT), 256 * MIB);
-        assert_eq!(chunk_size(u64::MAX), 256 * MIB);
+        assert_eq!(chunk_size(0, OBJECT_PIECES), 8 * MIB);
+        assert_eq!(chunk_size(64 * MIB, OBJECT_PIECES), 8 * MIB);
+        assert_eq!(chunk_size(MAX_PUT, OBJECT_PIECES), 256 * MIB);
+        assert_eq!(chunk_size(u64::MAX, OBJECT_PIECES), 256 * MIB);
         for len in [1, 100 * MIB, 525 * MIB, MAX_PUT] {
-            assert!(len.div_ceil(chunk_size(len)) <= 20);
+            assert!(len.div_ceil(chunk_size(len, OBJECT_PIECES)) <= 20);
+        }
+        // Parts have as few chunks as possible.
+        for (len, n) in [(5 * MIB, 1), (100 * MIB, 1), (525 * MIB, 3), (MAX_PUT, 20)] {
+            assert_eq!(len.div_ceil(chunk_size(len, PART_PIECES)), n);
         }
     }
 }

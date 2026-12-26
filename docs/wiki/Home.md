@@ -8,7 +8,8 @@ nodes.
 **Start here**
 
 - [Quick start](Quick-start.md): a running server in a few minutes
-- [Installation](Installation.md): Linux packages, Docker, upgrades
+- [Installation](Installation.md): Linux, Docker, macOS, Windows, Kubernetes, upgrades
+- [Disks and file systems](Disks-and-file-systems.md): what to buy, XFS or ext4, how to set it up
 - [Configuration](Configuration.md): every setting
 - [Cluster](Cluster.md): several nodes with replication and automatic failover
 

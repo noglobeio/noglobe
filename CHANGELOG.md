@@ -16,14 +16,18 @@ The first public release.
 - Replication of buckets to a second site, another noglobe or a different S3 server
 - Encryption with a key of the client (SSE-C), and a KMS for the master key
 - Regular checks of all stored data, and spreading data evenly over new nodes and disks
+- Objects of up to 48.8 TiB. The console sends large files in parts, several at a time, and
+  repeats a part when the connection breaks
+- The free space of each disk in the console and the metrics
 - Packages for Debian, Ubuntu, RHEL, Fedora and SUSE, a Docker image, an install script,
   and `noglobe setup`, which sets up a server in one step
-
 - Roles in the console: pages and buttons appear only for those whose policies allow them,
   with the new built-in policies `StorageAdmin` and `SecurityAudit`
 
 **Safer**
 
+- A full disk no longer stops the server: uploads are refused with `507 InsufficientStorage`
+  while there is still room to delete
 - Nobody can hand out or take over administrative rights that they lack. Before, an
   `IamAdmin` could make themselves a full administrator
 - Two-factor authentication is demanded at the first sign-in for everyone with any
@@ -33,6 +37,8 @@ The first public release.
 
 - Payloads up to 16 KiB are written once instead of twice: 1.5 to 1.7 times the uploads
   per second for 4 KiB objects, and a quarter of the data written to disk
+- A download of a very large object no longer needs memory for each MiB of it, and the
+  description of an object that came in parts is up to 8 times smaller
 - Large downloads read ahead: 2.7 times the speed for a single stream of 256 MiB
 
 **To know before upgrading from 0.3**

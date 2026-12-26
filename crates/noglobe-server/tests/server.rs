@@ -152,7 +152,7 @@ async fn s3_refuses_anonymous_requests_with_xml() {
     );
     let metrics = state
         .metrics
-        .render(noglobe_server::metrics::ClusterGauges::default())
+        .render(&noglobe_server::metrics::ClusterGauges::default())
         .unwrap();
     assert!(
         metrics.contains("noglobe_s3_requests_total{status=\"403\"} 1"),

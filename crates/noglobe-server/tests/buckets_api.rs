@@ -136,8 +136,12 @@ async fn bucket_endpoints_follow_the_policy() {
 
 /// PUT with a Content-Length, as browsers send it.
 async fn call_len(e: &Env, path: &str, o: Opts) -> Resp {
+    put_bytes(e, path, "<script>alert(1)</script>".into(), o).await
+}
+
+/// Upload `body`, with its length as browsers send it.
+async fn put_bytes(e: &Env, path: &str, body: String, o: Opts) -> Resp {
     use tower::ServiceExt;
-    let body = "<script>alert(1)</script>";
     let req = axum::http::Request::builder()
         .method("PUT")
         .uri(format!("/_noglobe{path}"))
@@ -345,5 +349,60 @@ async fn settings_and_versions_in_the_console() {
         let p = format!("/v1/buckets/data/{p}");
         let r = call(&e, m, &p, body, bob.clone()).await;
         assert_eq!(r.status, StatusCode::FORBIDDEN, "{m} {p}");
+    }
+}
+
+#[tokio::test]
+async fn the_console_sends_large_files_in_parts() {
+    let e = env().await;
+    let (cookie, csrf, _) = root_full_session(&e).await;
+    let o = with(&cookie, &csrf);
+    let at = "/v1/buckets/data/uploads";
+    call(
+        &e,
+        "POST",
+        "/v1/buckets",
+        json!({"name": "data"}),
+        o.clone(),
+    )
+    .await;
+    let bodies = ["x".repeat(5 << 20), "end".to_string()];
+    let send = async |overwrite: bool| {
+        let new = json!({"key": "a/b", "content_type": "text/x", "overwrite": overwrite});
+        let r = call(&e, "POST", at, new, o.clone()).await;
+        if r.status != StatusCode::OK {
+            return r;
+        }
+        let id = r.json["id"].as_str().unwrap().to_string();
+        let mut parts = Vec::new();
+        for (i, b) in bodies.iter().enumerate() {
+            let part = i + 1;
+            let path = format!("{at}/part?key=a%2Fb&id={id}&part={part}");
+            let r = put_bytes(&e, &path, b.clone(), o.clone()).await;
+            assert_eq!(r.status, StatusCode::OK, "{:?}", r.json);
+            parts.push(json!({"part": part, "etag": r.json["etag"]}));
+        }
+        let done = json!({"key": "a/b", "id": id, "parts": parts, "overwrite": overwrite});
+        call(&e, "POST", &format!("{at}/complete"), done, o.clone()).await
+    };
+    let r = send(false).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.json);
+    assert!(r.json["etag"].as_str().unwrap().ends_with("-2"));
+    let head = "/v1/buckets/data/object?key=a%2Fb";
+    let r = call(&e, "GET", head, json!({}), o.clone()).await;
+    assert_eq!(r.json["size"], json!((5 << 20) + 3), "{:?}", r.json);
+    assert_eq!(send(false).await.status, StatusCode::CONFLICT);
+    assert_eq!(send(true).await.status, StatusCode::OK);
+
+    // Not with the wrong id or number, and not without the right to write.
+    let id = noglobe_core::id::UploadId::generate();
+    for (query, status) in [
+        (format!("id={id}&part=1"), StatusCode::NOT_FOUND),
+        (format!("id={id}&part=10001"), StatusCode::BAD_REQUEST),
+        ("id=x&part=1".to_string(), StatusCode::BAD_REQUEST),
+    ] {
+        let path = format!("{at}/part?key=a%2Fb&{query}");
+        let r = put_bytes(&e, &path, "1".into(), o.clone()).await;
+        assert_eq!(r.status, status, "{query}");
     }
 }

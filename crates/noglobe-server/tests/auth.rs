@@ -260,7 +260,9 @@ async fn totp_login_replay_and_recovery_codes() {
     )
     .await;
     assert_eq!(bad.status, StatusCode::UNAUTHORIZED);
-    e.state.clock.advance_secs(30);
+    // More than one step: the clock of a virtual machine may be set back by
+    // seconds at any time, and then the next code would be the used one.
+    e.state.clock.advance_secs(45);
     let good = call(
         &e,
         "POST",

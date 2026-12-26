@@ -9,6 +9,8 @@ use prometheus_client::metrics::gauge::Gauge;
 use prometheus_client::metrics::histogram::Histogram;
 use prometheus_client::registry::Registry;
 
+use crate::space::Space;
+
 type Labels = Vec<(String, String)>;
 type Timer = Family<Labels, Histogram, fn() -> Histogram>;
 
@@ -20,7 +22,7 @@ fn timer() -> Histogram {
 }
 
 /// State of the cluster, read when the metrics are asked for.
-#[derive(Debug, Clone, Copy, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct ClusterGauges {
     pub voters: usize,
     pub online: usize,
@@ -34,6 +36,8 @@ pub struct ClusterGauges {
     pub scrub_lost: usize,
     /// Disks whose check gave up.
     pub scrub_stopped: usize,
+    /// Of the disks of this node, in their order.
+    pub space: Vec<Space>,
 }
 
 #[derive(Debug)]
@@ -43,6 +47,8 @@ pub struct Metrics {
     /// Until the response headers are ready; large bodies follow after that.
     pub s3_duration: Timer,
     cluster: [Gauge; 8],
+    /// Free bytes, size, and whether it takes new data, of each disk.
+    space: Vec<[Gauge; 3]>,
 }
 
 impl Metrics {
@@ -74,6 +80,31 @@ impl Metrics {
             "Opened disks and superblock redundancy",
             disk_info,
         );
+
+        let space = [
+            (
+                "disk_free_bytes",
+                "Bytes that can still be written to a disk",
+            ),
+            ("disk_size_bytes", "Size of the file system of a disk"),
+            (
+                "disk_accepts_data",
+                "1 if there is enough space on a disk for new data",
+            ),
+        ]
+        .map(|(name, help)| {
+            let f = Family::<Labels, Gauge>::default();
+            registry.register(name, help, f.clone());
+            f
+        });
+        let space = stores
+            .iter()
+            .map(|s| {
+                let id = s.disk().superblock().disk_id.to_string();
+                let labels = vec![("disk_id".to_string(), id)];
+                space.each_ref().map(|f| f.get_or_create(&labels).clone())
+            })
+            .collect();
 
         let s3_requests = Family::<Labels, Counter>::default();
         registry.register(
@@ -125,10 +156,11 @@ impl Metrics {
             s3_requests,
             s3_duration,
             cluster,
+            space,
         }
     }
 
-    pub fn render(&self, c: ClusterGauges) -> Result<String, std::fmt::Error> {
+    pub fn render(&self, c: &ClusterGauges) -> Result<String, std::fmt::Error> {
         let values = [
             c.voters,
             c.online,
@@ -141,6 +173,11 @@ impl Metrics {
         ];
         for (gauge, v) in self.cluster.iter().zip(values) {
             gauge.set(i64::try_from(v).unwrap_or(i64::MAX));
+        }
+        for ([free, size, accepts], s) in self.space.iter().zip(&c.space) {
+            free.set(i64::try_from(s.free).unwrap_or(i64::MAX));
+            size.set(i64::try_from(s.size).unwrap_or(i64::MAX));
+            accepts.set(i64::from(!s.tight));
         }
         let mut out = String::new();
         encode(&mut out, &self.registry)?;

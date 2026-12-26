@@ -18,6 +18,8 @@ Keep this port private. The two health paths also exist on the S3 port under
 |---|---|
 | `noglobe_build_info` | version |
 | `noglobe_disk_info` | disks and the state of their superblocks |
+| `noglobe_disk_free_bytes{disk_id}`, `noglobe_disk_size_bytes{disk_id}` | space on each disk of this node |
+| `noglobe_disk_accepts_data{disk_id}` | 0 if a disk has [too little space](Disks-and-file-systems.md#when-a-disk-is-full) for new data |
 | `noglobe_s3_requests_total{status}` | S3 requests by HTTP status |
 | `noglobe_s3_request_duration_seconds{method}` | histogram: time until the answer starts |
 | `noglobe_cluster_nodes_online`, `noglobe_cluster_voters` | reachable members, all members |
@@ -36,7 +38,7 @@ scrape_configs:
 Worth an alert: `noglobe_cluster_nodes_online < noglobe_cluster_voters` for
 five minutes, `noglobe_repair_queue_chunks > 0` for an hour, `noglobe_events_waiting` that keeps
 growing, any `noglobe_scrub_lost_chunks` or `noglobe_scrub_stopped_disks`, a rising share of
-`status=~"5.."`, and free disk space (from node_exporter).
+`status=~"5.."`, and `noglobe_disk_free_bytes / noglobe_disk_size_bytes < 0.2`.
 
 ## Logs and audit
 

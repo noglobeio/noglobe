@@ -1039,7 +1039,8 @@ fn take_upload(
 
 /// Smallest part allowed anywhere but at the end (S3).
 pub const MIN_PART_SIZE: u64 = 5 * 1024 * 1024;
-pub const MAX_OBJECT_SIZE: u64 = 5 * 1024 * 1024 * 1024 * 1024;
+/// Room for 10,000 parts of 5 GiB, encrypted.
+pub const MAX_OBJECT_SIZE: u64 = 50 * 1024 * 1024 * 1024 * 1024;
 
 #[allow(clippy::too_many_arguments)]
 fn complete_upload(

@@ -106,6 +106,68 @@ of the console shows when all three are online.
 
 > Never bootstrap a second node. That would create a second, separate cluster.
 
+## Network and firewall
+
+| Port | Who has to reach it |
+|---|---|
+| 9000, or what `[s3] listen` says | clients and browsers |
+| 9100, or what `[cluster] listen` says | only the other nodes. It accepts nobody without a certificate of the cluster |
+| 9001, `[admin] listen` | only this machine and your monitoring |
+
+The nodes should be in one place: a write waits for a majority, so the time between nodes
+is added to every write. For a second place, use
+[replication](Notifications-and-replication.md).
+
+## A load balancer in front
+
+Every node answers every request, so clients may use any address. A load balancer gives
+them one address and leaves out a node that is down. For HAProxy, passing TLS through to
+the nodes:
+
+```haproxy
+defaults
+    mode tcp
+    timeout connect 3s
+    timeout client 5m
+    timeout server 5m
+
+frontend s3
+    bind :443
+    default_backend noglobe
+
+backend noglobe
+    balance leastconn
+    # The same browser stays on the same node, for single sign-on.
+    stick-table type ip size 100k expire 30m
+    stick on src
+    option httpchk GET /_noglobe/health/ready
+    default-server check check-ssl verify none inter 2s fall 2 rise 2
+    server node1 storage1.example.com:9000
+    server node2 storage2.example.com:9000
+    server node3 storage3.example.com:9000
+```
+
+`stick on src` sends everything from one address to one node. If most requests come from a
+few busy applications, leave those two lines out and give the console an address of its own.
+
+## Docker on several machines
+
+The same steps, with the image instead of the package. On each machine keep the
+configuration in `/etc/noglobe` and the disk in `/srv/disk1`, owned by the user of the
+image (`sudo chown -R 10001:10001 /etc/noglobe /srv/disk1`), and define a shortcut for the
+commands above:
+
+```sh
+noglobe() { docker run --rm -v /etc/noglobe:/etc/noglobe -v /srv:/srv --entrypoint noglobe noglobe/noglobe:0.4.0 "$@"; }
+```
+
+Then start each node with the network of its machine:
+
+```sh
+docker run -d --name noglobe --init --restart unless-stopped --stop-timeout 40 \
+  --network host -v /etc/noglobe:/etc/noglobe:ro -v /srv:/srv noglobe/noglobe:0.4.0
+```
+
 ## Try it with Docker Compose
 
 Three nodes on one computer, for evaluation:

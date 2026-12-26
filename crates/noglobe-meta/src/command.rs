@@ -402,7 +402,7 @@ pub enum CommandError {
     InvalidPart(u32),
     #[error("part {0} is smaller than 5 MiB and not the last part")]
     PartTooSmall(u32),
-    #[error("object would exceed 5 TiB")]
+    #[error("object would exceed 50 TiB")]
     ObjectTooLarge,
     #[error("invalid bucket policy: {0}")]
     InvalidBucketPolicy(String),

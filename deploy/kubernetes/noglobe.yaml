@@ -1,0 +1,92 @@
+# One noglobe server on Kubernetes. A cluster of several nodes on Kubernetes is
+# not supported yet; see https://noglobe.io/docs/installation.html#kubernetes
+#
+#   kubectl create namespace noglobe
+#   kubectl -n noglobe create secret generic noglobe-root --from-literal=password='AT-LEAST-12-CHARACTERS'
+#   kubectl -n noglobe apply -f noglobe.yaml
+#   kubectl -n noglobe port-forward service/noglobe 9000     # http://localhost:9000
+#
+# The service speaks HTTP. For access from outside the cluster put an ingress
+# or gateway with TLS in front.
+apiVersion: v1
+kind: Service
+metadata:
+  name: noglobe
+  labels: { app.kubernetes.io/name: noglobe }
+spec:
+  selector: { app.kubernetes.io/name: noglobe }
+  ports:
+    - { name: s3, port: 9000, targetPort: s3 }
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: noglobe
+  labels: { app.kubernetes.io/name: noglobe }
+spec:
+  # Never more than one: each would be a server of its own.
+  replicas: 1
+  serviceName: noglobe
+  selector:
+    matchLabels: { app.kubernetes.io/name: noglobe }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: noglobe }
+    spec:
+      terminationGracePeriodSeconds: 40
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        fsGroup: 10001
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # Prepares empty volumes at the first start and does nothing later.
+        - name: setup
+          image: noglobe/noglobe:0.4.0
+          command: ["sh", "-ec"]
+          args:
+            - |
+              [ ! -e /etc/noglobe/noglobe.toml ] || exit 0
+              noglobe setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls \
+                --password-stdin < /run/root/password
+          securityContext: &locked
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          volumeMounts:
+            - { name: config, mountPath: /etc/noglobe }
+            - { name: data, mountPath: /data }
+            - { name: root, mountPath: /run/root, readOnly: true }
+      containers:
+        - name: noglobe
+          image: noglobe/noglobe:0.4.0
+          ports:
+            - { name: s3, containerPort: 9000 }
+          securityContext: *locked
+          readinessProbe:
+            exec: { command: ["noglobe", "admin", "ready"] }
+            periodSeconds: 10
+            timeoutSeconds: 4
+          resources:
+            requests: { cpu: 500m, memory: 1Gi }
+            limits: { memory: 4Gi }
+          volumeMounts:
+            - { name: config, mountPath: /etc/noglobe, readOnly: true }
+            - { name: data, mountPath: /data }
+      volumes:
+        - name: root
+          secret: { secretName: noglobe-root }
+  volumeClaimTemplates:
+    # The configuration and the master key. Keep a copy of the key elsewhere.
+    - metadata: { name: config }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 1Gi } }
+    # A local or block volume, not a network file system such as NFS.
+    - metadata: { name: data }
+      spec:
+        accessModes: [ReadWriteOnce]
+        resources: { requests: { storage: 100Gi } }

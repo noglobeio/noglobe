@@ -18,7 +18,7 @@ use serde::{Deserialize, Serialize};
 use tokio::runtime::Handle;
 use tokio::time::Instant;
 
-use crate::objects::{Candidate, candidates, copy_chunk, remove_replica};
+use crate::objects::{Candidate, copy_chunk, homes, remove_replica};
 use crate::state::AppState;
 
 const NAME: &str = "rebalance";
@@ -278,17 +278,17 @@ fn better(
     held: &[DiskId],
     width: usize,
 ) -> Option<Candidate> {
-    let mut best = candidates(state, id, spread);
+    let mut best = homes(state, id, spread);
     best.truncate(width);
     if best.iter().any(|c| c.disk == disk) {
         return None;
     }
-    let all = candidates(state, id, FailureDomainLevel::Disk);
+    let all = homes(state, id, FailureDomainLevel::Disk);
     let others: Vec<_> = held.iter().filter(|d| **d != disk).collect();
     let taken = |c: &Candidate| {
         let same_node = |o: &&Candidate| o.node == c.node && others.contains(&&o.disk);
         others.contains(&&c.disk)
             || (spread != FailureDomainLevel::Disk && all.iter().any(|o| same_node(&o)))
     };
-    best.into_iter().find(|c| !taken(c))
+    best.into_iter().find(|c| c.room && !taken(c))
 }

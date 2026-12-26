@@ -66,6 +66,7 @@ codes! {
     EntityTooSmall 400 "A part other than the last one is smaller than 5 MiB";
     ExpiredToken 400 "The provided access key has expired";
     IncompleteBody 400 "You did not provide the number of bytes specified by the Content-Length header";
+    InsufficientStorage 507 "The server has no space left for new data";
     InternalError 500 "We encountered an internal error. Please try again.";
     InvalidAccessKeyId 403 "The access key ID you provided does not exist in our records";
     InvalidArgument 400 "Invalid argument";

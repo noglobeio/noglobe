@@ -1,27 +1,44 @@
 # Installation
 
-| | Good for |
-|---|---|
-| [Linux package](#linux) | servers; includes the systemd service |
-| [Docker](#docker) | containers, trying it out, macOS and Windows |
-| [Docker Compose](#docker-compose) | the same, in a file |
-| [By hand](#by-hand) | systems without deb or rpm packages |
-| [From source](#from-source) | development |
+Find your system, install, and run `noglobe setup` once. It takes a few minutes.
 
-For several machines, install it on each of them and go on with [Cluster](Cluster.md).
+| System | Way |
+|---|---|
+| Debian 11, Ubuntu 20.04 and newer | [Linux package](#linux), `.deb` |
+| RHEL, Rocky Linux, AlmaLinux 9 and newer, Fedora, Amazon Linux 2023 | [Linux package](#linux), `.rpm` |
+| openSUSE Leap 15.3 and newer, SLES 15 SP3 | [Linux package](#linux), `.rpm` |
+| Arch Linux and others with glibc 2.31 or newer | [the archive](#by-hand) |
+| Alpine and others without glibc | [Docker](#docker) |
+| macOS 12 and newer, Apple silicon and Intel | [programs](#macos) or [Docker](#docker) |
+| Windows 10 and 11 | [WSL 2 or Docker Desktop](#windows) |
+| Any system with containers | [Docker](#docker), [Docker Compose](#docker-compose) |
+| Kubernetes | [one server](#kubernetes) |
+
+There are builds for x86-64 (Intel, AMD) and ARM64 (Graviton, Ampere, Apple silicon).
+
+## One server or a cluster?
+
+| | One server | Cluster |
+|---|---|---|
+| Machines | 1 | 3, 5 or up to 7 |
+| When a disk fails | with two or more disks, objects have a copy on another one; the metadata is on the first disk only | works on |
+| When a machine fails | stops until it is back | works on, for one of three or two of five |
+| Usable space | all of it with one disk, half with more | one third; up to two thirds for large objects from four nodes |
+| Set up with | `noglobe setup` | [Cluster](Cluster.md) |
+
+Start with one server for tests, a backup target or an office. Take a cluster as soon as
+an application cannot wait for a machine to be repaired. One server cannot be turned into
+a cluster later: copy the objects over with `rclone sync`, for example.
 
 ## Requirements
 
-- Linux on x86-64 or ARM64 with glibc 2.31 or newer: Debian 11, Ubuntu 20.04, RHEL 9,
-  Rocky Linux 9, Amazon Linux 2023, openSUSE Leap 15.3, Fedora, and everything newer.
-- A local filesystem with working `fsync`: ext4 or XFS. Do not use NFS, SMB or
-  other network filesystems.
-- One directory per physical disk. Two "disks" on the same device protect
-  against nothing.
-- 1 GiB of memory is enough for a small server; 4 GiB or more is sensible under
-  load.
-- Correct time on every machine (NTP). Requests with a clock that is more than
-  15 minutes off are refused, as with AWS.
+- **System:** see the table above. For production, Linux.
+- **Disk:** a local ext4 or XFS file system, no NFS or SMB. What to buy and how to set it
+  up: [Disks and file systems](Disks-and-file-systems.md).
+- **Memory:** 1 GiB is enough for a small server; 4 GiB or more is sensible under load.
+- **Processor:** two cores for a small server, four or more under load.
+- **Time:** correct on every machine (NTP). Requests with a clock that is more than 15
+  minutes off are refused, as with AWS.
 
 ## Linux
 
@@ -57,12 +74,13 @@ This writes `/etc/noglobe/noglobe.toml`, prepares the directory, and prints the
 password of the user `root`, **once**. It also creates `/etc/noglobe/master.key`:
 [keep a copy](Backup-and-recovery.md) somewhere else.
 
-To use disks of their own, mount them, not below `/home`, which the service cannot see. Give
-them to the server's user and name each:
+To use [disks of their own](Disks-and-file-systems.md), mount them, not below `/home`, which the service cannot see. Give
+a directory on each to the server's user:
 
 ```sh
-sudo chown noglobe: /srv/disk1 /srv/disk2
-sudo -u noglobe noglobe setup --disk /srv/disk1 --disk /srv/disk2
+sudo mkdir /srv/disk1/noglobe /srv/disk2/noglobe
+sudo chown noglobe: /srv/disk1/noglobe /srv/disk2/noglobe
+sudo -u noglobe noglobe setup --disk /srv/disk1/noglobe --disk /srv/disk2/noglobe
 ```
 
 **3. Start:**
@@ -159,6 +177,54 @@ replication and a KMS. The packages and the image bring it along.
 
 Go on with step 2 [above](#linux).
 
+## macOS
+
+For development and tests. The same script puts `noglobe` and `noglobed` into `/usr/local/bin`:
+
+```sh
+curl -fsSL https://noglobe.io/install.sh | sudo sh
+noglobe setup --config ~/noglobe/noglobe.toml --disk ~/noglobe/disk1     # prints the password
+noglobed --config ~/noglobe/noglobe.toml                                 # Ctrl+C stops it
+```
+
+Open <http://localhost:9000>. For data that matters use Linux: power failures are tested
+there only.
+
+## Windows
+
+There is no program for Windows itself, but two good ways to run the one for Linux:
+
+- **WSL 2.** Run `wsl --install -d Ubuntu` in a terminal as administrator, open Ubuntu, and
+  follow the steps for [Linux](#linux). Keep the data inside of Ubuntu, as in the example, not
+  below `/mnt/c`.
+- **Docker Desktop.** In PowerShell, each command on one line:
+
+```powershell
+docker run --rm -v noglobe-config:/etc/noglobe -v noglobe-data:/data --entrypoint noglobe noglobe/noglobe:0.4.0 setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls
+docker run -d --name noglobe --init --restart unless-stopped --stop-timeout 40 -p 127.0.0.1:9000:9000 -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.4.0
+```
+
+Open <http://localhost:9000> in Windows, either way.
+
+## Kubernetes
+
+One server with a volume of its own, without root rights:
+
+```sh
+kubectl create namespace noglobe
+kubectl -n noglobe create secret generic noglobe-root --from-literal=password='AT-LEAST-12-CHARACTERS'
+kubectl -n noglobe apply -f https://raw.githubusercontent.com/noglobeio/noglobe/main/deploy/kubernetes/noglobe.yaml
+kubectl -n noglobe rollout status statefulset/noglobe
+kubectl -n noglobe port-forward service/noglobe 9000
+```
+
+Open <http://localhost:9000>. In the cluster the address is
+`http://noglobe.noglobe.svc:9000`. For access from outside, put an ingress or gateway with
+TLS in front that does not limit the size of requests. The volume must be a local or block
+volume, not NFS. When its pod moves to another machine, Kubernetes starts it again there,
+which interrupts the service for that time. Do not raise `replicas`: each pod would be a
+server of its own. A noglobe cluster on Kubernetes is [not supported yet](Limits.md).
+
 ## From source
 
 Rust 1.89 or newer, Node.js 24 or newer, a C++ compiler and CMake:
@@ -170,7 +236,7 @@ cargo build --release      # target/release/noglobed and noglobe
 ```
 
 `docker build -t noglobe:dev .` makes an image without any of them. macOS works for
-development, but do not rely on it for durability.
+development.
 
 ## Upgrades
 
@@ -179,6 +245,7 @@ Read what is new first, and have a [backup](Backup-and-recovery.md).
 - **Package:** run the install command again. A running server is restarted.
 - **Docker:** `docker pull`, remove the container and start it again with the new
   version. The data is in the volumes.
+- **Kubernetes:** change the version of both images in the file and apply it again.
 
 On-disk formats carry version numbers. A version that does not know a format refuses to
 open the disk instead of guessing, so **there is no way back** to a version before 0.4

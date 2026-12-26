@@ -15,12 +15,26 @@ systems is the same key.
 
 | | Limit |
 |---|---|
-| Single upload | 5 GiB |
+| One object | 48.8 TiB |
+| Single upload (one `PUT`) | 5 GiB |
 | Multipart upload | 10,000 parts of 5 MiB to 5 GiB (the last may be smaller) |
+| Upload in the console | 48.8 TiB, in parts by itself |
 | User metadata | 2 KiB per object |
 | Batch delete | 1,000 keys per request |
 
-S3 tools switch to multipart uploads by themselves.
+S3 tools switch to multipart uploads by themselves. Many use parts of 8 MiB, which
+end at 80 GB with 10,000 parts. For larger files set the size of the parts, at least
+the size of the file divided by 10,000. For terabytes, 256 MiB is a good choice:
+
+```sh
+aws configure set default.s3.multipart_chunksize 256MB
+rclone copy backup.tar noglobe:backups --s3-chunk-size 256M --s3-upload-concurrency 8
+mc cp backup.tar noglobe/backups      # chooses the size itself
+```
+
+An upload in parts survives a broken connection: only the part is sent again. What an
+aborted upload leaves behind can be deleted under **Unfinished uploads** in the console, or by a
+[lifecycle rule](#lifecycle-rules).
 
 ## Guarantees
 

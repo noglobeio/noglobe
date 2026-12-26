@@ -91,7 +91,7 @@ pub fn build_info(state: &AppState) -> InfoResponse {
 }
 
 async fn metrics(State(state): State<Arc<AppState>>) -> Response {
-    match state.metrics.render(crate::cluster_api::gauges(&state)) {
+    match state.metrics.render(&crate::cluster_api::gauges(&state)) {
         Ok(body) => (
             [(
                 header::CONTENT_TYPE,

@@ -21,8 +21,7 @@ use tokio::runtime::Handle;
 
 use crate::cluster::{chunks_by_intent, verified};
 use crate::objects::{
-    Candidate, Place, candidates, copy_chunk, locate, remove_replica, remove_replicas,
-    restore_shard,
+    Candidate, Place, copy_chunk, homes, locate, remove_replica, remove_replicas, restore_shard,
 };
 use crate::rebalance;
 use crate::state::AppState;
@@ -408,13 +407,13 @@ fn vacant(state: &AppState, chunk: &ChunkRef, spread: FailureDomainLevel) -> Vec
         }
         ChunkLayout::Inline { .. } => return Vec::new(),
     };
-    let mut free = candidates(state, chunk.chunk_id, FailureDomainLevel::Disk);
+    let mut free = homes(state, chunk.chunk_id, FailureDomainLevel::Disk);
     let taken: Vec<_> = free
         .iter()
         .filter(|c| replicas.iter().any(|r| r.disk_id == c.disk))
         .map(|c| c.node)
         .collect();
-    free.retain(|c| !replicas.iter().any(|r| r.disk_id == c.disk));
+    free.retain(|c| c.room && !replicas.iter().any(|r| r.disk_id == c.disk));
     if spread == FailureDomainLevel::Disk {
         // Nodes without a replica first.
         free.sort_by_key(|c| taken.contains(&c.node));

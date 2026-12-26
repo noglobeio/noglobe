@@ -9,7 +9,8 @@ use axum::Router;
 use axum::extract::{ConnectInfo, Path, Request, State};
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
+use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::UploadId;
 use noglobe_core::manifest::{CUSTOMER_KEY, SEALED_KEY, VersionBody};
 use noglobe_core::name::{BucketName, ObjectKey};
@@ -50,7 +51,12 @@ pub fn routes() -> Router<Arc<AppState>> {
         .route("/v1/buckets/{bucket}/delete", post(delete_objects))
         .route(
             "/v1/buckets/{bucket}/uploads",
-            get(list_uploads).delete(abort_upload),
+            get(list_uploads).post(begin_upload).delete(abort_upload),
+        )
+        .route("/v1/buckets/{bucket}/uploads/part", put(upload_part))
+        .route(
+            "/v1/buckets/{bucket}/uploads/complete",
+            post(complete_upload),
         )
         .merge(crate::bucket_settings_api::routes())
 }
@@ -126,6 +132,10 @@ impl Call {
 
     pub(crate) fn key(&self) -> ApiResult<ObjectKey> {
         Ok(uri::object_key(self.query.get("key").unwrap_or(""))?)
+    }
+
+    fn upload_id(&self) -> ApiResult<UploadId> {
+        parse_upload_id(self.query.get("id"))
     }
 
     pub(crate) fn arg(&self, name: &str) -> Option<String> {
@@ -474,7 +484,7 @@ async fn upload(
     if len > MAX_PUT {
         return Err(S3Error::new(
             Code::EntityTooLarge,
-            "the console uploads files up to 5 GiB; use an S3 client for larger ones",
+            "more than 5 GiB must be sent in parts",
         )
         .into());
     }
@@ -687,6 +697,109 @@ async fn list_uploads(
     ok(json!({ "uploads": list }))
 }
 
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct NewUpload {
+    key: String,
+    content_type: Option<String>,
+    /// Without it, an existing object is an error.
+    #[serde(default)]
+    overwrite: bool,
+}
+
+/// Begin to send a large object in parts.
+async fn begin_upload(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let n: NewUpload = body_json(req).await?;
+    let (b, k) = c.object_named(&name, &n.key, "PutObject").await?;
+    let rec = s3::bucket(&state, &b).await?;
+    if !n.overwrite && s3::current(&state, &b, &k).await?.is_some() {
+        return Err(exists());
+    }
+    let a = Attributes {
+        content_type: n.content_type,
+        ..Attributes::default()
+    };
+    let (id, _) = s3::begin_upload(&state, &rec, (b, k), a).await?;
+    ok(json!({"id": id.to_string()}))
+}
+
+async fn upload_part(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let len = req.headers().get(header::CONTENT_LENGTH);
+    let len = len.and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+    let c = Call::new(&state, &req).await?;
+    let (b, k) = c.object(&name, "PutObject").await?;
+    let len = len.ok_or(S3Error::from(Code::MissingContentLength))?;
+    if len > MAX_PUT {
+        return Err(S3Error::from(Code::EntityTooLarge).into());
+    }
+    let part = c.query.get("part").and_then(|v| v.parse::<u32>().ok());
+    let part = part
+        .filter(|n| (1..=10_000).contains(n))
+        .ok_or_else(|| ApiError::bad_request("part must be between 1 and 10000"))?;
+    let up = objects::upload(&state, &b, &k, c.upload_id()?).await?;
+    let verifier = Verifier::new(None, None, None, None);
+    let source = Source::Client(Box::new(Payload::new(req.into_body(), None, len, verifier)));
+    let w = objects::put_part(state.clone(), up, part, None, source).await?;
+    ok(json!({"etag": w.etag.trim_matches('"')}))
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SentPart {
+    part: u32,
+    etag: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct FinishedUpload {
+    key: String,
+    id: String,
+    parts: Vec<SentPart>,
+    #[serde(default)]
+    overwrite: bool,
+}
+
+async fn complete_upload(
+    State(state): State<Arc<AppState>>,
+    Path(name): Path<String>,
+    req: Request,
+) -> ApiResult {
+    let c = Call::new(&state, &req).await?;
+    let f: FinishedUpload = body_json(req).await?;
+    let (b, k) = c.object_named(&name, &f.key, "PutObject").await?;
+    let id = parse_upload_id(Some(&f.id))?;
+    let md5 = |p: &SentPart| {
+        let d = data_encoding::HEXLOWER.decode(p.etag.as_bytes()).ok()?;
+        let sum = Checksum::new(ChecksumAlgorithm::Md5, d).ok()?;
+        Some((p.part, sum))
+    };
+    let parts: Option<Vec<_>> = f.parts.iter().map(md5).collect();
+    let parts = parts.ok_or_else(|| ApiError::bad_request("invalid etag of a part"))?;
+    let condition = (!f.overwrite).then_some(noglobe_meta::WriteCondition::IfNoneMatch);
+    let (etag, _) = s3::finish_upload(&state, (&b, &k, id), parts, condition)
+        .await
+        .map_err(|e| match e.code {
+            Code::PreconditionFailed => exists(),
+            _ => e.into(),
+        })?;
+    ok(json!({"etag": etag.trim_matches('"')}))
+}
+
+fn parse_upload_id(id: Option<&str>) -> ApiResult<UploadId> {
+    id.and_then(|v| v.parse().ok())
+        .ok_or_else(|| ApiError::bad_request("invalid upload id"))
+}
+
 async fn abort_upload(
     State(state): State<Arc<AppState>>,
     Path(name): Path<String>,
@@ -694,11 +807,7 @@ async fn abort_upload(
 ) -> ApiResult {
     let c = Call::new(&state, &req).await?;
     let (b, k) = c.object(&name, "AbortMultipartUpload").await?;
-    let id: UploadId = c
-        .query
-        .get("id")
-        .and_then(|v| v.parse().ok())
-        .ok_or_else(|| ApiError::bad_request("invalid upload id"))?;
+    let id = c.upload_id()?;
     s3::abort_upload(&state, b, k, id).await?;
     ok(json!({}))
 }

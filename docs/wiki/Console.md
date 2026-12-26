@@ -22,6 +22,6 @@ The menu and the buttons show what your policies allow; see
 decides about each request again. An address you have no right to shows an
 explanation instead of data.
 
-Uploads run directly to the server and are limited to 5 GiB per file; use an S3
-tool for more. Uploading a file with an existing name asks before it replaces
+Uploads run directly to the server. Files over 64 MiB are sent in parts, four at a time, and a part is
+repeated when the connection breaks, so files of terabytes work too; keep the page open meanwhile. Uploading a file with an existing name asks before it replaces
 anything. Deleting a folder or a bucket asks you to type its name.

@@ -16,6 +16,7 @@
 | "disk is locked by another process" | Another server still uses this disk |
 | "waiting for the cluster" in the log | A new node must be reachable by the leader; a restarted one needs a majority. Check port 9100 and the certificates |
 | `503` from every node | No majority; see [Cluster](Cluster.md#if-the-majority-is-lost) |
+| `507 InsufficientStorage` | Too little space is left; see [When a disk is full](Disks-and-file-systems.md#when-a-disk-is-full) |
 | Disk space is not freed after deleting | Large objects are removed after 24 hours; [`keep_deleted_hours`](Configuration.md#storage) shortens this |
 
 Still stuck? Include the `x-amz-request-id` of a failing request and the log

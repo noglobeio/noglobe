@@ -871,3 +871,45 @@ async fn two_disks_survive_damage_to_one() {
     let r = c.get("/bkt/small").await;
     assert!(r.status != StatusCode::OK || r.body.len() < body.len());
 }
+
+#[tokio::test]
+async fn a_full_disk_refuses_uploads_but_not_deletions() {
+    // More than any disk has: every disk counts as full.
+    let e = env_with(
+        "[auth]\nip_threshold = 1000\n[storage]\nkeep_free_gib = 4000000000\n",
+        true,
+    )
+    .await;
+    let c = root(&e).await;
+    let r = c.send("POST", "/bkt/up?uploads", &[], b"").await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    let part = format!("/bkt/up?partNumber=1&uploadId={}", r.tag("UploadId"));
+    for (path, len) in [
+        ("/bkt/tiny", 1),
+        ("/bkt/small", 20_000),
+        ("/bkt/large", 2_000_000),
+        (&*part, 2_000_000),
+    ] {
+        let r = c.send("PUT", path, &[], &data(len)).await;
+        assert_eq!(r.status, StatusCode::INSUFFICIENT_STORAGE, "{path}");
+        assert_eq!(r.code(), "InsufficientStorage");
+    }
+    assert_eq!(files(&e), 0);
+    for (method, path, status) in [
+        ("GET", "/bkt", StatusCode::OK),
+        ("DELETE", "/bkt/tiny", StatusCode::NO_CONTENT),
+        (
+            "DELETE",
+            part.split_once("partNumber=1&").unwrap().1,
+            StatusCode::NO_CONTENT,
+        ),
+    ] {
+        let path = if path.starts_with('/') {
+            path.to_string()
+        } else {
+            format!("/bkt/up?{path}")
+        };
+        let r = c.send(method, &path, &[], b"").await;
+        assert_eq!(r.status, status, "{method} {path}: {}", r.text());
+    }
+}

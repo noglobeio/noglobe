@@ -384,6 +384,96 @@ export interface UnfinishedUpload {
 
 const at = (b: string) => `/buckets/${enc(b)}`;
 
+export interface UploadOptions {
+  overwrite: boolean;
+  signal: AbortSignal;
+  onProgress: (sent: number) => void;
+}
+
+const PART = 64 * 1024 * 1024;
+const MAX_PARTS = 10_000;
+const PARALLEL_PARTS = 4;
+const ATTEMPTS = 5;
+
+/** Streams bytes from disk; XMLHttpRequest because fetch reports no upload progress. */
+function sendBlob(path: string, data: Blob, signal: AbortSignal, onProgress: (sent: number) => void): Promise<{ etag: string }> {
+  return new Promise((resolve, reject) => {
+    const cancelled = () => reject(new ApiError(0, "Cancelled", "Cancelled."));
+    if (signal.aborted) return cancelled();
+    const x = new XMLHttpRequest();
+    const abort = () => x.abort();
+    x.open("PUT", `${BASE}${path}`);
+    x.setRequestHeader("Content-Type", data.type || "application/octet-stream");
+    if (csrfToken) x.setRequestHeader("X-CSRF-Token", csrfToken);
+    x.upload.onprogress = (e) => onProgress(e.loaded);
+    x.onload = () => {
+      let d: { error?: string; message?: string; etag?: string } = {};
+      try {
+        d = JSON.parse(x.responseText) as typeof d;
+      } catch {
+        // Not JSON: a proxy or a cut connection; the status says enough.
+      }
+      if (x.status < 300) return resolve({ etag: d.etag ?? "" });
+      if (x.status === 401) onUnauthenticated?.();
+      reject(new ApiError(x.status, d.error ?? "Error", d.message ?? `The server answered ${x.status}`));
+    };
+    x.onerror = () => reject(new ApiError(0, "NetworkError", "The connection was interrupted."));
+    x.onabort = cancelled;
+    x.onloadend = () => signal.removeEventListener("abort", abort);
+    signal.addEventListener("abort", abort);
+    x.send(data);
+  });
+}
+
+async function sendParts(path: string, file: File, o: UploadOptions): Promise<{ part: number; etag: string }[]> {
+  const size = Math.max(PART, Math.ceil(file.size / MAX_PARTS));
+  const total = Math.ceil(file.size / size);
+  const etags = new Array<string>(total);
+  const sent = new Map<number, number>();
+  let done = 0;
+  const report = () => o.onProgress(done + [...sent.values()].reduce((a, b) => a + b, 0));
+  // The first failure stops the other parts too.
+  const stop = new AbortController();
+  const cancel = () => stop.abort();
+  o.signal.addEventListener("abort", cancel);
+  if (o.signal.aborted) cancel();
+  let next = 0;
+  const work = async () => {
+    while (next < total) {
+      const i = next++;
+      const data = file.slice(i * size, (i + 1) * size);
+      for (let attempt = 1; ; attempt++) {
+        try {
+          const r = await sendBlob(`${path}&part=${i + 1}`, data, stop.signal, (n) => {
+            sent.set(i, n);
+            report();
+          });
+          etags[i] = r.etag;
+          break;
+        } catch (e) {
+          // Only what may pass by itself: no connection, or a busy server.
+          const passing = e instanceof ApiError && (e.status === 0 || e.status === 429 || (e.status >= 500 && e.status !== 507));
+          if (stop.signal.aborted || !passing || attempt === ATTEMPTS) throw e;
+          sent.delete(i);
+          await new Promise((r) => setTimeout(r, 1000 * 2 ** (attempt - 1)));
+        }
+      }
+      sent.delete(i);
+      done += data.size;
+      report();
+    }
+  };
+  try {
+    await Promise.all(Array.from({ length: Math.min(PARALLEL_PARTS, total) }, work));
+  } catch (e) {
+    cancel();
+    throw e;
+  } finally {
+    o.signal.removeEventListener("abort", cancel);
+  }
+  return etags.map((etag, i) => ({ part: i + 1, etag }));
+}
+
 export const buckets = {
   list: () => request<{ buckets: BucketSummary[]; can_create: boolean }>("GET", "/buckets"),
   create: (name: string, o: { versioning: boolean; object_lock: boolean; encryption: boolean }) => request<{ name: string }>("POST", "/buckets", { name, ...o }),
@@ -430,30 +520,23 @@ export const buckets = {
   deletePrefix: (b: string, prefix: string) => request<{ deleted: number; more: boolean }>("POST", `${at(b)}/delete`, { prefix }),
   uploads: (b: string) => request<{ uploads: UnfinishedUpload[] }>("GET", `${at(b)}/uploads`).then((r) => r.uploads),
   abortUpload: (b: string, key: string, id: string) => request<unknown>("DELETE", `${at(b)}/uploads?key=${enc(key)}&id=${enc(id)}`),
-  /** Streams a file from disk; XMLHttpRequest because fetch reports no upload progress. */
-  upload: (b: string, key: string, file: File, o: { overwrite: boolean; signal: AbortSignal; onProgress: (sent: number) => void }) =>
-    new Promise<void>((resolve, reject) => {
-      const x = new XMLHttpRequest();
-      x.open("PUT", `${BASE}${at(b)}/object?key=${enc(key)}&overwrite=${o.overwrite}`);
-      x.setRequestHeader("Content-Type", file.type || "application/octet-stream");
-      if (csrfToken) x.setRequestHeader("X-CSRF-Token", csrfToken);
-      x.upload.onprogress = (e) => o.onProgress(e.loaded);
-      x.onload = () => {
-        if (x.status < 300) return resolve();
-        let d: { error?: string; message?: string } = {};
-        try {
-          d = JSON.parse(x.responseText) as typeof d;
-        } catch {
-          // Not JSON: a proxy or a cut connection; the status says enough.
-        }
-        if (x.status === 401) onUnauthenticated?.();
-        reject(new ApiError(x.status, d.error ?? "Error", d.message ?? `The server answered ${x.status}`));
-      };
-      x.onerror = () => reject(new ApiError(0, "NetworkError", "The connection was interrupted."));
-      x.onabort = () => reject(new ApiError(0, "Cancelled", "Cancelled."));
-      o.signal.addEventListener("abort", () => x.abort());
-      x.send(file);
-    }),
+  /** Large files go in parts: several at a time, and a broken connection costs one part, not everything. */
+  upload: async (b: string, key: string, file: File, o: UploadOptions): Promise<void> => {
+    if (file.size <= PART) {
+      await sendBlob(`${at(b)}/object?key=${enc(key)}&overwrite=${o.overwrite}`, file, o.signal, o.onProgress);
+      return;
+    }
+    const type = file.type || "application/octet-stream";
+    const { id } = await request<{ id: string }>("POST", `${at(b)}/uploads`, { key, content_type: type, overwrite: o.overwrite });
+    try {
+      const parts = await sendParts(`${at(b)}/uploads/part?key=${enc(key)}&id=${enc(id)}`, file, o);
+      await request<unknown>("POST", `${at(b)}/uploads/complete`, { key, id, parts, overwrite: o.overwrite });
+    } catch (e) {
+      // Not everybody who may upload may also abort; then it stays listed under “Unfinished uploads”.
+      await buckets.abortUpload(b, key, id).catch(() => undefined);
+      throw e;
+    }
+  },
 };
 
 // ---- Security overview -----------------------------------------------------------
@@ -483,6 +566,11 @@ export interface ClusterDisk {
   node: number | null;
   status: "online" | "missing" | "lost";
   in_use: boolean;
+  /** Unknown for disks that cannot be reached. */
+  size_bytes: number | null;
+  free_bytes: number | null;
+  /** False if too little space is left for new data. */
+  accepts_data: boolean | null;
 }
 
 export interface ClusterInfo {

@@ -17,6 +17,8 @@ pub struct AppState {
     pub cluster: Option<Arc<crate::cluster::Cluster>>,
     /// Disks declared lost; refreshed by maintenance.
     pub lost_disks: std::sync::RwLock<Vec<noglobe_core::id::DiskId>>,
+    /// Free space on the disks of this node.
+    pub space: Arc<crate::space::Meter>,
     pub metrics: Metrics,
     /// True while the server accepts traffic; cleared when draining.
     pub ready: AtomicBool,
@@ -111,7 +113,9 @@ impl AppState {
         meta: MetaGroup,
         identity: crate::identity::Identity,
     ) -> Self {
-        Self::with_cluster(config, stores, meta, identity, None)
+        let stores = stores.into();
+        let space = crate::space::Meter::new(stores.len(), config.storage.keep_free_gib);
+        Self::with_cluster(config, stores, meta, identity, None, Arc::new(space))
     }
 
     #[must_use]
@@ -121,6 +125,7 @@ impl AppState {
         meta: MetaGroup,
         identity: crate::identity::Identity,
         cluster: Option<Arc<crate::cluster::Cluster>>,
+        space: Arc<crate::space::Meter>,
     ) -> Self {
         let stores = stores.into();
         let metrics = Metrics::new(&stores);
@@ -148,6 +153,7 @@ impl AppState {
             stores,
             cluster,
             lost_disks: std::sync::RwLock::default(),
+            space,
             metrics,
             ready: AtomicBool::new(false),
             meta,
@@ -163,6 +169,14 @@ impl AppState {
         s3.listen.ip().is_loopback()
             || s3.tls_cert_file.is_some()
             || self.config.auth.console_without_tls
+    }
+
+    /// Must a chunk that is being written to `disk`, one of this node, stop?
+    #[must_use]
+    pub fn disk_is_full(&self, disk: noglobe_core::id::DiskId) -> bool {
+        let mut stores = self.stores.iter();
+        let i = stores.position(|s| s.disk().superblock().disk_id == disk);
+        i.is_some_and(|i| self.space.read(&self.stores, i).full)
     }
 
     /// Placement record for a replica on `disk`.

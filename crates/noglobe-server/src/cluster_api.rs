@@ -21,6 +21,7 @@ use crate::cluster::{Removal, remove_member};
 use crate::iam_api::{authn, split};
 use crate::metrics::ClusterGauges;
 use crate::s3::versions::require_same_version;
+use crate::space::Space;
 use crate::state::AppState;
 use crate::{rebalance, scrub};
 use noglobe_meta::events::QueueState;
@@ -88,6 +89,7 @@ pub fn gauges(state: &AppState) -> ClusterGauges {
         events_lost: sum(|q| q.lost),
         scrub_lost: usize::try_from(lost).unwrap_or(usize::MAX),
         scrub_stopped: checks.iter().filter(|(_, p)| p.stopped.is_some()).count(),
+        space: state.space.all(&state.stores),
     }
 }
 
@@ -148,6 +150,15 @@ async fn overview(State(state): State<Arc<AppState>>, req: Request) -> ApiResult
         }));
     }
     nodes.sort_by_key(|n| n["id"].as_u64());
+    // Nodes of an older version say nothing about space.
+    let mut space: BTreeMap<DiskId, Space> = BTreeMap::new();
+    let here = state.stores.iter().map(|s| s.disk().superblock().disk_id);
+    space.extend(here.zip(state.space.all(&state.stores)));
+    for p in state.cluster.iter().flat_map(|c| c.peers.values()) {
+        let disks = p.info().map(|i| i.disks).unwrap_or_default();
+        space.extend(disks.into_iter().zip(p.space()));
+    }
+    space.retain(|_, s| s.size > 0);
     let all: BTreeSet<DiskId> = online.keys().chain(&used).chain(&lost).copied().collect();
     let disks: Vec<Value> = all
         .iter()
@@ -162,6 +173,9 @@ async fn overview(State(state): State<Arc<AppState>>, req: Request) -> ApiResult
                 "node": online.get(d),
                 "status": status,
                 "in_use": used.contains(d),
+                "size_bytes": space.get(d).map(|s| s.size),
+                "free_bytes": space.get(d).map(|s| s.free),
+                "accepts_data": space.get(d).map(|s| !s.tight),
             })
         })
         .collect();

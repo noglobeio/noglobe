@@ -14,7 +14,7 @@ const links = (text) => text
 // The wiki shows the name of the page as its title already.
 for (const f of pages) writeFileSync(`${to}/${f}`, links(readFileSync(from + f, "utf8")).replace(/^# .*\n+/, ""));
 const NAV = [
-  ["Start", ["Home", "Quick-start", "Installation", "Configuration", "Cluster"]],
+  ["Start", ["Home", "Quick-start", "Installation", "Disks-and-file-systems", "Configuration", "Cluster"]],
   ["Use", ["Console", "Clients", "Buckets-and-objects", "Notifications-and-replication", "Users-and-policies", "Single-sign-on"]],
   ["Reference", ["S3-API", "Console-API", "Command-line"]],
   ["Operate", ["Monitoring", "Backup-and-recovery", "Security", "Performance", "Limits", "Troubleshooting", "Comparison"]],

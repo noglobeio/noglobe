@@ -1637,34 +1637,46 @@ async fn create_upload(c: &Call, b: BucketName, k: ObjectKey) -> Outcome {
     }
     let mut a = c.attributes()?;
     c.lock_settings(&b, &k, &mut a.headers).await?;
+    let customer = a.customer.clone();
+    let (upload_id, encrypt) = begin_upload(&c.state, &rec, (b.clone(), k.clone()), a).await?;
+    let mut w = Writer::new("InitiateMultipartUploadResult");
+    w.leaf("Bucket", &b)
+        .leaf("Key", k.as_str())
+        .leaf("UploadId", upload_id);
+    let mut r = xml_response(w.finish());
+    let md5 = customer.as_ref().map(|c| &*c.md5);
+    encryption_header(r.headers_mut(), encrypt, md5);
+    Ok(r)
+}
+
+/// Returns the id, and whether the object will be encrypted.
+pub(crate) async fn begin_upload(
+    state: &AppState,
+    rec: &BucketRecord,
+    (b, k): (BucketName, ObjectKey),
+    mut a: Attributes,
+) -> Outcome<(UploadId, bool)> {
     let upload_id = UploadId::generate();
     let customer = a.customer.take();
-    let encrypt = a.encrypt || versions::encryption(&c.state, &b).await?;
+    let encrypt = a.encrypt || versions::encryption(state, &b).await?;
     if encrypt {
         let object_id = MultipartUpload::object_id(upload_id);
-        objects::create_key(&c.state, customer.as_ref(), object_id, &mut a.headers)?;
+        objects::create_key(state, customer.as_ref(), object_id, &mut a.headers)?;
     }
     let upload = MultipartUpload {
         upload_id,
         bucket: b,
         key: k,
-        initiated_at: c.state.clock.now(),
+        initiated_at: state.clock.now(),
         // Parts are large, all but the last at least 5 MiB.
-        policy: objects::policy_for(&c.state, rec.default_policy, u64::MAX),
+        policy: objects::policy_for(state, rec.default_policy, u64::MAX),
         content_type: a.content_type,
         user_metadata: a.user_metadata,
         headers: a.headers,
     };
-    let mut w = Writer::new("InitiateMultipartUploadResult");
-    w.leaf("Bucket", &upload.bucket)
-        .leaf("Key", upload.key.as_str())
-        .leaf("UploadId", upload.upload_id);
     let upload = Box::new(upload);
-    commit(&c.state, Command::CreateUpload { upload }).await?;
-    let mut r = xml_response(w.finish());
-    let md5 = customer.as_ref().map(|c| &*c.md5);
-    encryption_header(r.headers_mut(), encrypt, md5);
-    Ok(r)
+    commit(state, Command::CreateUpload { upload }).await?;
+    Ok((upload_id, encrypt))
 }
 
 async fn upload_part(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) -> Outcome {
@@ -1733,17 +1745,8 @@ async fn complete_upload(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) ->
             return Err(Code::InvalidPart.into());
         }
     }
-    let etag = checksum::multipart_etag(listed.iter().map(|p| &p.md5));
-    let cmd = Command::CompleteUpload {
-        bucket: b.clone(),
-        key: k.clone(),
-        upload_id,
-        parts: listed.into_iter().map(|p| (p.number, p.md5)).collect(),
-        etag: etag.clone(),
-        condition,
-        at: c.state.clock.now(),
-    };
-    let done = commit(&c.state, cmd).await?;
+    let parts = listed.into_iter().map(|p| (p.number, p.md5)).collect();
+    let (etag, done) = finish_upload(&c.state, (b, k, upload_id), parts, condition).await?;
     let mut w = Writer::new("CompleteMultipartUploadResult");
     w.leaf(
         "Location",
@@ -1755,6 +1758,42 @@ async fn complete_upload(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) ->
     let mut r = xml_response(w.finish());
     version_header(&mut r, objects::new_version(&done));
     Ok(r)
+}
+
+/// Largest object that versions before 0.4 accept.
+const MAX_BEFORE: u64 = 5 * 1024 * 1024 * 1024 * 1024;
+
+/// Make an object of the parts. Returns its `ETag`.
+pub(crate) async fn finish_upload(
+    state: &AppState,
+    (b, k, upload_id): (&BucketName, &ObjectKey, UploadId),
+    parts: Vec<(u32, Checksum)>,
+    condition: Option<WriteCondition>,
+) -> Outcome<(String, noglobe_meta::Outcome)> {
+    // All nodes must decide alike, whatever their version.
+    if parts.len() as u64 > MAX_BEFORE / MAX_PUT {
+        let (kb, kk) = (b.clone(), k.clone());
+        let have = state
+            .meta
+            .read(move |v| v.upload_parts(&kb, &kk, upload_id, 0, 10_000))
+            .await
+            .map_err(meta_error)?;
+        if have.iter().map(|p| p.manifest.size).sum::<u64>() > MAX_BEFORE {
+            versions::require_same_version(state)?;
+        }
+    }
+    let etag = checksum::multipart_etag(parts.iter().map(|(_, md5)| md5));
+    let cmd = Command::CompleteUpload {
+        bucket: b.clone(),
+        key: k.clone(),
+        upload_id,
+        parts,
+        etag: etag.clone(),
+        condition,
+        at: state.clock.now(),
+    };
+    let done = commit(state, cmd).await?;
+    Ok((etag, done))
 }
 
 pub(crate) async fn abort_upload(
