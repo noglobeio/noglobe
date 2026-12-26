@@ -17,7 +17,7 @@ const NAV = [
   ["Start", ["Home", "Quick-start", "Installation", "Disks-and-file-systems", "Configuration", "Cluster"]],
   ["Use", ["Console", "Clients", "Buckets-and-objects", "Notifications-and-replication", "Users-and-policies", "Single-sign-on"]],
   ["Reference", ["S3-API", "Console-API", "Command-line"]],
-  ["Operate", ["Monitoring", "Backup-and-recovery", "Security", "Performance", "Limits", "Troubleshooting", "Comparison"]],
+  ["Operate", ["Monitoring", "Backup-and-recovery", "Security", "Performance", "Limits", "Troubleshooting"]],
 ];
 const listed = NAV.flatMap(([, p]) => p);
 for (const f of pages) if (!listed.includes(f.slice(0, -3))) throw new Error(`${f} is not in the side bar`);

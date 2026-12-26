@@ -1,22 +1,24 @@
 # Benchmarks
 
-Compares S3 servers under identical conditions: one at a time, the same CPUs and
-memory, a fresh volume on the same disk, the same requests, and a load generator
-with CPUs of its own. Needs Docker with 8 CPUs, 10 GB of memory and 40 GB of
+Measures noglobe: a fixed number of CPUs, a fresh volume, and a load generator with
+CPUs of its own. The scripts can also start other S3 servers under the same conditions,
+for a comparison on your hardware. Needs Docker with 8 CPUs, 10 GB of memory and 40 GB of
 disk, and Node.js.
 
 ```sh
-docker build -t noglobe:dev ..
+docker pull noglobe/noglobe && docker tag noglobe/noglobe noglobe:dev
 docker compose up -d                                  # Grafana on http://localhost:3300
-./run.sh noglobe rustfs minio seaweedfs garage        # speed, with Grafana k6
-PYTHON=python3 TOOL=ab ./run.sh noglobe rustfs        # speed, with ApacheBench
+./run.sh noglobe                                      # speed, with Grafana k6
+PYTHON=python3 TOOL=ab ./run.sh noglobe               # speed, with ApacheBench
 cargo build --release -p s3-load                      # on Linux; put it in tmp/
-./ramp.sh noglobe rustfs minio seaweedfs garage       # limits: raise the load until it breaks
-./cluster.sh noglobe rustfs minio garage              # four nodes each, one of them killed under load
+./ramp.sh noglobe                                     # limits: raise the load until it breaks
+./cluster.sh noglobe                                  # four nodes, one of them killed under load
+./usage.sh                                            # processor time, memory and disk per request
 node report.mjs && node tables.mjs                    # results/report.csv, and the tables for the wiki
 ```
 
-`PYTHON=python3 ./final.sh` does all of this in order and takes over an hour.
+`PYTHON=python3 ./final.sh` does all of this in order and takes about
+half an hour.
 **Use a computer that is plugged in and does nothing else.** On battery, a laptop
 can lose half its speed; results from before and after such a change must not be compared.
 
@@ -36,6 +38,6 @@ can lose half its speed; results from before and after such a change must not be
 on. By default those two confirm a write before it is on stable storage, which is
 faster and loses the last writes in a power failure; noglobe always flushes.
 
-All systems run with one data directory and otherwise default settings. Results
-from a virtual machine on a laptop show how systems compare there, not what they
-reach on servers.
+`run.sh`, `ramp.sh` and `cluster.sh` also take `minio`, `rustfs`, `garage` and `seaweedfs`
+(the last not for clusters), each with one data directory and otherwise default settings.
+Results from a virtual machine on a laptop do not show what servers reach.

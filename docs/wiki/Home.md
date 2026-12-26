@@ -33,7 +33,6 @@ nodes.
 - [Monitoring](Monitoring.md): metrics, alerts, logs
 - [Backup and recovery](Backup-and-recovery.md): what to keep, and what to do when a disk or node fails
 - [Security](Security.md): what protects what, and a checklist
-- [Performance](Performance.md): measurements, also of other systems
+- [Performance](Performance.md): speed, limits, processor time and memory, measured
 - [Limits](Limits.md): what noglobe does not do yet
 - [Troubleshooting](Troubleshooting.md)
-- [Comparison](Comparison.md) with other object stores

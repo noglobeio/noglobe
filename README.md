@@ -15,8 +15,7 @@
 [Website](https://noglobe.io) · [Documentation](https://noglobe.io/docs/) ·
 [Quick start](https://noglobe.io/docs/quick-start.html) ·
 [S3 compatibility](https://noglobe.io/docs/s3-api.html) ·
-[Benchmarks](https://noglobe.io/docs/performance.html) ·
-[Compare](https://noglobe.io/docs/comparison.html)
+[Benchmarks](https://noglobe.io/docs/performance.html)
 
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/console-dark.webp">
@@ -81,15 +80,13 @@ Three nodes, also on one computer to try it: [cluster](docs/wiki/Cluster.md).
 
 ## Speed
 
-One server with 4 CPUs and 4 GiB of memory, 32 parallel requests, requests per second. More
-is better, and bold is best.
+One server with 4 CPUs and 4 GiB of memory, 32 parallel requests (8 for 16 MiB):
 
 <!-- table:readme -->
 <!-- end -->
 
-noglobe, RustFS and MinIO flush every write to disk before they confirm it. Garage and
-SeaweedFS do not by default. These are measurements on one laptop, made by us:
-[all results, where others are faster, and how to repeat them](docs/wiki/Performance.md).
+Every write is flushed to disk before it is confirmed. Measured by us on a laptop:
+[all results, clusters, up to 16,000 connections, and how to repeat them](docs/wiki/Performance.md).
 
 ## How it works
 
