@@ -53,6 +53,15 @@ pub fn join2(prefix: &[u8], a: &[u8], b: &[u8]) -> Vec<u8> {
 pub const OBJECT_SPACE: &[u8] = b"o/";
 pub const RANGE_LOCAL: &[u8] = b"\x01r/";
 
+/// Records about this node's files, which are not part of the replicated state.
+pub const NODE_LOCAL: &[u8] = b"\xff";
+
+/// `\xffp/{segment BE}` → bytes of a log segment that are referenced.
+#[must_use]
+pub fn live(segment: u64) -> Vec<u8> {
+    [NODE_LOCAL, b"p/", &segment.to_be_bytes()].concat()
+}
+
 /// Payload of an inline chunk (`… D {chunk id}`).
 pub const T_DATA: u8 = b'D';
 pub const T_INTENT: u8 = b'I';

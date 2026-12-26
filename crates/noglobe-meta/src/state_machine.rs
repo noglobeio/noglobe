@@ -10,30 +10,40 @@
 //! `Durability::Immediate`. After a crash redb returns to a consistent
 //! earlier commit (redb design, "Non-durable commits"), whose `applied` log
 //! id says exactly where OpenRaft resumes re-applying committed entries from
-//! the log. A durable commit is forced before a snapshot is built, so log
+//! the log. A durable commit is forced before Raft hears of a snapshot, so log
 //! entries are purged only once the state they produced is durable.
+//!
+//! Snapshots are not files. The database itself is what replaces the purged
+//! part of the log, and its contents are only written out in the format of
+//! snapshot.rs when another member needs them ([`SnapshotData`]). Otherwise
+//! every small object would be written once more for nothing.
 //!
 //! ```text
 //! {dir}/store.redb                state machine
-//! {dir}/snapshots/{name}.snap     snapshot files (snapshot.rs)
-//! {dir}/snapshots/CURRENT         name of the selected snapshot ‖ crc32c
+//! {dir}/snapshots/                files of versions before 0.4
 //! ```
 
 use std::fs::{self, File, OpenOptions};
-use std::io;
+use std::io::{self, Seek};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use futures_util::StreamExt;
+use noglobe_core::time::Timestamp;
 use openraft::storage::{EntryResponder, RaftSnapshotBuilder, RaftStateMachine};
 use openraft::type_config::alias::SnapshotOf;
 use openraft::{EntryPayload, OptionalSend};
-use redb::{Database, Durability, ReadableDatabase, ReadableTable, TableDefinition};
+use redb::{
+    Database, Durability, ReadTransaction, ReadableDatabase, ReadableTable, TableDefinition,
+};
 
 use crate::apply::{KV, apply_command};
 use crate::codec::{self, invalid};
 use crate::command::{CommandResult, Outcome};
+use crate::keys;
+use crate::log_store::LogStore;
+use crate::payloads::{Export, Payloads};
 use crate::snapshot::{SnapshotReader, SnapshotWriter};
 use crate::types::{Entry, LogId, SnapshotMeta, StoredMembership, TypeConfig};
 
@@ -45,7 +55,6 @@ const CACHE: usize = 16 * 1024 * 1024;
 pub const SYS: TableDefinition<&str, &[u8]> = TableDefinition::new("sys");
 const APPLIED: &str = "applied";
 const MEMBERSHIP: &str = "membership";
-const CURRENT: &str = "CURRENT";
 
 /// Make applied state durable at least every this many entries…
 pub const DURABLE_EVERY_ENTRIES: u64 = 4096;
@@ -58,36 +67,87 @@ struct DurableMark {
     last: Instant,
 }
 
-pub type Snapshot = SnapshotOf<TypeConfig, File>;
+/// A view of the state that can be written out.
+#[allow(missing_debug_implementations)]
+pub struct StateView {
+    txn: ReadTransaction,
+    dir: PathBuf,
+    payloads: Option<(Payloads, Export)>,
+}
+
+/// Contents of a snapshot.
+pub enum SnapshotData {
+    /// The state as of a read transaction, written out on demand.
+    State(Box<StateView>),
+    /// Received from another member.
+    File(File),
+}
+
+impl std::fmt::Debug for SnapshotData {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::State(..) => "SnapshotData::State",
+            Self::File(_) => "SnapshotData::File",
+        })
+    }
+}
+
+impl SnapshotData {
+    /// The snapshot as an unnamed file, positioned at its beginning. Blocks
+    /// while the state is written.
+    pub fn into_file(self, meta: &SnapshotMeta) -> io::Result<File> {
+        let StateView { txn, dir, payloads } = match self {
+            Self::File(mut f) => {
+                f.rewind()?;
+                return Ok(f);
+            }
+            Self::State(v) => *v,
+        };
+        let path = dir.join(format!("snapshot-{}.tmp", Timestamp::now().0));
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create_new(true)
+            .open(&path)?;
+        // Nothing is left behind however this ends.
+        fs::remove_file(&path)?;
+        let mut w = SnapshotWriter::new(file, meta)?;
+        match txn.open_table(KV) {
+            Ok(kv) => {
+                for item in kv.iter().map_err(store_err)? {
+                    let (k, v) = item.map_err(store_err)?;
+                    if k.value().starts_with(keys::NODE_LOCAL) {
+                        continue;
+                    }
+                    let whole = match &payloads {
+                        Some((p, _)) => p.portable(v.value())?,
+                        None => None,
+                    };
+                    w.pair(k.value(), whole.as_deref().unwrap_or(v.value()))?;
+                }
+            }
+            Err(redb::TableError::TableDoesNotExist(_)) => {}
+            Err(e) => return Err(store_err(e)),
+        }
+        let mut file = w.finish()?;
+        file.rewind()?;
+        Ok(file)
+    }
+}
+
+pub type Snapshot = SnapshotOf<TypeConfig, SnapshotData>;
 
 fn store_err(e: impl std::fmt::Display) -> io::Error {
     io::Error::other(format!("redb: {e}"))
 }
 
-fn disk_err(e: noglobe_disk::DiskError) -> io::Error {
-    io::Error::other(e.to_string())
-}
-
 #[derive(Debug, Clone)]
 struct Shared {
     db: Arc<Database>,
-    snap_dir: PathBuf,
-    /// Serializes selection of the current snapshot.
-    select: Arc<Mutex<()>>,
+    dir: PathBuf,
     durable: Arc<Mutex<DurableMark>>,
-}
-
-/// Tells how large the selected snapshot is (0 without one).
-#[derive(Debug, Clone)]
-pub struct SnapshotSize(Shared);
-
-impl SnapshotSize {
-    #[must_use]
-    pub fn get(&self) -> u64 {
-        let name = self.0.current_name().ok().flatten();
-        name.and_then(|n| fs::metadata(self.0.snap_dir.join(format!("{n}.snap"))).ok())
-            .map_or(0, |m| m.len())
-    }
+    /// The log, if payloads stay in it.
+    log: Option<(LogStore, Payloads)>,
 }
 
 #[derive(Debug)]
@@ -96,10 +156,19 @@ pub struct StateMachine {
 }
 
 impl StateMachine {
+    /// Open the state in `dir`, with all payloads in the database.
     pub fn open(dir: impl AsRef<Path>) -> io::Result<Self> {
+        Self::open_with(dir, None)
+    }
+
+    /// Open the state in `dir`; payloads of small objects stay in `log`.
+    pub fn open_with(dir: impl AsRef<Path>, log: Option<&LogStore>) -> io::Result<Self> {
+        let log = match log {
+            Some(l) => Some((l.clone(), l.payloads()?)),
+            None => None,
+        };
         let dir = dir.as_ref();
-        let snap_dir = dir.join("snapshots");
-        fs::create_dir_all(&snap_dir)?;
+        fs::create_dir_all(dir)?;
         // The default is 1 GiB. What is not in this cache is in that of the
         // operating system, which gives memory back when it is needed.
         let db = Database::builder()
@@ -108,14 +177,14 @@ impl StateMachine {
             .map_err(store_err)?;
         let shared = Shared {
             db: Arc::new(db),
-            snap_dir,
-            select: Arc::new(Mutex::new(())),
+            dir: dir.to_path_buf(),
             durable: Arc::new(Mutex::new(DurableMark {
                 entries_since: 0,
                 last: Instant::now(),
             })),
+            log,
         };
-        shared.remove_unselected()?;
+        shared.remove_old_snapshots()?;
         Ok(Self { shared })
     }
 
@@ -124,38 +193,34 @@ impl StateMachine {
         self.shared.flush_durable()
     }
 
+    /// Reclaim the space of purged log segments.
+    pub fn collector(
+        &self,
+        grace: Duration,
+    ) -> impl Fn() -> io::Result<()> + Clone + Send + 'static {
+        let shared = self.shared.clone();
+        move || match &shared.log {
+            Some((_, p)) => p.collect(&shared.db, grace, || shared.flush_durable()),
+            None => Ok(()),
+        }
+    }
+
+    /// Reads payloads that are not in the database.
+    #[must_use]
+    pub fn payloads(&self) -> Option<Payloads> {
+        self.shared.log.as_ref().map(|(_, p)| p.clone())
+    }
+
     /// Handle for linearizable reads (see `MetaGroup::read`).
     #[must_use]
     pub fn db(&self) -> Arc<Database> {
         self.shared.db.clone()
     }
-
-    /// Handle that reports the size of the selected snapshot.
-    #[must_use]
-    pub fn snapshot_size(&self) -> SnapshotSize {
-        SnapshotSize(self.shared.clone())
-    }
 }
 
 impl Shared {
     fn applied_state(&self) -> io::Result<(Option<LogId>, StoredMembership)> {
-        let txn = self.db.begin_read().map_err(store_err)?;
-        let table = match txn.open_table(SYS) {
-            Ok(t) => t,
-            Err(redb::TableError::TableDoesNotExist(_)) => {
-                return Ok((None, StoredMembership::default()));
-            }
-            Err(e) => return Err(store_err(e)),
-        };
-        let applied = match table.get(APPLIED).map_err(store_err)? {
-            Some(v) => codec::decode(v.value())?,
-            None => None,
-        };
-        let membership = match table.get(MEMBERSHIP).map_err(store_err)? {
-            Some(v) => codec::decode(v.value())?,
-            None => StoredMembership::default(),
-        };
-        Ok((applied, membership))
+        applied_state(&self.db.begin_read().map_err(store_err)?)
     }
 
     /// Apply a batch in one durable transaction; returns one result per entry.
@@ -166,12 +231,17 @@ impl Shared {
         let mut results = Vec::with_capacity(entries.len());
         let mut last = None;
         let mut membership = None;
-        for entry in entries {
+        let places = match &self.log {
+            Some((log, _)) => log.places(entries)?,
+            None => Vec::new(),
+        };
+        for (i, entry) in entries.iter().enumerate() {
             last = Some(entry.log_id);
             match &entry.payload {
                 EntryPayload::Blank => results.push(Ok(Outcome::Done)),
                 EntryPayload::Normal(cmd) => {
-                    results.push(apply_command(&txn, cmd, entry.log_id.index)?)
+                    let place = places.get(i).and_then(Option::as_ref);
+                    results.push(apply_command(&txn, cmd, entry.log_id.index, place)?)
                 }
                 EntryPayload::Membership(m) => {
                     membership = Some(StoredMembership::new(Some(entry.log_id), m.clone()));
@@ -225,154 +295,64 @@ impl Shared {
         Ok(())
     }
 
-    fn build_snapshot(&self) -> io::Result<Snapshot> {
-        // Everything the snapshot covers must be durable before OpenRaft may
-        // purge the log entries behind it.
-        self.flush_durable()?;
+    /// The state as it is now; `None` before anything was applied.
+    fn snapshot(&self) -> io::Result<Option<Snapshot>> {
         let txn = self.db.begin_read().map_err(store_err)?;
-        let (last_log_id, last_membership) = {
-            // Read applied state inside the same read transaction as the data.
-            match txn.open_table(SYS) {
-                Ok(t) => (
-                    match t.get(APPLIED).map_err(store_err)? {
-                        Some(v) => codec::decode::<Option<LogId>>(v.value())?,
-                        None => None,
-                    },
-                    match t.get(MEMBERSHIP).map_err(store_err)? {
-                        Some(v) => codec::decode(v.value())?,
-                        None => StoredMembership::default(),
-                    },
-                ),
-                Err(redb::TableError::TableDoesNotExist(_)) => (None, StoredMembership::default()),
-                Err(e) => return Err(store_err(e)),
-            }
+        let (last_log_id, last_membership) = applied_state(&txn)?;
+        Ok(last_log_id.map(|l| Snapshot {
+            meta: SnapshotMeta {
+                last_log_id: Some(l),
+                last_membership,
+            },
+            snapshot: SnapshotData::State(Box::new(StateView {
+                txn,
+                dir: self.dir.clone(),
+                payloads: self.log.as_ref().map(|(_, p)| (p.clone(), p.export())),
+            })),
+        }))
+    }
+
+    /// Delete the snapshot files of earlier versions. The database holds
+    /// everything they do, which is checked first.
+    fn remove_old_snapshots(&self) -> io::Result<()> {
+        let dir = self.dir.join("snapshots");
+        let name = match fs::read(dir.join("CURRENT")) {
+            Ok(b) => String::from_utf8(codec::check_crc(&b)?.to_vec())
+                .map_err(|_| invalid("CURRENT is not UTF-8"))?,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e) => return Err(e),
         };
-        let meta = SnapshotMeta {
-            last_log_id,
-            last_membership,
-        };
-        let name = snapshot_name(&meta);
-        let tmp = self.snap_dir.join(format!("{name}.tmp"));
-        let file = OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .open(&tmp)?;
-        let mut w = SnapshotWriter::new(file, &meta)?;
-        match txn.open_table(KV) {
-            Ok(kv) => {
-                for item in kv.iter().map_err(store_err)? {
-                    let (k, v) = item.map_err(store_err)?;
-                    w.pair(k.value(), v.value())?;
-                }
-            }
-            Err(redb::TableError::TableDoesNotExist(_)) => {}
-            Err(e) => return Err(store_err(e)),
+        let old = SnapshotReader::open(File::open(dir.join(format!("{name}.snap")))?)?;
+        if self.applied_state()?.0 < old.meta.last_log_id {
+            return Err(invalid("the state machine is older than its last snapshot"));
         }
-        drop(w.finish()?);
-        let path = self.snap_dir.join(format!("{name}.snap"));
-        fs::rename(&tmp, &path)?;
-        noglobe_disk::fsutil::sync_dir(&self.snap_dir).map_err(disk_err)?;
-        self.select(&name, &meta)?;
-        Ok(Snapshot {
-            meta,
-            snapshot: File::open(&path)?,
-        })
-    }
-
-    /// Make `name` the current snapshot unless a newer one is already selected.
-    fn select(&self, name: &str, meta: &SnapshotMeta) -> io::Result<()> {
-        let _guard = self
-            .select
-            .lock()
-            .map_err(|_| io::Error::other("snapshot lock poisoned"))?;
-        if let Some((_, cur)) = self.current_meta()?
-            && cur.last_log_id > meta.last_log_id
-        {
-            return Ok(());
-        }
-        noglobe_disk::fsutil::write_atomic(
-            &self.snap_dir,
-            CURRENT,
-            &codec::with_crc(name.as_bytes()),
-        )
-        .map_err(disk_err)?;
-        self.remove_unselected()
-    }
-
-    fn current_name(&self) -> io::Result<Option<String>> {
-        match fs::read(self.snap_dir.join(CURRENT)) {
-            Ok(b) => {
-                let name = codec::check_crc(&b)?;
-                Ok(Some(
-                    String::from_utf8(name.to_vec())
-                        .map_err(|_| invalid("CURRENT is not UTF-8"))?,
-                ))
-            }
-            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e),
-        }
-    }
-
-    fn current_meta(&self) -> io::Result<Option<(PathBuf, SnapshotMeta)>> {
-        let Some(name) = self.current_name()? else {
-            return Ok(None);
-        };
-        let path = self.snap_dir.join(format!("{name}.snap"));
-        let reader = SnapshotReader::open(File::open(&path)?)?;
-        Ok(Some((path, reader.meta)))
-    }
-
-    /// Delete snapshot files other than the selected one (and stale temp
-    /// files). Open handles held by readers or transfers stay valid (unix).
-    fn remove_unselected(&self) -> io::Result<()> {
-        let keep = self.current_name()?.map(|n| format!("{n}.snap"));
-        for e in fs::read_dir(&self.snap_dir)? {
+        // CURRENT last, so that an interrupted removal is repeated.
+        for e in fs::read_dir(&dir)? {
             let p = e?.path();
-            let Some(name) = p.file_name().and_then(|n| n.to_str()) else {
-                continue;
-            };
-            if name == CURRENT || Some(name) == keep.as_deref() {
-                continue;
-            }
-            if name.ends_with(".snap") || name.ends_with(".tmp") {
+            if p.extension().is_some_and(|x| x == "snap" || x == "tmp") {
                 fs::remove_file(&p)?;
             }
         }
-        Ok(())
+        fs::remove_file(dir.join("CURRENT"))?;
+        fs::remove_dir(&dir)
     }
 
-    fn install(&self, meta: &SnapshotMeta, mut incoming: File) -> io::Result<()> {
-        use std::io::{Seek, SeekFrom};
-        // 1. Copy into our own directory and verify completely before touching state.
-        let name = snapshot_name(meta);
-        let tmp = self.snap_dir.join(format!("{name}.tmp"));
-        {
-            incoming.seek(SeekFrom::Start(0))?;
-            let mut out = OpenOptions::new()
-                .write(true)
-                .create(true)
-                .truncate(true)
-                .open(&tmp)?;
-            io::copy(&mut incoming, &mut out)?;
-            out.sync_all()?;
-        }
-        let verified = SnapshotReader::open(File::open(&tmp)?)?.verify_to_end()?;
+    fn install(&self, meta: &SnapshotMeta, incoming: SnapshotData) -> io::Result<()> {
+        // 1. Verify it completely before touching the state.
+        let mut file = incoming.into_file(meta)?;
+        let verified = SnapshotReader::open(file.try_clone()?)?.verify_to_end()?;
         if &verified != meta {
             return Err(invalid(
                 "snapshot metadata does not match the install request",
             ));
         }
-        // 2. Replace the state machine contents in one durable transaction.
-        let mut reader = SnapshotReader::open(File::open(&tmp)?)?;
+        // 2. Replace the contents in one durable transaction.
+        file.rewind()?;
+        let mut reader = SnapshotReader::open(file)?;
         let mut txn = self.db.begin_write().map_err(store_err)?;
         txn.set_durability(Durability::Immediate)
             .map_err(store_err)?;
-        match txn.delete_table(KV) {
-            Ok(_) => {}
-            Err(e) => return Err(store_err(e)),
-        }
+        txn.delete_table(KV).map_err(store_err)?;
         {
             let mut kv = txn.open_table(KV).map_err(store_err)?;
             while let Some((k, v)) = reader.next_pair()? {
@@ -384,40 +364,54 @@ impl Shared {
             sys.insert(MEMBERSHIP, codec::encode(&meta.last_membership)?.as_slice())
                 .map_err(store_err)?;
         }
-        txn.commit().map_err(store_err)?;
-        // 3. Publish the file as the current snapshot.
-        fs::rename(&tmp, self.snap_dir.join(format!("{name}.snap")))?;
-        noglobe_disk::fsutil::sync_dir(&self.snap_dir).map_err(disk_err)?;
-        self.select(&name, meta)
+        txn.commit().map_err(store_err)
     }
 }
 
-fn snapshot_name(meta: &SnapshotMeta) -> String {
-    let idx = meta
-        .last_log_id
-        .map_or_else(|| "none".to_string(), |l| format!("{:020}", l.index));
-    format!("{idx}-{}", noglobe_core::time::Timestamp::now().0)
+/// Last applied log id and membership, from the same view as the data.
+fn applied_state(txn: &ReadTransaction) -> io::Result<(Option<LogId>, StoredMembership)> {
+    let table = match txn.open_table(SYS) {
+        Ok(t) => t,
+        Err(redb::TableError::TableDoesNotExist(_)) => {
+            return Ok((None, StoredMembership::default()));
+        }
+        Err(e) => return Err(store_err(e)),
+    };
+    let applied = match table.get(APPLIED).map_err(store_err)? {
+        Some(v) => codec::decode(v.value())?,
+        None => None,
+    };
+    let membership = match table.get(MEMBERSHIP).map_err(store_err)? {
+        Some(v) => codec::decode(v.value())?,
+        None => StoredMembership::default(),
+    };
+    Ok((applied, membership))
 }
 
-/// Builds snapshots from a consistent redb read transaction.
+/// Makes the state durable, after which the log behind it may go.
 #[derive(Debug)]
 pub struct SnapshotBuilder {
     shared: Shared,
 }
 
 impl RaftSnapshotBuilder<TypeConfig> for SnapshotBuilder {
-    type SnapshotData = File;
+    type SnapshotData = SnapshotData;
 
     async fn build_snapshot(&mut self) -> Result<Snapshot, io::Error> {
         let shared = self.shared.clone();
-        tokio::task::spawn_blocking(move || shared.build_snapshot())
+        let build = move || {
+            shared.flush_durable()?;
+            let s = shared.snapshot()?;
+            s.ok_or_else(|| io::Error::other("nothing was applied yet"))
+        };
+        tokio::task::spawn_blocking(build)
             .await
             .map_err(|e| io::Error::other(format!("snapshot task: {e}")))?
     }
 }
 
 impl RaftStateMachine<TypeConfig> for StateMachine {
-    type SnapshotData = File;
+    type SnapshotData = SnapshotData;
     type SnapshotBuilder = SnapshotBuilder;
 
     async fn applied_state(&mut self) -> Result<(Option<LogId>, StoredMembership), io::Error> {
@@ -462,7 +456,7 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
     async fn install_snapshot(
         &mut self,
         meta: &SnapshotMeta,
-        snapshot: File,
+        snapshot: SnapshotData,
     ) -> Result<(), io::Error> {
         let shared = self.shared.clone();
         let meta = meta.clone();
@@ -472,12 +466,6 @@ impl RaftStateMachine<TypeConfig> for StateMachine {
     }
 
     async fn get_current_snapshot(&mut self) -> Result<Option<Snapshot>, io::Error> {
-        match self.shared.current_meta()? {
-            Some((path, meta)) => Ok(Some(Snapshot {
-                meta,
-                snapshot: File::open(path)?,
-            })),
-            None => Ok(None),
-        }
+        self.shared.snapshot()
     }
 }

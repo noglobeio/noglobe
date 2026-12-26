@@ -155,30 +155,41 @@ impl Encoder {
     }
 }
 
-/// Compute unit `wanted` of a stripe from `have`, which holds at least `data`
-/// other units with their shard numbers.
-pub fn restore(code: Code, have: &[(usize, Bytes)], wanted: usize) -> Result<Bytes, ErasureError> {
+/// Fill in the data units of a stripe that are not in `have`, which holds
+/// `data` units with their shard numbers. Returns all data units in order.
+pub fn data_units(code: Code, have: &[(usize, Bytes)]) -> Result<Vec<Bytes>, ErasureError> {
     let (k, m) = (usize::from(code.data), usize::from(code.parity));
     let unit = have.first().map_or(0, |(_, b)| b.len());
     let mut rs = ReedSolomonDecoder::new(k, m, unit)?;
+    let mut units: Vec<Option<Bytes>> = vec![None; k];
     for (i, b) in have {
-        if *i < k {
+        if let Some(u) = units.get_mut(*i) {
             rs.add_original_shard(*i, b)?;
+            *u = Some(b.clone());
         } else {
             rs.add_recovery_shard(*i - k, b)?;
         }
     }
-    let done = rs.decode()?;
-    let data = |i: usize| match have.iter().find(|(h, _)| *h == i) {
-        Some((_, b)) => Some(b.clone()),
-        None => done.restored_original(i).map(Bytes::copy_from_slice),
-    };
-    let missing = ErasureError::Length(unit);
-    if wanted < k {
-        return data(wanted).ok_or(missing);
+    if units.iter().any(Option::is_none) {
+        let done = rs.decode()?;
+        for (i, b) in done.restored_original_iter() {
+            units[i] = Some(Bytes::copy_from_slice(b));
+        }
     }
-    let all: Option<Vec<Bytes>> = (0..k).map(data).collect();
-    let parity = Encoder::new(code).parity(unit, &all.ok_or(missing)?)?;
+    let all: Option<Vec<Bytes>> = units.into_iter().collect();
+    all.ok_or(ErasureError::Length(unit))
+}
+
+/// Compute unit `wanted` of a stripe from `have`, which holds at least `data`
+/// other units with their shard numbers.
+pub fn restore(code: Code, have: &[(usize, Bytes)], wanted: usize) -> Result<Bytes, ErasureError> {
+    let k = usize::from(code.data);
+    let unit = have.first().map_or(0, |(_, b)| b.len());
+    let mut data = data_units(code, have)?;
+    if wanted < k {
+        return Ok(data.swap_remove(wanted));
+    }
+    let parity = Encoder::new(code).parity(unit, &data)?;
     let lost = ErasureError::Length(unit);
     parity.into_iter().nth(wanted - k).ok_or(lost)
 }

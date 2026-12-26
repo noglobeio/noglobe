@@ -18,6 +18,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use axum::body::{Body, BodyDataStream};
@@ -1614,7 +1615,8 @@ impl Piece {
             (ChunkLayout::ErasureCoded { shard_len, shards }, Some(code)) => {
                 let p = code.find(self.chunk.len, self.offset);
                 let shard = shards.get(p.shard).and_then(Option::as_ref);
-                let file = shard.map(|s| File {
+                // A longer piece is in several files.
+                let file = shard.filter(|_| self.len <= p.len).map(|s| File {
                     disk: s.target.disk_id,
                     at: p.at,
                     whole: (*shard_len, s.digest.clone()),
@@ -1719,12 +1721,35 @@ impl ObjectReader {
     }
 }
 
+/// Pieces of a large object that are read ahead while few clients read.
+const AHEAD: usize = 4;
+/// Ranges from this length on count as large.
+const LONG_READ: u64 = 8 * 1024 * 1024;
+
+/// Counts a transfer of a large object while it lasts.
+#[derive(Debug)]
+struct LongRead(Arc<AppState>);
+
+impl LongRead {
+    fn begin(state: &Arc<AppState>) -> Self {
+        state.long_reads.fetch_add(1, Relaxed);
+        Self(state.clone())
+    }
+}
+
+impl Drop for LongRead {
+    fn drop(&mut self) {
+        self.0.long_reads.fetch_sub(1, Relaxed);
+    }
+}
+
 /// Streams a range of the stored bytes of an object, verifying every block. A replica that
 /// is missing or damaged is skipped in favour of the next one, a shard is
 /// computed from the others. While one piece is being sent, the next is
 /// already being read.
 #[derive(Debug)]
 struct StoredReader {
+    long: Option<LongRead>,
     state: Arc<AppState>,
     pieces: std::collections::VecDeque<Piece>,
     failed: Failed,
@@ -1745,7 +1770,7 @@ impl StoredReader {
                 let chunk = Arc::new(c.clone());
                 while from < to {
                     let offset = from - base;
-                    let most = code.map_or(BATCH as u64, |e| e.find(c.len, offset).len);
+                    let most = code.map_or(BATCH as u64, |_| STRIPE - offset % STRIPE);
                     let len = (to - from).min(most);
                     pieces.push_back(Piece {
                         chunk: chunk.clone(),
@@ -1759,6 +1784,7 @@ impl StoredReader {
             base += c.len;
         }
         Self {
+            long: (len >= LONG_READ).then(|| LongRead::begin(&state)),
             state,
             pieces,
             failed: Failed::default(),
@@ -1774,10 +1800,14 @@ impl StoredReader {
         self.ready.clear();
     }
 
-    /// Begin reading the next pieces, about one batch ahead.
+    /// Begin reading the next pieces: one ahead, or several while the server
+    /// has little else to do, because a single thread cannot fill a fast line.
     fn start(&mut self) {
-        while let Some(p) = self.pieces.front() {
-            let most = p.code.map_or(1, |c| usize::from(c.data));
+        while !self.pieces.is_empty() {
+            let most = match &self.long {
+                Some(l) if l.0.long_reads.load(Relaxed) <= l.0.cpus => AHEAD,
+                _ => 1,
+            };
             if self.jobs.len() >= most {
                 return;
             }
@@ -1913,6 +1943,9 @@ async fn read_piece(
     p: &Piece,
     failed: &Failed,
 ) -> Result<Vec<Bytes>, S3Error> {
+    if let Some(code) = p.code {
+        return read_stripe(state, p, code, failed).await;
+    }
     let id = p.chunk.chunk_id;
     let mut files = p.files();
     files.retain(|f| !has_failed(failed, id, f.disk));
@@ -1920,26 +1953,147 @@ async fn read_piece(
     let mut files = files.into_iter();
     while let Some(f) = files.next() {
         let disk = f.disk;
-        let last = files.len() == 0 && p.code.is_none();
+        let last = files.len() == 0;
         match read_file(state, id, f, p.len, last).await {
             Ok(b) => return Ok(b),
-            Err(e) => {
-                tracing::error!(error = %e, disk_id = %disk, chunk_id = %id, "cannot read a chunk file");
-                if let Ok(mut f) = failed.lock() {
-                    f.push((id, disk));
-                }
-            }
+            Err(e) => note_failure(failed, id, disk, &e),
         }
     }
-    let Some(code) = p.code else {
-        return Err(internal(format!("no readable replica of chunk {id}")));
-    };
+    Err(internal(format!("no readable replica of chunk {id}")))
+}
+
+fn note_failure(failed: &Failed, chunk: ChunkId, disk: DiskId, error: &str) {
+    tracing::error!(error, disk_id = %disk, chunk_id = %chunk, "cannot read a chunk file");
+    if let Ok(mut f) = failed.lock() {
+        f.push((chunk, disk));
+    }
+}
+
+/// Read a piece that lies within one stripe of an erasure-coded chunk.
+async fn read_stripe(
+    state: &Arc<AppState>,
+    p: &Piece,
+    code: Erasure,
+    failed: &Failed,
+) -> Result<Vec<Bytes>, S3Error> {
+    if let Some(units) = with_own_parity(state, p, code, failed).await {
+        return Ok(units);
+    }
+    let (mut offset, end) = (p.offset, p.offset + p.len);
+    let mut parts = Vec::with_capacity(usize::from(code.data));
+    while offset < end {
+        let len = code.find(p.chunk.len, offset).len.min(end - offset);
+        let chunk = p.chunk.clone();
+        parts.push(Piece {
+            chunk,
+            code: Some(code),
+            offset,
+            len,
+        });
+        offset += len;
+    }
+    let reads = parts
+        .iter()
+        .map(|part| read_unit(state, part, code, failed));
+    let parts = futures_util::future::try_join_all(reads).await?;
+    Ok(parts.into_iter().flatten().collect())
+}
+
+/// Read a piece of one data unit, or compute it if its shard is not readable.
+async fn read_unit(
+    state: &Arc<AppState>,
+    p: &Piece,
+    code: Erasure,
+    failed: &Failed,
+) -> Result<Vec<Bytes>, S3Error> {
+    let id = p.chunk.chunk_id;
+    let file = p.files().pop();
+    if let Some(f) = file.filter(|f| !has_failed(failed, id, f.disk)) {
+        let disk = f.disk;
+        match read_file(state, id, f, p.len, false).await {
+            Ok(b) => return Ok(b),
+            Err(e) => note_failure(failed, id, disk, &e),
+        }
+    }
     let pos = code.find(p.chunk.len, p.offset);
     let unit = restore_unit(state, &p.chunk, code, p.offset, pos.shard, failed).await?;
     let at = pos.at - code.stripe(p.chunk.len, p.offset).at;
     let at = usize::try_from(at).map_err(internal)?;
     let len = usize::try_from(p.len).map_err(internal)?;
     Ok(vec![unit.slice(at..at + len)])
+}
+
+/// Read a whole stripe with the parity that is on this node: computing a unit
+/// costs less than getting it from another node, which reads, encrypts and
+/// sends it. `None` if that saves nothing or does not work.
+async fn with_own_parity(
+    state: &Arc<AppState>,
+    p: &Piece,
+    code: Erasure,
+    failed: &Failed,
+) -> Option<Vec<Bytes>> {
+    let id = p.chunk.chunk_id;
+    let ChunkLayout::ErasureCoded { shard_len, shards } = &p.chunk.layout else {
+        return None;
+    };
+    if !p.offset.is_multiple_of(STRIPE) || p.len != (p.chunk.len - p.offset).min(STRIPE) {
+        return None;
+    }
+    let k = usize::from(code.data);
+    let mut usable: Vec<_> = shards
+        .iter()
+        .enumerate()
+        .filter_map(|(i, s)| Some((i, s.as_ref()?)))
+        .filter(|(_, s)| !has_failed(failed, id, s.target.disk_id))
+        .map(|(i, s)| (nearness(state, s.target.disk_id), i, s))
+        .collect();
+    if !usable.iter().any(|(near, i, _)| *near == 0 && *i >= k) {
+        return None;
+    }
+    // Among equally near ones, data before parity.
+    usable.sort_by_key(|(near, i, _)| (*near, *i >= k, *i));
+    usable.truncate(k);
+    if usable.len() < k || usable.iter().all(|(_, i, _)| *i < k) {
+        return None;
+    }
+    let stripe = code.stripe(p.chunk.len, p.offset);
+    let reads = usable.into_iter().map(|(_, i, s)| async move {
+        let f = File {
+            disk: s.target.disk_id,
+            at: stripe.at,
+            whole: (*shard_len, s.digest.clone()),
+        };
+        let disk = f.disk;
+        match read_file(state, id, f, stripe.unit, false).await {
+            Ok(b) => Some((i, b)),
+            Err(e) => {
+                note_failure(failed, id, disk, &e);
+                None
+            }
+        }
+    });
+    let have = futures_util::future::join_all(reads).await;
+    let have = have.into_iter().collect::<Option<Vec<_>>>()?;
+    let compute = move || {
+        let have: Vec<_> = have.into_iter().map(|(i, b)| (i, joined(b))).collect();
+        erasure::data_units(code, &have)
+    };
+    let mut units = match tokio::task::spawn_blocking(compute).await {
+        Ok(Ok(units)) => units,
+        Ok(Err(e)) => {
+            tracing::error!(error = %e, chunk_id = %id, "cannot compute a shard");
+            return None;
+        }
+        Err(_) => return None,
+    };
+    // The last stripe is padded.
+    let mut left = usize::try_from(p.len).ok()?;
+    for u in &mut units {
+        u.truncate(left);
+        left -= u.len();
+    }
+    units.retain(|u| !u.is_empty());
+    Some(units)
 }
 
 /// Compute one unit of the stripe at `offset` from those of other shards.
@@ -1982,12 +2136,7 @@ async fn restore_unit(
         for (i, disk, r) in futures_util::future::join_all(reads).await {
             match r {
                 Ok(b) => have.push((i, joined(b))),
-                Err(e) => {
-                    tracing::error!(error = %e, disk_id = %disk, chunk_id = %id, "cannot read a shard");
-                    if let Ok(mut f) = failed.lock() {
-                        f.push((id, disk));
-                    }
-                }
+                Err(e) => note_failure(failed, id, disk, &e),
             }
         }
     }

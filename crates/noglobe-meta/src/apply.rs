@@ -19,6 +19,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::codec::{decode_value, encode_value};
 use crate::command::{Command, CommandError, CommandResult, Outcome, WriteCondition};
+use crate::payloads::{self, PayloadRef};
 use crate::{keys, versions};
 
 /// Ordered metadata keyspace.
@@ -170,7 +171,7 @@ pub(crate) fn queue_chunks(
 ) -> io::Result<()> {
     for c in chunks {
         if matches!(c.layout, ChunkLayout::Inline { .. }) {
-            del(kv, &keys::inline_data(bucket, key, c.chunk_id))?;
+            payloads::remove(kv, &keys::inline_data(bucket, key, c.chunk_id))?;
             continue;
         }
         del(kv, &keys::repair(c.chunk_id))?;
@@ -232,10 +233,12 @@ pub fn check_bucket_policy(doc: &str, bucket: &BucketName) -> Result<(), String>
 
 /// Apply one command at `log_index`. `Err` means an infrastructure failure
 /// and aborts the whole batch; deterministic failures are `Ok(Err(..))`.
+/// `place` tells where in the log the payload of the command can stay.
 pub fn apply_command(
     txn: &WriteTransaction,
     cmd: &Command,
     log_index: u64,
+    place: Option<&PayloadRef>,
 ) -> io::Result<CommandResult> {
     let mut kv = txn.open_table(KV).map_err(store_err)?;
     match cmd {
@@ -365,6 +368,7 @@ pub fn apply_command(
             data,
             condition.as_ref(),
             log_index,
+            place,
         ),
         Command::MoveReplicas {
             bucket,
@@ -655,6 +659,7 @@ fn put_inline(
     data: &ObjectData,
     condition: Option<&WriteCondition>,
     log_index: u64,
+    place: Option<&PayloadRef>,
 ) -> io::Result<CommandResult> {
     let Some(brec) = get::<BucketRecord>(kv, &keys::bucket(bucket))? else {
         return Ok(Err(CommandError::NoSuchBucket));
@@ -685,7 +690,7 @@ fn put_inline(
     };
     let done = versions::publish(kv, &brec, key, created_at, (data, lock), log_index)?;
     for (id, payload) in payloads {
-        put(kv, &keys::inline_data(bucket, key, id), &payload)?;
+        payloads::insert(kv, &keys::inline_data(bucket, key, id), &payload, place)?;
     }
     Ok(Ok(done))
 }

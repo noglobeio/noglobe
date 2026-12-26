@@ -5,7 +5,6 @@
 //! never sends RPCs. The gRPC transport arrives with the cluster layer (M6).
 
 use std::collections::{HashMap, HashSet};
-use std::fs::File;
 use std::future::Future;
 use std::sync::{Arc, Mutex};
 
@@ -18,7 +17,7 @@ use openraft::raft::{
 use openraft::type_config::alias::VoteOf;
 
 use crate::group::MetaRaft;
-use crate::state_machine::Snapshot;
+use crate::state_machine::{Snapshot, SnapshotData};
 use crate::types::{MetaNode, RaftNodeId, TypeConfig};
 
 #[derive(Debug, Default)]
@@ -115,7 +114,7 @@ fn net_err(e: impl std::fmt::Display) -> NetworkError<TypeConfig> {
 }
 
 impl RaftNetworkV2<TypeConfig> for LocalConnection {
-    type SnapshotData = File;
+    type SnapshotData = SnapshotData;
 
     async fn append_entries(
         &mut self,

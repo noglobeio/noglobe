@@ -3,6 +3,7 @@
 //! ```text
 //! {dir}/
 //!   {first_index:020}.seg   segment: 32-byte header, then framed records
+//!   {first_index:020}.data  purged segment that may hold payloads (payloads.rs)
 //!   vote                    postcard(Vote) ‖ crc32c, replaced atomically
 //!   purged                  postcard(LogId) ‖ crc32c, replaced atomically
 //!   start                   u64 index of the first entry appended into an
@@ -60,6 +61,7 @@ use openraft::storage::{IOFlushed, LogState, RaftLogReader, RaftLogStorage};
 use openraft::{OptionalSend, RaftTypeConfig};
 
 use crate::codec::{self, MAX_RECORD_LEN, RECORD_HEADER_LEN, invalid};
+use crate::payloads::{self, PayloadRef, Payloads};
 use crate::types::{Entry, LogId, TypeConfig, Vote};
 
 const SEG_MAGIC: &[u8; 8] = b"NOGLOBLG";
@@ -106,6 +108,8 @@ struct Loc {
     offset: u64,
     len: u32,
     log_id: LogId,
+    /// Position, length and CRC of a payload that may stay here.
+    payload: Option<(u32, u32, u32)>,
 }
 
 /// One framed record queued for the IO thread.
@@ -169,8 +173,41 @@ fn disk_err(e: noglobe_disk::DiskError) -> io::Error {
     io::Error::other(e.to_string())
 }
 
-fn seg_name(first: u64) -> String {
+pub(crate) fn seg_name(first: u64) -> String {
     format!("{first:020}.seg")
+}
+
+/// Name of a purged segment, kept for the payloads in it (payloads.rs).
+pub(crate) fn data_name(first: u64) -> String {
+    format!("{first:020}.data")
+}
+
+/// Call `f` with position, bytes and contents of every entry of a purged segment.
+pub(crate) fn for_each_entry(
+    path: &Path,
+    mut f: impl FnMut(u64, &[u8], Entry) -> io::Result<()>,
+) -> io::Result<()> {
+    let data = fs::read(path)?;
+    let bad = |at: usize| invalid(format!("{} is damaged at offset {at}", path.display()));
+    let (_, mark) = decode_header(&data).map_err(|_| bad(0))?;
+    let start = mark.map_or(RECORD_HEADER_LEN, |_| HEADER);
+    let mut at = SEG_HEADER_LEN as usize;
+    while let Some(h) = data.get(at..at + start) {
+        let parsed = match mark {
+            None => Some((u32_at(h, 0), u32_at(h, 4))),
+            Some(_) if h.iter().all(|b| *b == 0) => return Ok(()),
+            Some(m) => parse_record(h, m).map(|(_, len, crc)| (len, crc)),
+        };
+        let (len, crc) = parsed.ok_or_else(|| bad(at))?;
+        let from = at + start;
+        let encoded = data.get(from..from + len as usize).ok_or_else(|| bad(at))?;
+        if crc32c::crc32c(encoded) != crc {
+            return Err(bad(at));
+        }
+        f(from as u64, encoded, codec::decode(encoded)?)?;
+        at = from + len as usize;
+    }
+    Ok(())
 }
 
 fn encode_header(first: u64, mark: u32) -> [u8; SEG_HEADER_LEN as usize] {
@@ -323,13 +360,49 @@ impl LogStore {
 }
 
 impl LogStore {
+    /// Where the payloads of these entries are, as far as they may stay there.
+    pub fn places(&self, entries: &[Entry]) -> io::Result<Vec<Option<PayloadRef>>> {
+        let inner = lock(&self.inner)?;
+        Ok(entries.iter().map(|e| inner.place(e.log_id)).collect())
+    }
+
+    /// Reads those payloads.
+    pub fn payloads(&self) -> io::Result<Payloads> {
+        Ok(Payloads::new(lock(&self.inner)?.dir.clone()))
+    }
+
     /// Bytes of all retained segments.
     pub fn bytes(&self) -> io::Result<u64> {
         Ok(lock(&self.inner)?.segments.values().map(|s| s.len).sum())
     }
 }
 
+/// Position, length and CRC of the payload in an encoded entry.
+fn stays(entry: &Entry, encoded: &[u8]) -> Option<(u32, u32, u32)> {
+    let (at, len) = payloads::position(entry, encoded)?;
+    let bytes = encoded.get(at as usize..at as usize + len as usize)?;
+    Some((at, len, crc32c::crc32c(bytes)))
+}
+
 impl Inner {
+    /// Only a payload that is flushed: a quorum of others may have committed an
+    /// entry that this node has not stored yet.
+    fn place(&self, id: LogId) -> Option<PayloadRef> {
+        let loc = self.index.get(&id.index).filter(|l| l.log_id == id)?;
+        let (at, len, crc32c) = loc.payload?;
+        let seg = self.segments.get(&loc.seg)?;
+        let start = loc.offset + seg.mark.map_or(RECORD_HEADER_LEN, |_| HEADER) as u64;
+        if seg.file.synced.load(Relaxed) < start + u64::from(loc.len) {
+            return None;
+        }
+        Some(PayloadRef {
+            segment: loc.seg,
+            offset: start + u64::from(at),
+            len,
+            crc32c,
+        })
+    }
+
     fn expected_next(&self) -> u64 {
         match (self.index.last_key_value(), self.last_purged) {
             (Some((i, _)), _) => i + 1,
@@ -431,6 +504,7 @@ impl Inner {
                         offset,
                         len,
                         log_id: entry.log_id,
+                        payload: stays(&entry, &payload),
                     },
                 );
             }
@@ -620,6 +694,7 @@ impl Inner {
                 offset: seg.len,
                 len,
                 log_id: entry.log_id,
+                payload: stays(entry, &payload),
             },
         );
         seg.len += record.len() as u64;
@@ -695,14 +770,14 @@ impl Inner {
         noglobe_disk::fsutil::write_atomic(&self.dir, PURGED_FILE, &bytes).map_err(disk_err)?;
         self.last_purged = Some(log_id);
         self.index = self.index.split_off(&(log_id.index + 1));
-        // Delete segments (other than the last) whose entries are all purged.
+        // Set aside segments (other than the last) whose entries are all purged.
+        // They may hold payloads.
         let firsts: Vec<u64> = self.segments.keys().copied().collect();
         for w in firsts.windows(2) {
             if w[1] <= log_id.index + 1
                 && let Some(s) = self.segments.remove(&w[0])
             {
-                drop(s.file);
-                fs::remove_file(&s.path)?;
+                fs::rename(&s.path, self.dir.join(data_name(w[0])))?;
             }
         }
         sync_dir(&self.dir)

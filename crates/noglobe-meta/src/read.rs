@@ -3,6 +3,7 @@
 
 use std::io;
 
+use bytes::Bytes;
 use noglobe_core::bucket::{LifecycleRule, Lock, ObjectLock};
 use noglobe_core::id::{ChunkId, DiskId, IntentId, UploadId, VersionId};
 use noglobe_core::manifest::{
@@ -15,6 +16,7 @@ use redb::{ReadOnlyTable, ReadTransaction, ReadableTable};
 use crate::apply::{AbortedIntent, BucketUsage, DiskRef, GcEntry, KV, LatestPointer};
 use crate::codec::{decode_value, invalid};
 use crate::keys;
+use crate::payloads::Payloads;
 use noglobe_iam::model::{
     AccessKeyRecord, ExternalIdentityRecord, GroupRecord, IdentityProviderRecord, PolicyRecord,
     SessionRecord, UserRecord,
@@ -27,6 +29,7 @@ fn store_err(e: impl std::fmt::Display) -> io::Error {
 /// A consistent snapshot of applied metadata (one redb read transaction).
 #[derive(Debug)]
 pub struct ReadView {
+    payloads: Option<Payloads>,
     kv: Option<ReadOnlyTable<&'static [u8], &'static [u8]>>,
 }
 
@@ -112,10 +115,13 @@ fn roll_up(key: &str, prefix: &str, delimiter: Option<&str>) -> Option<String> {
 }
 
 impl ReadView {
-    pub(crate) fn new(txn: &ReadTransaction) -> io::Result<Self> {
+    pub(crate) fn new(txn: &ReadTransaction, payloads: Option<Payloads>) -> io::Result<Self> {
         match txn.open_table(KV) {
-            Ok(t) => Ok(Self { kv: Some(t) }),
-            Err(redb::TableError::TableDoesNotExist(_)) => Ok(Self { kv: None }),
+            Ok(t) => Ok(Self {
+                kv: Some(t),
+                payloads,
+            }),
+            Err(redb::TableError::TableDoesNotExist(_)) => Ok(Self { kv: None, payloads }),
             Err(e) => Err(store_err(e)),
         }
     }
@@ -212,13 +218,26 @@ impl ReadView {
             .ok_or_else(|| invalid("a pointer refers to a missing version"))
     }
 
+    fn payload(&self, key: &[u8]) -> io::Result<Option<Bytes>> {
+        let Some(kv) = &self.kv else {
+            return Ok(None);
+        };
+        let value = kv.get(key).map_err(store_err)?;
+        value
+            .map(|v| match &self.payloads {
+                Some(p) => p.resolve(v.value()),
+                None => decode_value(v.value()),
+            })
+            .transpose()
+    }
+
     fn complete(&self, b: &BucketName, k: &ObjectKey, inv: u64) -> io::Result<ObjectVersion> {
         let mut v = self.version(b, k, inv)?;
         if let VersionBody::Data(d) = &mut v.body {
             for c in d.manifest.parts.iter_mut().flat_map(|p| &mut p.chunks) {
                 if let ChunkLayout::Inline { payload } = &mut c.layout {
                     *payload = self
-                        .get(&keys::inline_data(b, k, c.chunk_id))?
+                        .payload(&keys::inline_data(b, k, c.chunk_id))?
                         .ok_or_else(|| invalid("inline payload is missing"))?;
                 }
             }
@@ -846,16 +865,24 @@ impl ReadView {
         Ok(out)
     }
 
-    /// Raw dump of the keyspace, for tests and diagnostics.
+    /// Raw dump of the replicated keyspace, for tests and diagnostics.
     pub fn dump(&self) -> io::Result<Vec<(Vec<u8>, Vec<u8>)>> {
         let Some(kv) = &self.kv else {
             return Ok(Vec::new());
         };
         kv.iter()
             .map_err(store_err)?
+            .filter(|r| {
+                !r.as_ref()
+                    .is_ok_and(|(k, _)| k.value().starts_with(keys::NODE_LOCAL))
+            })
             .map(|r| {
-                r.map(|(k, v)| (k.value().to_vec(), v.value().to_vec()))
-                    .map_err(store_err)
+                let (k, v) = r.map_err(store_err)?;
+                let whole = match &self.payloads {
+                    Some(p) => p.portable(v.value())?,
+                    None => None,
+                };
+                Ok((k.value().to_vec(), whole.unwrap_or(v.value().to_vec())))
             })
             .collect()
     }

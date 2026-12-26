@@ -10,7 +10,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::fs::File;
 use std::future::Future;
-use std::io::Seek;
 use std::path::PathBuf;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
@@ -28,7 +27,7 @@ use noglobe_chunk::{ChunkError, ChunkStore, ChunkWriter, PACK_MAX};
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use noglobe_core::id::{ChunkId, ClusterId, DiskId, IntentId, ObjectId};
 use noglobe_meta::group::{Barrier, BoxFuture, Forward, GroupConfig, Reply};
-use noglobe_meta::state_machine::Snapshot;
+use noglobe_meta::state_machine::{Snapshot, SnapshotData};
 use noglobe_meta::types::{LogId, SnapshotMeta, Vote};
 use noglobe_meta::{Command, CommandResult, MetaGroup, MetaNode, RaftNodeId, TypeConfig};
 use openraft::AnyError;
@@ -675,7 +674,7 @@ impl Connection {
 }
 
 impl RaftNetworkV2<TypeConfig> for Connection {
-    type SnapshotData = File;
+    type SnapshotData = SnapshotData;
 
     async fn append_entries(
         &mut self,
@@ -729,6 +728,10 @@ impl RaftNetworkV2<TypeConfig> for Connection {
             Ok(p) => p.clone(),
             Err(e) => return Err(stream_err(e.to_string())),
         };
+        let (meta, data) = (snapshot.meta.clone(), snapshot.snapshot);
+        let write = tokio::task::spawn_blocking(move || data.into_file(&meta)).await;
+        let file = write.map_err(|e| stream_err(e.to_string()))?;
+        let file = file.map_err(|e| stream_err(e.to_string()))?;
         let head = SnapshotHead {
             vote,
             meta: snapshot.meta,
@@ -736,7 +739,7 @@ impl RaftNetworkV2<TypeConfig> for Connection {
         let head = postcard::to_stdvec(&head).map_err(|e| stream_err(e.to_string()))?;
         let len = u32::try_from(head.len()).map_err(|e| stream_err(e.to_string()))?;
         let prefix = Bytes::from([&len.to_le_bytes()[..], &head].concat());
-        let file = tokio::fs::File::from_std(snapshot.snapshot);
+        let file = tokio::fs::File::from_std(file);
         let pieces = futures_util::stream::try_unfold(file, |mut f| async move {
             use tokio::io::AsyncReadExt;
             let mut buf = Vec::with_capacity(1 << 20);
@@ -1016,11 +1019,9 @@ async fn snapshot(State(l): State<Local>, body: Body) -> Answer {
     }
     let head = head.ok_or_else(|| bad("incomplete snapshot"))?;
     file.flush().await.map_err(failed)?;
-    let mut file = file.into_std().await;
-    file.rewind().map_err(failed)?;
     let s = Snapshot {
         meta: head.meta,
-        snapshot: file,
+        snapshot: SnapshotData::File(file.into_std().await),
     };
     let r = l.meta.raft().install_full_snapshot(head.vote, s).await;
     encode(&r.map_err(failed)?)

@@ -348,6 +348,7 @@ async fn standalone_grows_to_three_voters_via_snapshot() {
     let d = tempfile::tempdir().unwrap();
     let cfg = noglobe_meta::group::GroupConfig {
         snapshot_every: 20,
+        log_max: 0,
         keep_after_snapshot: 0,
         ..fast_config()
     };

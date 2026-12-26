@@ -18,7 +18,7 @@ impl StoreBuilder<TypeConfig, LogStore, StateMachine, TempDir> for Builder {
     async fn build(&self) -> Result<(TempDir, LogStore, StateMachine), StorageError<TypeConfig>> {
         let dir = tempfile::tempdir().unwrap();
         let log = LogStore::open_with(dir.path().join("log"), self.segment_bytes).unwrap();
-        let sm = StateMachine::open(dir.path().join("sm")).unwrap();
+        let sm = StateMachine::open_with(dir.path().join("sm"), Some(&log)).unwrap();
         Ok((dir, log, sm))
     }
 }

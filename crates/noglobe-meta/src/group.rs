@@ -10,7 +10,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::pin::Pin;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -21,7 +21,8 @@ use openraft::error::{ClientWriteError, InitializeError, LinearizableReadError, 
 use openraft::network::{NetSnapshot, RaftNetworkFactory};
 use openraft::raft::ReadPolicy;
 use openraft::raft::linearizable_read::Linearizer;
-use openraft::{Config, Raft, SnapshotPolicy};
+use openraft::type_config::alias::WatchReceiverOf;
+use openraft::{Config, Raft, RaftMetrics, SnapshotPolicy};
 use redb::{Database, ReadableDatabase};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
@@ -30,8 +31,9 @@ use tokio::time::Instant;
 use crate::command::{Command, CommandResult};
 use crate::error::MetaError;
 use crate::log_store::LogStore;
+use crate::payloads::Payloads;
 use crate::read::ReadView;
-use crate::state_machine::{SnapshotSize, StateMachine};
+use crate::state_machine::{SnapshotData, StateMachine};
 use crate::types::{LogId, MetaNode, RaftNodeId, TypeConfig};
 
 pub type MetaRaft = Raft<TypeConfig, StateMachine>;
@@ -42,11 +44,17 @@ pub struct GroupConfig {
     pub heartbeat_ms: u64,
     pub election_timeout_min_ms: u64,
     pub election_timeout_max_ms: u64,
-    /// Build a snapshot after at least this many applied entries, once the
-    /// log is also at least as large as the last snapshot. The second
-    /// condition bounds write amplification: a snapshot rewrites all
-    /// metadata, so a large store must not do it every few seconds.
+    /// Purge the log after at least this many applied entries, once it is also
+    /// as large as the state. Until then it lets a member that was away catch
+    /// up without receiving the whole state.
     pub snapshot_every: u64,
+    /// A log of this size is purged even if the state is larger.
+    pub log_max: u64,
+    /// How often purged log segments are looked through.
+    pub collect_every: Duration,
+    /// They are deleted this long after nothing refers to them any more, for
+    /// readers that have just looked something up.
+    pub collect_grace: Duration,
     /// Entries kept in the log after a snapshot (for lagging followers).
     pub keep_after_snapshot: u64,
     pub segment_bytes: u64,
@@ -59,6 +67,9 @@ impl Default for GroupConfig {
             election_timeout_min_ms: 500,
             election_timeout_max_ms: 1000,
             snapshot_every: 10_000,
+            log_max: 256 * 1024 * 1024,
+            collect_every: Duration::from_secs(20),
+            collect_grace: Duration::from_secs(30),
             keep_after_snapshot: 1_000,
             segment_bytes: crate::log_store::DEFAULT_SEGMENT_BYTES,
         }
@@ -129,6 +140,7 @@ pub struct MetaGroup {
     id: RaftNodeId,
     raft: MetaRaft,
     db: Arc<Database>,
+    payloads: Option<Payloads>,
     /// Upper bound on waiting for a leader with an established lease.
     lease_wait: Duration,
     forward: Option<Arc<dyn Forward>>,
@@ -152,7 +164,7 @@ impl MetaGroup {
     ) -> Result<Self, MetaError>
     where
         N: RaftNetworkFactory<TypeConfig>,
-        N::Network: NetSnapshot<TypeConfig, SnapshotData = std::fs::File>,
+        N::Network: NetSnapshot<TypeConfig, SnapshotData = SnapshotData>,
     {
         Self::open_with(dir, id, cfg, network, None).await
     }
@@ -168,12 +180,12 @@ impl MetaGroup {
     ) -> Result<Self, MetaError>
     where
         N: RaftNetworkFactory<TypeConfig>,
-        N::Network: NetSnapshot<TypeConfig, SnapshotData = std::fs::File>,
+        N::Network: NetSnapshot<TypeConfig, SnapshotData = SnapshotData>,
     {
         let log = LogStore::open_with(dir.join("log"), cfg.segment_bytes)?;
-        let sm = StateMachine::open(dir.join("sm"))?;
-        let db = sm.db();
-        let (log_size, snapshot_size) = (log.clone(), sm.snapshot_size());
+        let sm = StateMachine::open_with(dir.join("sm"), Some(&log))?;
+        let (db, payloads, collect) = (sm.db(), sm.payloads(), sm.collector(cfg.collect_grace));
+        let log_size = log.clone();
         let config = Config {
             cluster_name: "noglobe-meta".into(),
             heartbeat_interval: cfg.heartbeat_ms,
@@ -194,10 +206,11 @@ impl MetaGroup {
             .map_err(raft_err)?;
         tokio::spawn(snapshots(
             raft.clone(),
-            cfg.snapshot_every,
+            (cfg.snapshot_every, cfg.log_max),
             log_size,
-            snapshot_size,
+            dir.join("sm/store.redb"),
         ));
+        tokio::spawn(collections(raft.metrics(), cfg.collect_every, collect));
         // A new leader has a lease within two election timeouts; behind a
         // failed leader the election itself comes on top.
         let rounds = if forward.is_some() { 5 } else { 2 };
@@ -213,6 +226,7 @@ impl MetaGroup {
             id,
             raft,
             db,
+            payloads,
             lease_wait,
             forward,
             barriers,
@@ -396,7 +410,7 @@ impl MetaGroup {
             .db
             .begin_read()
             .map_err(|e| MetaError::Store(e.to_string()))?;
-        let view = ReadView::new(&txn)?;
+        let view = ReadView::new(&txn, self.payloads.clone())?;
         Ok(f(&view)?)
     }
 
@@ -498,8 +512,31 @@ async fn barrier_rounds(
     }
 }
 
-/// Decides when to build snapshots (see [`GroupConfig::snapshot_every`]).
-async fn snapshots(raft: MetaRaft, every: u64, log: LogStore, snapshot: SnapshotSize) {
+/// Reclaims the space of purged log segments until the group stops.
+async fn collections(
+    mut metrics: WatchReceiverOf<TypeConfig, RaftMetrics<TypeConfig>>,
+    every: Duration,
+    collect: impl Fn() -> io::Result<()> + Clone + Send + 'static,
+) {
+    let mut turn = tokio::time::interval(every);
+    loop {
+        tokio::select! {
+            r = metrics.changed() => match r {
+                Ok(()) => continue,
+                Err(_) => return,
+            },
+            _ = turn.tick() => {}
+        }
+        match tokio::task::spawn_blocking(collect.clone()).await {
+            Ok(Ok(())) => {}
+            Ok(Err(e)) => tracing::error!(error = %e, "cannot clean up old log segments"),
+            Err(_) => return,
+        }
+    }
+}
+
+/// Decides when to purge the log (see [`GroupConfig::snapshot_every`]).
+async fn snapshots(raft: MetaRaft, (every, log_max): (u64, u64), log: LogStore, state: PathBuf) {
     let mut metrics = raft.metrics();
     let mut asked_at = 0;
     while metrics.changed().await.is_ok() {
@@ -510,9 +547,11 @@ async fn snapshots(raft: MetaRaft, every: u64, log: LogStore, snapshot: Snapshot
                 m.snapshot.map_or(0, |l| l.index),
             )
         };
-        if applied < last.max(asked_at).saturating_add(every)
-            || log.bytes().unwrap_or(0) < snapshot.get()
-        {
+        if applied < last.max(asked_at).saturating_add(every) {
+            continue;
+        }
+        let state = std::fs::metadata(&state).map_or(0, |m| m.len());
+        if log.bytes().unwrap_or(0) < state.min(log_max) {
             continue;
         }
         asked_at = applied;

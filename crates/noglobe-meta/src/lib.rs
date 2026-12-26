@@ -12,6 +12,7 @@
 //! * [`apply`]: deterministic command semantics (the business logic).
 //! * [`keys`]: metadata key layout (data-model.md §6).
 //! * [`group`]: a Raft group handle (open, initialize, write, linearizable read).
+//! * [`payloads`]: payloads of small objects that stay in the log.
 //! * [`network`]: in-process transport used by tests and single-process clusters.
 
 pub mod apply;
@@ -23,6 +24,7 @@ pub mod iam;
 pub mod keys;
 pub mod log_store;
 pub mod network;
+pub mod payloads;
 pub mod read;
 pub mod snapshot;
 pub mod state_machine;

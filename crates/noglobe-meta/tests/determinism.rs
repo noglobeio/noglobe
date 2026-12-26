@@ -148,7 +148,7 @@ fn run(cmds: &[Command], batch: usize) -> (Vec<CommandResult>, Dump) {
         txn.set_durability(Durability::None).unwrap();
         for (j, c) in chunk.iter().enumerate() {
             let index = (chunk_no * batch.max(1) + j + 1) as u64;
-            results.push(apply_command(&txn, c, index).unwrap());
+            results.push(apply_command(&txn, c, index, None).unwrap());
         }
         txn.commit().unwrap();
     }
