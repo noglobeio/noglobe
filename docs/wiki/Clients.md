@@ -11,6 +11,22 @@ noglobe speaks the S3 API, so existing S3 tools work. They need four things:
 
 Path style must be switched on in most SDKs. Signature version 4 is required.
 
+## Libraries for administration
+
+Users, policies, keys and bucket settings are not part of S3. For these there are
+libraries for the [console API](Console-API.md), each in a repository of its own:
+
+| Language | Repository | Needs |
+|---|---|---|
+| JavaScript, TypeScript | [noglobe-js](https://github.com/noglobeio/noglobe-js) | Node 20 |
+| Python | [noglobe-python](https://github.com/noglobeio/noglobe-python) | Python 3.9 |
+| Go | [noglobe-go](https://github.com/noglobeio/noglobe-go) | Go 1.22 |
+| Rust | [noglobe-rust](https://github.com/noglobeio/noglobe-rust) | Rust 1.85 |
+| Java | [noglobe-java](https://github.com/noglobeio/noglobe-java) | Java 17 |
+
+They sign in, with a second factor too, manage everything the console can, and
+return the settings for an S3 SDK. All are tested against a real server.
+
 ## AWS CLI
 
 ```ini

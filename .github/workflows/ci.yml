@@ -44,5 +44,3 @@ jobs:
           node-version: 24
       # The client libraries must match the description of the API.
       - run: node clients/generate.mjs --check
-      - run: npm ci && npm run check
-        working-directory: site

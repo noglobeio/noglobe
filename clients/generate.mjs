@@ -1,7 +1,9 @@
 // Writes the calls of the client libraries from docs/api/openapi.json.
 //   node clients/generate.mjs          write
 //   node clients/generate.mjs --check  fail if something would change
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname } from "node:path";
+import { typed } from "./typed.mjs";
 const root = new URL("..", import.meta.url).pathname;
 const api = JSON.parse(readFileSync(`${root}docs/api/openapi.json`, "utf8"));
 
@@ -133,11 +135,17 @@ ${calls.map((c) => {
 `;
 
 let stale = false;
-for (const [f, text] of [["js/calls.js", js], ["js/calls.d.ts", dts], ["python/noglobe/calls.py", python]]) {
+const files = [["js/calls.js", js], ["js/calls.d.ts", dts], ["python/noglobe/calls.py", python], ...typed(api, calls, HEAD)];
+for (const [f, text] of files) {
   const at = `${root}clients/${f}`;
   let old = "";
   try { old = readFileSync(at, "utf8"); } catch {}
-  if (old === text) continue;
-  if (process.argv.includes("--check")) { console.error(`${f} is out of date: run node clients/generate.mjs`); stale = true; } else writeFileSync(at, text);
+  // gofmt lines up what was generated: gofmt -w clients/go
+  const plain = (s) => (f.endsWith(".go") ? s.replace(/\s+/g, " ") : s);
+  if (plain(old) === plain(text)) continue;
+  if (process.argv.includes("--check")) { console.error(`${f} is out of date: run node clients/generate.mjs`); stale = true; } else {
+    mkdirSync(dirname(at), { recursive: true });
+    writeFileSync(at, text);
+  }
 }
 process.exit(stale ? 1 : 0);
