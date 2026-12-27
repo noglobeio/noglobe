@@ -1,0 +1,12 @@
+noglobe is starting as a single server in namespace {{ .Release.Namespace }}.
+
+The service speaks plain HTTP on port {{ .Values.service.port }}. Put an ingress
+or gateway with TLS in front for access from outside the cluster.
+
+Reach it from your machine:
+  kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "noglobe.fullname" . }} {{ .Values.service.port }}
+  # then open http://localhost:{{ .Values.service.port }}
+
+Sign in as root with the password from the {{ .Values.rootPasswordSecret }} secret.
+Back up the master key (in the config volume); without it, encrypted data cannot
+be read.

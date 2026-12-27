@@ -258,6 +258,15 @@ kubectl -n noglobe rollout status statefulset/noglobe
 kubectl -n noglobe port-forward service/noglobe 9000
 ```
 
+Or with **Helm** (the chart is in [`deploy/helm/noglobe`](https://github.com/noglobeio/noglobe/tree/main/deploy/helm/noglobe)); make the same `noglobe-root` secret first, then:
+
+```sh
+helm install noglobe ./deploy/helm/noglobe -n noglobe
+```
+
+Set volume sizes and the storage class with `--set persistence.data.size=200Gi`,
+`--set persistence.data.storageClass=fast`, and so on; see the chart's values.
+
 Open <http://localhost:9000>. In the cluster the address is
 `http://noglobe.noglobe.svc:9000`. For access from outside, put an ingress or gateway with
 TLS in front that does not limit the size of requests. The volume must be a local or block
