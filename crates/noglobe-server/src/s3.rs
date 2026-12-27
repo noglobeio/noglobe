@@ -60,6 +60,7 @@ use crate::state::AppState;
 use zeroize::Zeroizing;
 
 pub(crate) mod forward;
+mod post_upload;
 pub(crate) mod sharing;
 pub(crate) mod tags;
 pub(crate) mod versions;
@@ -839,7 +840,6 @@ const UNSUPPORTED: &[&str] = &[
     "accelerate",
     "acl",
     "analytics",
-    "attributes",
     "intelligent-tiering",
     "inventory",
     "logging",
@@ -858,6 +858,19 @@ async fn dispatch(state: &Arc<AppState>, req: Request) -> Outcome {
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
     let (parts, body) = req.into_parts();
+    // A browser POST upload authorises itself with a signed policy in the form,
+    // not a request signature, so it is handled before the usual auth. A bad
+    // path falls through so the error order stays the same as before.
+    if parts.method == Method::POST
+        && parts
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.starts_with("multipart/form-data"))
+        && let Ok(Target::Bucket(b)) = Target::parse(parts.uri.path())
+    {
+        return post_upload::handle(state, b, parts.headers, body, ip).await;
+    }
     let c = authenticate(state, &parts.method, &parts.uri, parts.headers, ip).await?;
     let target = Target::parse(parts.uri.path())?;
     if let Some(q) = UNSUPPORTED.iter().find(|q| c.query.has(q)) {
@@ -971,6 +984,7 @@ async fn dispatch(state: &Arc<AppState>, req: Request) -> Outcome {
             versions::put_legal_hold(&c, &b, &k, body).await
         }
         ("GET" | "HEAD", Target::Object(b, k)) if q("uploadId") => list_parts(&c, &b, &k).await,
+        ("GET", Target::Object(b, k)) if q("attributes") => get_object_attributes(&c, &b, &k).await,
         ("GET", Target::Object(b, k)) => get_object(&c, &b, &k, true).await,
         ("HEAD", Target::Object(b, k)) => get_object(&c, &b, &k, false).await,
         ("PUT", Target::Object(b, k)) if q("partNumber") || q("uploadId") => {
@@ -1534,6 +1548,64 @@ pub(crate) fn object_headers(h: &mut HeaderMap, at: Timestamp, d: &ObjectData) {
     // See the module documentation: uploaded content is never trusted.
     put_header(h, "content-security-policy", "sandbox");
     put_header(h, "x-content-type-options", "nosniff");
+}
+
+/// GetObjectAttributes: the metadata named in `x-amz-object-attributes`, as
+/// XML and without the body. Needs the same `s3:GetObject` as a read.
+async fn get_object_attributes(c: &Call, b: &BucketName, k: &ObjectKey) -> Outcome {
+    let want = c
+        .header("x-amz-object-attributes")
+        .map(str::to_string)
+        .unwrap_or_default();
+    if want.trim().is_empty() {
+        return Err(Failure::new(
+            Code::InvalidRequest,
+            "the x-amz-object-attributes header is required",
+        ));
+    }
+    let wants = |a: &str| want.split(',').any(|w| w.trim().eq_ignore_ascii_case(a));
+    let Loaded {
+        at,
+        data: d,
+        version,
+        ..
+    } = c.load(b, k, c.version_id()?).await?;
+    let mut w = Writer::new("GetObjectAttributes");
+    if wants("ETag") {
+        w.leaf("ETag", d.etag.trim_matches('"'));
+    }
+    if wants("Checksum") && !d.checksums.is_empty() {
+        w.node("Checksum", |w| {
+            for sum in &d.checksums {
+                if let Some(name) = checksum::xml_name(sum.algorithm) {
+                    w.leaf(name, checksum::to_base64(sum));
+                }
+            }
+        });
+    }
+    if wants("ObjectParts") {
+        let parts = d.manifest.parts.len();
+        w.node("ObjectParts", |w| {
+            w.leaf("TotalPartsCount", parts);
+        });
+    }
+    if wants("StorageClass") {
+        w.leaf("StorageClass", "STANDARD");
+    }
+    if wants("ObjectSize") {
+        w.leaf("ObjectSize", d.size());
+    }
+    let mut resp = xml_response(w.finish());
+    let h = resp.headers_mut();
+    put_header(
+        h,
+        "last-modified",
+        &httpdate::fmt_http_date(at.as_system_time()),
+    );
+    if let Some(v) = &version {
+        put_header(h, "x-amz-version-id", v);
+    }
+    Ok(resp)
 }
 
 async fn get_object(c: &Call, b: &BucketName, k: &ObjectKey, with_body: bool) -> Outcome {

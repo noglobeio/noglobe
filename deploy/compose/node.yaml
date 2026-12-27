@@ -6,7 +6,7 @@
 name: noglobe
 services:
   noglobe:
-    image: noglobe/noglobe:0.6.0
+    image: noglobe/noglobe:0.7.0
     init: true
     restart: unless-stopped
     stop_grace_period: 40s

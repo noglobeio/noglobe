@@ -82,6 +82,7 @@ codes! {
     KeyTooLongError 400 "Your key is too long";
     MalformedPolicy 400 "The policy is not valid";
     MalformedXML 400 "The XML you provided was not well-formed or did not validate";
+    MalformedPOSTRequest 400 "The body of your POST request is not well-formed multipart/form-data";
     MetadataTooLarge 400 "Your metadata headers exceed the maximum allowed metadata size";
     MethodNotAllowed 405 "The specified method is not allowed against this resource";
     MissingContentLength 411 "You must provide the Content-Length HTTP header";
