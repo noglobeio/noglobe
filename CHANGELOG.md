@@ -4,6 +4,20 @@ Versions follow [semantic versioning](https://semver.org). While they start with
 minor version may change behaviour; this file says so. Disks written by an older version
 can always be read by a newer one, not the other way round.
 
+## 0.7.0, December 2026
+
+**Added**
+
+- **Browser uploads (S3 POST uploads).** A web application signs a POST policy and the visitor's
+  browser uploads a file straight to a bucket, without the file passing through the application
+  and without giving the browser a key. The policy's conditions (`eq`, `starts-with`,
+  `content-length-range`) and expiry are enforced. Up to 64 MiB for now; larger files use
+  PutObject or multipart (ADR-027).
+- **GetObjectAttributes** (`GET /B/K?attributes`): ETag, checksum, size, storage class and the
+  part count, as XML without the body.
+
+Nothing changes on disk. In a cluster, update one node after the other.
+
 ## 0.6.0, December 2026
 
 **Added**

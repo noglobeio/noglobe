@@ -45,7 +45,7 @@ spec:
       initContainers:
         # Prepares empty volumes at the first start and does nothing later.
         - name: setup
-          image: noglobe/noglobe:0.6.0
+          image: noglobe/noglobe:0.7.0
           # The image has no shell; the CLI is idempotent instead.
           command: ["noglobe"]
           args:
@@ -65,7 +65,7 @@ spec:
             - { name: root, mountPath: /run/root, readOnly: true }
       containers:
         - name: noglobe
-          image: noglobe/noglobe:0.6.0
+          image: noglobe/noglobe:0.7.0
           ports:
             - { name: s3, containerPort: 9000 }
           securityContext: *locked
