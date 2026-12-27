@@ -26,7 +26,7 @@ pub fn routes() -> Router<Arc<AppState>> {
 }
 
 async fn admin(state: &AppState, req: Request, action: &str) -> ApiResult<Authed> {
-    let c = split(req).await?;
+    let c = split(state, req).await?;
     let a = authn(state, &c).await?;
     authorize_admin(state, &a, c.ip, action, &user_arn("*")).await?;
     Ok(a)

@@ -12,11 +12,10 @@
 //! a cross-site navigation, on which a Strict cookie is not sent.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::net::SocketAddr;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{ConnectInfo, Path, Query, Request, State};
+use axum::extract::{Path, Query, Request, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -132,7 +131,7 @@ async fn start(
     Path(id): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let ip = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
+    let ip = client_ip(&state, &req);
     let now = state.clock.now().0;
     ip_check(&state, ip, now)?;
     let p = provider(&state, &id).await?;
@@ -252,7 +251,7 @@ async fn callback(
     q: Result<Query<CallbackQuery>, axum::extract::rejection::QueryRejection>,
     req: Request,
 ) -> ApiResult {
-    let ip = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
+    let ip = client_ip(&state, &req);
     let now = state.clock.now().0;
     let done = match (ip_check(&state, ip, now), q) {
         (Err(_), _) => Err(refused("try_later", "too many failed attempts")),
@@ -499,7 +498,7 @@ fn provider_json(p: &IdentityProviderRecord, users: usize, origin: Option<&str>)
 }
 
 async fn list(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     configure(&state, &c).await?;
     let (all, links) = state
         .meta
@@ -522,7 +521,7 @@ async fn get_one(
     Path(id): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     configure(&state, &c).await?;
     respond(&state, &c, &id).await
 }
@@ -619,7 +618,7 @@ impl ProviderBody {
 }
 
 async fn create(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = configure(&state, &c).await?;
     let b: ProviderBody = parse(&c.body)?;
     let id =
@@ -634,7 +633,7 @@ async fn update(
     Path(id): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = configure(&state, &c).await?;
     let b: ProviderBody = parse(&c.body)?;
     if b.id.as_ref().is_some_and(|i| *i != id) {
@@ -724,7 +723,7 @@ async fn remove(
     Path(id): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = configure(&state, &c).await?;
     run(&state, &a, IamCommand::DeleteIdentityProvider { id }).await?;
     Ok(ok())
@@ -737,7 +736,7 @@ struct TestBody {
 
 /// Contact the issuer and report what it offers, without saving anything.
 async fn test(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     configure(&state, &c).await?;
     let b: TestBody = parse(&c.body)?;
     oidc::check_issuer(&b.issuer).map_err(ApiError::bad_request)?;

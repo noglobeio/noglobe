@@ -333,7 +333,7 @@ async fn users(state: &AppState, name: &str) -> ApiResult<Vec<BucketName>> {
 }
 
 async fn list(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    manage(&state, &split(req).await?).await?;
+    manage(&state, &split(&state, req).await?).await?;
     let mut out = Vec::new();
     for t in all(&state).await? {
         out.push(json!({
@@ -369,7 +369,7 @@ struct Body {
 }
 
 async fn create(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = manage(&state, &c).await?;
     let b: Body = parse(&c.body)?;
     let name = b.name.clone().unwrap_or_default();
@@ -399,7 +399,7 @@ async fn update(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = manage(&state, &c).await?;
     let b: Body = parse(&c.body)?;
     let old = load(&state, &name).await.map_err(ApiError::internal)?;
@@ -474,7 +474,7 @@ async fn remove(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let a = manage(&state, &split(req).await?).await?;
+    let a = manage(&state, &split(&state, req).await?).await?;
     let found = load(&state, &name).await.map_err(ApiError::internal)?;
     found.ok_or_else(|| missing(&name))?;
     let used = users(&state, &name).await?;
@@ -493,7 +493,7 @@ async fn test(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    manage(&state, &split(req).await?).await?;
+    manage(&state, &split(&state, req).await?).await?;
     let t = load(&state, &name).await.map_err(ApiError::internal)?;
     let t = t.ok_or_else(|| missing(&name))?;
     let r = tokio::time::timeout(Duration::from_secs(15), probe(&state, &t)).await;
