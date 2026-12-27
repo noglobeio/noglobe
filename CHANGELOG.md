@@ -4,6 +4,16 @@ Versions follow [semantic versioning](https://semver.org). While they start with
 minor version may change behaviour; this file says so. Disks written by an older version
 can always be read by a newer one, not the other way round.
 
+## 0.7.3, December 2026
+
+**Changed**
+
+- **The interface icons are now the Lucide set.** 72 of the 76 console icons are replaced with
+  their Lucide equivalents (single-stroke, rounded); the four brand or domain icons with no
+  Lucide match stay custom (buckets, s3-api, superblock, file-pdf). No behaviour changes.
+
+Nothing changes on disk. In a cluster, update one node after the other.
+
 ## 0.7.2, December 2026
 
 **Changed**
