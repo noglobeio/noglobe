@@ -5,14 +5,14 @@
 name: noglobe-single
 services:
   noglobe:
-    image: noglobe/noglobe:0.5.2
+    image: noglobe/noglobe:0.6.0
     init: true
     restart: unless-stopped
     stop_grace_period: 40s
     ports: ["127.0.0.1:9000:9000"]
     volumes: ["config:/etc/noglobe:ro", "data:/data"]
   setup:
-    image: noglobe/noglobe:0.5.2
+    image: noglobe/noglobe:0.6.0
     profiles: ["setup"]
     entrypoint: ["noglobe", "setup", "--disk", "/data/disk1", "--listen", "0.0.0.0:9000", "--without-tls"]
     volumes: ["config:/etc/noglobe", "data:/data"]
