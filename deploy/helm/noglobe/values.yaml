@@ -1,0 +1,39 @@
+# Values for the noglobe chart. See deploy/helm/noglobe/README.md.
+
+image:
+  repository: noglobe/noglobe
+  # Empty means the chart's appVersion. Override to pin another version.
+  tag: ""
+  pullPolicy: IfNotPresent
+
+# A Secret that already exists in the namespace with the root password under the
+# key `password`. There are no default credentials. Create it before installing:
+#   kubectl create secret generic noglobe-root --from-literal=password='AT-LEAST-12-CHARACTERS'
+rootPasswordSecret: noglobe-root
+
+service:
+  type: ClusterIP
+  port: 9000
+
+persistence:
+  # The objects. Use a local or block volume, never a network file system.
+  data:
+    size: 100Gi
+    storageClass: ""
+  # The configuration and the master key. Keep a copy of the key elsewhere.
+  config:
+    size: 1Gi
+    storageClass: ""
+
+resources:
+  requests:
+    cpu: 500m
+    memory: 1Gi
+  limits:
+    memory: 4Gi
+
+# Added to every pod.
+podAnnotations: {}
+nodeSelector: {}
+tolerations: []
+affinity: {}

@@ -10,12 +10,12 @@
 //! * access-key secrets are returned exactly once, at creation, and stored
 //!   sealed under the master key (purpose `access-key`, owner = key id).
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::Router;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
@@ -87,8 +87,8 @@ pub(crate) struct Call {
     key: Option<KeyCaller>,
 }
 
-pub(crate) async fn split(req: Request) -> ApiResult<Call> {
-    let ip = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
+pub(crate) async fn split(state: &AppState, req: Request) -> ApiResult<Call> {
+    let ip = client_ip(state, &req);
     let mutating = req.method() != Method::GET && req.method() != Method::HEAD;
     let headers = req.headers().clone();
     let key = req.extensions().get::<KeyCaller>().cloned();
@@ -360,7 +360,7 @@ pub(crate) fn key_json(k: &AccessKeyRecord) -> Value {
 // ---------------------------------------------------------------- users
 
 async fn list_users(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     authorize(&state, &c, "ListUsers", &user_arn("*")).await?;
     let now = state.clock.now();
     let users = state.meta.read(|v| v.users()).await?;
@@ -397,7 +397,7 @@ fn refuse_lookalike<'a>(name: &str, existing: impl Iterator<Item = &'a str>) -> 
 }
 
 async fn create_user(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authn(&state, &c).await?;
     let mut b: CreateUserBody = parse(&c.body)?;
     b.name = new_name("user", &b.name).map_err(ApiError::bad_request)?;
@@ -470,7 +470,7 @@ async fn get_user(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authorize_self_or(&state, &c, &name, "GetUser").await?;
     let u = load_user(&state, &name).await?;
     let n = name.clone();
@@ -507,7 +507,7 @@ async fn delete_user(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authorize(&state, &c, "DeleteUser", &user_arn(&name)).await?;
     if a.user.name == name {
         return Err(ApiError::forbidden("you cannot delete your own account"));
@@ -547,7 +547,7 @@ async fn set_status(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authorize(&state, &c, "UpdateUser", &user_arn(&name)).await?;
     let b: StatusBody = parse(&c.body)?;
     let status = match b.status.as_str() {
@@ -578,7 +578,7 @@ async fn reset_password(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authorize(&state, &c, "SetUserPassword", &user_arn(&name)).await?;
     let u = load_user(&state, &name).await?;
     guard_user(&state, &c, &a, &u).await?;
@@ -617,7 +617,7 @@ async fn reset_mfa(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authorize(&state, &c, "DeactivateMFADevice", &user_arn(&name)).await?;
     let u = load_user(&state, &name).await?;
     guard_user(&state, &c, &a, &u).await?;
@@ -651,7 +651,7 @@ async fn attach_user_policy(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authorize(&state, &c, "AttachUserPolicy", &user_arn(&name)).await?;
     guard_user(&state, &c, &a, &load_user(&state, &name).await?).await?;
     let b: PolicyRef = parse(&c.body)?;
@@ -673,7 +673,7 @@ async fn detach_user_policy(
     Path((name, policy)): Path<(String, String)>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authorize(&state, &c, "DetachUserPolicy", &user_arn(&name)).await?;
     guard_policies(&state, c.ip, &a, vec![policy.clone()], true).await?;
     guard_user(&state, &c, &a, &load_user(&state, &name).await?).await?;
@@ -696,7 +696,7 @@ async fn list_keys(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     authorize_self_or(&state, &c, &name, "ListAccessKeys").await?;
     load_user(&state, &name).await?;
     let n = name.clone();
@@ -721,7 +721,7 @@ async fn create_key(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authn(&state, &c).await?;
     let b: CreateKeyBody = parse(&c.body)?;
     let action = if b.policy.is_some() {
@@ -809,7 +809,7 @@ async fn delete_key(
     Path(id): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authn(&state, &c).await?;
     let k = load_key(&state, &id).await?;
     let action = if k.session_policy.is_some() {
@@ -833,7 +833,7 @@ async fn set_key_status(
     Path(id): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authn(&state, &c).await?;
     let k = load_key(&state, &id).await?;
     let a = require(&state, &c, a, "UpdateAccessKey", &user_arn(&k.owner)).await?;
@@ -867,7 +867,7 @@ async fn list_sessions(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authorize_self_or(&state, &c, &name, "GetUser").await?;
     let owner = load_user(&state, &name).await?;
     let n = name.clone();
@@ -897,7 +897,7 @@ async fn revoke_session(
     Path(digest): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let me = authn(&state, &c).await?;
     let raw = data_encoding::HEXLOWER
         .decode(digest.as_bytes())
@@ -930,7 +930,7 @@ async fn revoke_session(
 // ---------------------------------------------------------------- groups
 
 async fn list_groups(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     authorize(&state, &c, "ListGroups", &group_arn("*")).await?;
     let groups = state.meta.read(|v| v.groups()).await?;
     let list: Vec<_> = groups
@@ -946,7 +946,7 @@ struct NameBody {
 }
 
 async fn create_group(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authn(&state, &c).await?;
     let mut b: NameBody = parse(&c.body)?;
     b.name = new_name("group", &b.name).map_err(ApiError::bad_request)?;
@@ -974,7 +974,7 @@ async fn get_group(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     authorize(&state, &c, "GetGroup", &group_arn(&name)).await?;
     name_ok("group", &name)?;
     let n = name.clone();
@@ -1001,7 +1001,7 @@ async fn delete_group(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authorize(&state, &c, "DeleteGroup", &group_arn(&name)).await?;
     guard_group(&state, c.ip, &a, &name, true).await?;
     run(&state, &a, IamCommand::DeleteGroup { name }).await?;
@@ -1018,7 +1018,7 @@ async fn add_member(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authorize(&state, &c, "AddUserToGroup", &group_arn(&name)).await?;
     guard_group(&state, c.ip, &a, &name, false).await?;
     let b: UserRef = parse(&c.body)?;
@@ -1040,7 +1040,7 @@ async fn remove_member(
     Path((name, user)): Path<(String, String)>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authorize(&state, &c, "RemoveUserFromGroup", &group_arn(&name)).await?;
     guard_group(&state, c.ip, &a, &name, true).await?;
     guard_user(&state, &c, &a, &load_user(&state, &user).await?).await?;
@@ -1058,7 +1058,7 @@ async fn attach_group_policy(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authorize(&state, &c, "AttachGroupPolicy", &group_arn(&name)).await?;
     let b: PolicyRef = parse(&c.body)?;
     guard_policies(&state, c.ip, &a, vec![b.policy.clone()], false).await?;
@@ -1079,7 +1079,7 @@ async fn detach_group_policy(
     Path((name, policy)): Path<(String, String)>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authorize(&state, &c, "DetachGroupPolicy", &group_arn(&name)).await?;
     guard_policies(&state, c.ip, &a, vec![policy.clone()], true).await?;
     run(
@@ -1116,7 +1116,7 @@ fn attachments(
 }
 
 async fn list_policies(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     authorize(&state, &c, "ListPolicies", &policy_arn("*")).await?;
     let (policies, users, groups) = state
         .meta
@@ -1141,7 +1141,7 @@ async fn get_policy(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     authorize(&state, &c, "GetPolicy", &policy_arn(&name)).await?;
     name_ok("policy", &name)?;
     let n = name.clone();
@@ -1173,7 +1173,7 @@ struct PutPolicyBody {
 }
 
 async fn put_policy(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authn(&state, &c).await?;
     let mut b: PutPolicyBody = parse(&c.body)?;
     b.name = new_name("policy", &b.name).map_err(ApiError::bad_request)?;
@@ -1229,7 +1229,7 @@ struct ValidateBody {
 /// What the policy engine understands: feeds the visual policy editor, so
 /// the console never offers something the server would reject.
 async fn policy_catalogue(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     authn(&state, &c).await?;
     let services: Vec<_> = policy::action::SERVICES
         .iter()
@@ -1247,7 +1247,7 @@ async fn policy_catalogue(State(state): State<Arc<AppState>>, req: Request) -> A
 
 /// Pure syntax/semantics check for the policy editor (no data access).
 async fn validate_policy(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     authn(&state, &c).await?;
     let b: ValidateBody = parse(&c.body)?;
     Ok(match Policy::parse(&b.document, PolicyKind::Identity) {
@@ -1262,7 +1262,7 @@ async fn delete_policy(
     Path(name): Path<String>,
     req: Request,
 ) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authorize(&state, &c, "DeletePolicy", &policy_arn(&name)).await?;
     guard_policies(&state, c.ip, &a, vec![name.clone()], true).await?;
     run(&state, &a, IamCommand::DeletePolicy { name }).await?;

@@ -199,8 +199,18 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             Ok(ExitCode::SUCCESS)
         }
         Command::Setup(a) => {
+            if a.skip_if_configured && a.config.exists() {
+                println!("already configured: {}", a.config.display());
+                return Ok(ExitCode::SUCCESS);
+            }
             a.prepare()?;
-            bootstrap(&a.config, "root", a.password_stdin).with_context(|| {
+            bootstrap(
+                &a.config,
+                "root",
+                a.password_stdin,
+                a.password_file.as_deref(),
+            )
+            .with_context(|| {
                 format!(
                     "the disks are ready, but there is no root user yet; repeat this step with \
                      `noglobe admin bootstrap --generate-password --config {}`",
@@ -244,7 +254,7 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             user,
             password_stdin,
             generate_password: _,
-        }) => bootstrap(&config, &user, password_stdin),
+        }) => bootstrap(&config, &user, password_stdin, None),
         Command::Admin(AdminCommand::MasterKey(c)) => master_key(&c),
         Command::Admin(AdminCommand::Ready { admin }) => ready(&admin),
         Command::Disk(DiskCommand::Inspect { path, json }) => {
@@ -395,10 +405,15 @@ fn bootstrap(
     config_path: &std::path::Path,
     user: &str,
     password_stdin: bool,
+    password_file: Option<&std::path::Path>,
 ) -> anyhow::Result<ExitCode> {
     use noglobe_server::identity::{self, RootPassword};
     let config = noglobe_server::Config::load(config_path)?;
-    let pw = if password_stdin {
+    let pw = if let Some(f) = password_file {
+        let text =
+            std::fs::read_to_string(f).with_context(|| format!("reading {}", f.display()))?;
+        RootPassword::Given(text.lines().next().unwrap_or("").to_string())
+    } else if password_stdin {
         let mut line = String::new();
         std::io::stdin()
             .read_line(&mut line)

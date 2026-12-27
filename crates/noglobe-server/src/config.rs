@@ -82,6 +82,27 @@ pub struct ClusterConfig {
     /// Every node of the cluster, including this one.
     #[serde(rename = "peer")]
     pub peers: Vec<PeerConfig>,
+    /// Raft timing, in milliseconds. The defaults suit a local network. Raise
+    /// them where the network is slow or the machines are busy or shared (a
+    /// cloud VM whose virtual CPUs are paused for tens of milliseconds): that
+    /// trades slower failover for fewer needless leader changes. The election
+    /// window must be longer than the heartbeat. The same on every node.
+    #[serde(default = "default_heartbeat_ms")]
+    pub heartbeat_ms: u64,
+    #[serde(default = "default_election_min_ms")]
+    pub election_timeout_min_ms: u64,
+    #[serde(default = "default_election_max_ms")]
+    pub election_timeout_max_ms: u64,
+}
+
+fn default_heartbeat_ms() -> u64 {
+    100
+}
+fn default_election_min_ms() -> u64 {
+    200
+}
+fn default_election_max_ms() -> u64 {
+    400
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -197,6 +218,13 @@ pub struct S3Config {
     /// May objects be made public and shared with links at all?
     #[serde(default = "yes")]
     pub sharing: bool,
+    /// CIDR ranges of reverse proxies in front of noglobe that are allowed to
+    /// set `X-Forwarded-For` / `X-Real-IP`. Empty (the default) ignores those
+    /// headers and uses the socket address, which a client cannot forge. Set it
+    /// only to the proxy's own address, e.g. `["10.0.0.1/32"]`; otherwise a
+    /// client could spoof its address and evade the login throttle.
+    #[serde(default)]
+    pub trusted_proxies: Vec<String>,
 }
 
 impl Default for S3Config {
@@ -208,6 +236,7 @@ impl Default for S3Config {
             tls_key_file: None,
             public_url: None,
             sharing: true,
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -282,6 +311,20 @@ impl ClusterConfig {
         if self.peers.len() > 7 {
             return Err("at most 7 nodes are supported".into());
         }
+        if self.heartbeat_ms < 10 {
+            return Err("cluster.heartbeat_ms must be at least 10".into());
+        }
+        if self.election_timeout_min_ms <= self.heartbeat_ms {
+            return Err(
+                "cluster.election_timeout_min_ms must be greater than cluster.heartbeat_ms".into(),
+            );
+        }
+        if self.election_timeout_max_ms <= self.election_timeout_min_ms {
+            return Err(
+                "cluster.election_timeout_max_ms must be greater than cluster.election_timeout_min_ms"
+                    .into(),
+            );
+        }
         Ok(())
     }
 }
@@ -319,6 +362,13 @@ impl Config {
         }
         if self.s3.tls_cert_file.is_some() != self.s3.tls_key_file.is_some() {
             return invalid("s3.tls_cert_file and s3.tls_key_file belong together");
+        }
+        for p in &self.s3.trusted_proxies {
+            if p.parse::<ipnet::IpNet>().is_err() {
+                return invalid(&format!(
+                    "s3.trusted_proxies entry {p:?} is not a CIDR range like 10.0.0.0/24"
+                ));
+            }
         }
         if self.disks.is_empty() {
             return invalid("at least one [[disk]] is required");
@@ -415,5 +465,47 @@ mod tests {
         assert!(Config::parse("[[disk]]\npath = \"rel\"\n").is_err());
         assert!(Config::parse("[[disk]]\npath = \"/d\"\n[[disk]]\npath = \"/d\"\n").is_err());
         assert!(Config::parse("mode = \"distributed\"\n[[disk]]\npath = \"/d\"\n").is_err());
+    }
+
+    #[test]
+    fn cluster_timing_defaults_and_validation() {
+        let cfg = |extra: &str| {
+            format!(
+                "mode = \"distributed\"\n[[disk]]\npath = \"/d\"\n\
+                 [cluster]\nnode = 1\nlisten = \"127.0.0.1:9100\"\n\
+                 ca_file = \"/ca\"\ncert_file = \"/c\"\nkey_file = \"/k\"\n{extra}\
+                 [[cluster.peer]]\nid = 1\naddress = \"a:9100\"\n"
+            )
+        };
+        let cl = Config::parse(&cfg("")).unwrap().cluster.unwrap();
+        assert_eq!(
+            (
+                cl.heartbeat_ms,
+                cl.election_timeout_min_ms,
+                cl.election_timeout_max_ms
+            ),
+            (100, 200, 400)
+        );
+        let tuned = cfg(
+            "heartbeat_ms = 300\nelection_timeout_min_ms = 1000\nelection_timeout_max_ms = 2000\n",
+        );
+        assert_eq!(
+            Config::parse(&tuned)
+                .unwrap()
+                .cluster
+                .unwrap()
+                .election_timeout_max_ms,
+            2000
+        );
+        // The election window must be longer than the heartbeat, and max > min.
+        assert!(
+            Config::parse(&cfg("heartbeat_ms = 500\nelection_timeout_min_ms = 400\n")).is_err()
+        );
+        assert!(
+            Config::parse(&cfg(
+                "election_timeout_min_ms = 400\nelection_timeout_max_ms = 400\n"
+            ))
+            .is_err()
+        );
     }
 }

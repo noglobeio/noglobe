@@ -18,6 +18,7 @@ pub mod cors;
 pub mod error;
 pub mod forwarding;
 pub mod md5;
+pub mod public_access;
 pub mod semantics;
 pub mod settings;
 pub mod sigv4;
