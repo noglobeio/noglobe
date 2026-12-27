@@ -8,9 +8,11 @@ RUN install -d -o 10001 -g 10001 -m 0700 /data /etc/noglobe
 
 # distroless carries glibc, libgcc and the CA certificates the binary needs for
 # identity providers, web hooks, other sites and a KMS, but no shell, package
-# manager, perl or coreutils, so the base brings no vulnerabilities of its own.
-# Pulling the tag again picks up its patched rebuilds.
-FROM gcr.io/distroless/cc-debian12
+# manager, perl or coreutils, so the base brings almost no vulnerabilities of
+# its own. The Debian 13 variant is used: on Debian 12 the same image still
+# carried fixed glibc and openssl advisories. Pulling the tag again picks up
+# its patched rebuilds.
+FROM gcr.io/distroless/cc-debian13
 ARG TARGETARCH
 ARG VERSION
 LABEL org.opencontainers.image.title="noglobe" \

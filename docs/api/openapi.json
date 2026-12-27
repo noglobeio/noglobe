@@ -2,7 +2,7 @@
  "openapi": "3.1.0",
  "info": {
   "title": "noglobe management API",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "description": "Buckets, people, keys and the cluster. The web console uses it with a session, programs with an access key whose own policy allows it. Applications store objects through the S3 API."
  },
  "servers": [

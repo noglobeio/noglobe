@@ -39,11 +39,11 @@ single server or on a cluster of three to seven, and is an open-source alternati
 
 ```sh
 docker run --rm -v noglobe-config:/etc/noglobe -v noglobe-data:/data \
-  --entrypoint noglobe noglobe/noglobe:0.7.0 \
+  --entrypoint noglobe noglobe/noglobe:0.7.1 \
   setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls     # prints the password
 
 docker run -d --name noglobe --init --stop-timeout 40 -p 127.0.0.1:9000:9000 \
-  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.7.0
+  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.7.1
 ```
 
 **Debian, Ubuntu, RHEL, Rocky Linux, Fedora, SUSE** (x86-64 and ARM64)

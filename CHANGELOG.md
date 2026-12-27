@@ -4,6 +4,17 @@ Versions follow [semantic versioning](https://semver.org). While they start with
 minor version may change behaviour; this file says so. Disks written by an older version
 can always be read by a newer one, not the other way round.
 
+## 0.7.1, December 2026
+
+**Security**
+
+- The published container image now builds on `gcr.io/distroless/cc-debian13` instead of
+  `cc-debian12`. The Debian 12 base still carried fixed glibc (CVE-2026-136270) and OpenSSL
+  (CVE-2026-84782) HIGH advisories that the upstream rebuild had not picked up; the Debian 13
+  base does not. The server binary is unchanged and runs on the newer glibc.
+
+Nothing changes on disk.
+
 ## 0.7.0, December 2026
 
 **Added**
