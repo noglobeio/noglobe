@@ -86,6 +86,37 @@ accepts a setting and then ignores it.
   `X-Content-Type-Options: nosniff`, so an uploaded web page cannot attack the
   console on the same address.
 
+## S3 clients
+
+Any client that uses the operations above works. The one thing to set is
+**path-style addressing** (`https://host/bucket/key`): virtual-hosted-style
+(`https://bucket.host/key`) is not implemented, because a self-hosted server has
+no wildcard certificate. Sign with SigV4 and an access key.
+
+AWS CLI:
+
+```sh
+aws configure set aws_access_key_id    AKIA...
+aws configure set aws_secret_access_key ...
+aws --endpoint-url https://storage.example.com s3 ls
+aws --endpoint-url https://storage.example.com s3 cp file.bin s3://my-bucket/
+```
+
+rclone (`~/.config/rclone/rclone.conf`):
+
+```ini
+[noglobe]
+type = s3
+provider = Other
+access_key_id = AKIA...
+secret_access_key = ...
+endpoint = https://storage.example.com
+force_path_style = true
+```
+
+These operations are exercised with real SigV4 signatures by the server's
+integration tests on every change; a full third-party conformance run is planned.
+
 ## Not implemented
 
 Lifecycle transitions, ACLs, encryption with a KMS key for each bucket (SSE-KMS), MFA
