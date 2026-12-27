@@ -14,14 +14,14 @@ x-disks: &disks
   - ${DISKS:-/mnt}/disk4/noglobe:/disks/4
 services:
   noglobe:
-    image: noglobe/noglobe:0.6.0
+    image: noglobe/noglobe:0.7.0
     init: true
     restart: unless-stopped
     stop_grace_period: 40s
     ports: ["127.0.0.1:9000:9000"]
     volumes: *disks
   setup:
-    image: noglobe/noglobe:0.6.0
+    image: noglobe/noglobe:0.7.0
     profiles: ["setup"]
     entrypoint: ["noglobe", "setup", "--disk", "/disks/1", "--disk", "/disks/2", "--disk", "/disks/3", "--disk", "/disks/4", "--listen", "0.0.0.0:9000", "--without-tls"]
     volumes: *disks
