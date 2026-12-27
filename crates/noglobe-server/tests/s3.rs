@@ -965,3 +965,45 @@ async fn public_access_block_and_policy_status() {
         "NoSuchPublicAccessBlockConfiguration"
     );
 }
+
+#[tokio::test]
+async fn object_attributes() {
+    let e = env().await;
+    let c = root(&e).await;
+    c.put("/bkt/k", b"hello world").await; // 11 bytes
+    // The header naming the attributes is required.
+    assert_eq!(c.get("/bkt/k?attributes").await.code(), "InvalidRequest");
+    let r = c
+        .send(
+            "GET",
+            "/bkt/k?attributes",
+            &[(
+                "x-amz-object-attributes",
+                "ETag,ObjectSize,StorageClass,ObjectParts",
+            )],
+            b"",
+        )
+        .await;
+    assert_eq!(r.status, StatusCode::OK);
+    let t = r.text();
+    assert!(t.contains("<ObjectSize>11</ObjectSize>"), "{t}");
+    assert!(t.contains("<StorageClass>STANDARD</StorageClass>"), "{t}");
+    assert!(t.contains("<TotalPartsCount>1</TotalPartsCount>"), "{t}");
+    // The ETag is returned without the quotes the header form has.
+    assert!(t.contains("<ETag>") && !t.contains("<ETag>&quot;"), "{t}");
+    // Only the asked-for attributes appear.
+    let only_size = c
+        .send(
+            "GET",
+            "/bkt/k?attributes",
+            &[("x-amz-object-attributes", "ObjectSize")],
+            b"",
+        )
+        .await;
+    assert!(only_size.text().contains("<ObjectSize>11</ObjectSize>"));
+    assert!(
+        !only_size.text().contains("StorageClass"),
+        "{}",
+        only_size.text()
+    );
+}
