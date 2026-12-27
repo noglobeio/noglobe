@@ -913,3 +913,55 @@ async fn a_full_disk_refuses_uploads_but_not_deletions() {
         assert_eq!(r.status, status, "{method} {path}: {}", r.text());
     }
 }
+
+#[tokio::test]
+async fn public_access_block_and_policy_status() {
+    let e = env().await;
+    let r = root(&e).await;
+    r.put("/bkt/x", b"x").await;
+    // No configuration yet.
+    assert_eq!(
+        r.get("/bkt?publicAccessBlock").await.code(),
+        "NoSuchPublicAccessBlockConfiguration"
+    );
+    // A bucket nobody shared is not public.
+    let s = r.get("/bkt?policyStatus").await;
+    assert!(
+        s.text().contains("<IsPublic>false</IsPublic>"),
+        "{}",
+        s.text()
+    );
+    // Put a configuration and read it back, with the unset flags as false.
+    let cfg = concat!(
+        "<PublicAccessBlockConfiguration>",
+        "<BlockPublicPolicy>true</BlockPublicPolicy>",
+        "<RestrictPublicBuckets>true</RestrictPublicBuckets>",
+        "</PublicAccessBlockConfiguration>"
+    );
+    assert_eq!(
+        r.send("PUT", "/bkt?publicAccessBlock", &[], cfg.as_bytes())
+            .await
+            .status,
+        StatusCode::OK
+    );
+    let got = r.get("/bkt?publicAccessBlock").await.text();
+    assert!(
+        got.contains("<RestrictPublicBuckets>true</RestrictPublicBuckets>"),
+        "{got}"
+    );
+    assert!(
+        got.contains("<BlockPublicAcls>false</BlockPublicAcls>"),
+        "{got}"
+    );
+    // Delete it.
+    assert_eq!(
+        r.send("DELETE", "/bkt?publicAccessBlock", &[], b"")
+            .await
+            .status,
+        StatusCode::NO_CONTENT
+    );
+    assert_eq!(
+        r.get("/bkt?publicAccessBlock").await.code(),
+        "NoSuchPublicAccessBlockConfiguration"
+    );
+}

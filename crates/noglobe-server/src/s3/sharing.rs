@@ -14,6 +14,7 @@ use noglobe_core::time::Timestamp;
 use noglobe_iam::model::{UserRecord, UserStatus};
 use noglobe_iam::{secret, token};
 use noglobe_meta::Command;
+use noglobe_meta::command::Setting;
 use noglobe_meta::read::ReadView;
 use noglobe_s3::sigv4::Payload as Signed;
 use noglobe_s3::uri::{self, Query, Target};
@@ -110,6 +111,16 @@ pub(crate) fn exposure(v: &ReadView, b: &BucketName) -> std::io::Result<Option<&
         return Ok(Some("all"));
     }
     Ok((!v.shares(b, PATH, 1)?.is_empty()).then_some("some"))
+}
+
+/// This bucket's Public Access Block (all flags false if it was never set).
+pub(crate) async fn access_block(
+    state: &AppState,
+    b: &BucketName,
+) -> Outcome<noglobe_s3::public_access::PublicAccessBlock> {
+    Ok(super::tags::setting(state, b, Setting::PublicAccessBlock)
+        .await?
+        .unwrap_or_default())
 }
 
 fn parse<T: for<'de> Deserialize<'de>>(all: Vec<(String, String)>) -> Outcome<Vec<(String, T)>> {
@@ -298,7 +309,7 @@ pub(super) async fn visitor(
             .read(move |v| public_by(v, &bucket, k.as_str()))
             .await
             .map_err(meta_error)?;
-        if public.is_none() {
+        if public.is_none() || access_block(state, &b).await?.restricts_public() {
             return Err(refused());
         }
         // Has no rights; `Call::may` decides without looking at it.
