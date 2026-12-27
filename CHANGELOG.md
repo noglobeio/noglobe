@@ -4,6 +4,32 @@ Versions follow [semantic versioning](https://semver.org). While they start with
 minor version may change behaviour; this file says so. Disks written by an older version
 can always be read by a newer one, not the other way round.
 
+## 0.6.0, December 2026
+
+**Added**
+
+- **Signed images.** Every published container image now carries a keyless cosign signature in
+  the public transparency log, SLSA build provenance and an SBOM; the SBOM is also a file on each
+  release. `Installation` shows how to verify. A step towards running noglobe where supply-chain
+  proof is required.
+- **Helm chart** for Kubernetes, under `deploy/helm/noglobe`, and `noglobe setup` gained
+  `--password-file` and `--skip-if-configured` so it is idempotent and needs no shell — the
+  distroless image has none.
+- **S3 PublicAccessBlock and GetBucketPolicyStatus** (`?publicAccessBlock`, `?policyStatus`),
+  mapped to noglobe's model: they gate the public-sharing feature, since a bucket policy here never
+  grants anonymous access.
+- Configurable **Raft timings** under `[cluster]` (`heartbeat_ms`, `election_timeout_min_ms`,
+  `election_timeout_max_ms`), for slow or shared machines that otherwise change leader too often.
+- `s3.trusted_proxies`: behind a reverse proxy, the login throttle and audit log now see the real
+  client address (from `X-Forwarded-For`/`X-Real-IP`) instead of the proxy's, when the proxy is
+  trusted. Empty by default, so a direct client still cannot forge its address.
+
+**Documentation**
+
+- S3 client compatibility (path-style addressing, AWS CLI and rclone configuration).
+
+Nothing changes on disk. In a cluster, update one node after the other.
+
 ## 0.5.2, December 2026
 
 **Changed**
