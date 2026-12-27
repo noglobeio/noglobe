@@ -484,8 +484,41 @@ fn hex(b: &[u8]) -> String {
     data_encoding::HEXLOWER.encode(b)
 }
 
+/// The access key, date (`YYYYMMDD`) and region of an `x-amz-credential`
+/// value (`key/date/region/s3/aws4_request`).
+#[must_use]
+pub fn parse_credential(cred: &str) -> Option<(String, String, String)> {
+    let mut it = cred.rsplitn(5, '/');
+    let (term, service, region, date, key) =
+        (it.next()?, it.next()?, it.next()?, it.next()?, it.next()?);
+    (term == "aws4_request"
+        && service == "s3"
+        && date.len() == 8
+        && date.bytes().all(|b| b.is_ascii_digit()))
+    .then(|| (key.to_string(), date.to_string(), region.to_string()))
+}
+
+/// Verify a browser POST upload: the client signs the Base64 policy document
+/// with the ordinary signing key (HMAC-SHA256) and sends the hex signature.
+pub fn verify_post_policy(
+    secret: &[u8],
+    date8: &str,
+    region: &str,
+    policy_base64: &str,
+    signature_hex: &str,
+) -> Result<(), S3Error> {
+    let key = signing_key(secret, date8, region);
+    let expected = hex(&mac(&key, policy_base64.as_bytes()));
+    if expected.len() != signature_hex.len()
+        || !bool::from(expected.as_bytes().ct_eq(signature_hex.as_bytes()))
+    {
+        return Err(Code::SignatureDoesNotMatch.into());
+    }
+    Ok(())
+}
+
 /// `YYYYMMDDTHHMMSSZ` → Unix seconds.
-fn parse_timestamp(s: &str) -> Option<i64> {
+pub(crate) fn parse_timestamp(s: &str) -> Option<i64> {
     let b = s.as_bytes();
     if b.len() != 16 || b[8] != b'T' || b[15] != b'Z' {
         return None;
@@ -799,5 +832,28 @@ mod tests {
         }
         // Multi-byte characters must not split a slice.
         assert_eq!(parse_timestamp("2013052éT00000Z"), None);
+    }
+
+    #[test]
+    fn post_policy_signature_and_credential() {
+        let secret = b"wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY";
+        let (date, region) = ("20261231", "us-east-1");
+        let policy = "eyJleHBpcmF0aW9uIjoiMjAyNy0wMS0wMVQwMDowMDowMFoifQ";
+        let key = signing_key(secret, date, region);
+        let sig = hex(&mac(&key, policy.as_bytes()));
+        verify_post_policy(secret, date, region, policy, &sig).unwrap();
+        // A wrong signature or a changed policy is rejected.
+        assert!(verify_post_policy(secret, date, region, policy, "deadbeef").is_err());
+        assert!(verify_post_policy(secret, date, region, "tampered", &sig).is_err());
+
+        assert_eq!(
+            parse_credential("AKIAEXAMPLE/20261231/us-east-1/s3/aws4_request"),
+            Some(("AKIAEXAMPLE".into(), "20261231".into(), "us-east-1".into()))
+        );
+        assert_eq!(
+            parse_credential("AKIA/20261231/us-east-1/iam/aws4_request"),
+            None
+        );
+        assert_eq!(parse_credential("nope"), None);
     }
 }

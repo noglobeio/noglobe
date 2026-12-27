@@ -60,6 +60,7 @@ use crate::state::AppState;
 use zeroize::Zeroizing;
 
 pub(crate) mod forward;
+mod post_upload;
 pub(crate) mod sharing;
 pub(crate) mod tags;
 pub(crate) mod versions;
@@ -857,6 +858,19 @@ async fn dispatch(state: &Arc<AppState>, req: Request) -> Outcome {
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
     let (parts, body) = req.into_parts();
+    // A browser POST upload authorises itself with a signed policy in the form,
+    // not a request signature, so it is handled before the usual auth. A bad
+    // path falls through so the error order stays the same as before.
+    if parts.method == Method::POST
+        && parts
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.starts_with("multipart/form-data"))
+        && let Ok(Target::Bucket(b)) = Target::parse(parts.uri.path())
+    {
+        return post_upload::handle(state, b, parts.headers, body, ip).await;
+    }
     let c = authenticate(state, &parts.method, &parts.uri, parts.headers, ip).await?;
     let target = Target::parse(parts.uri.path())?;
     if let Some(q) = UNSUPPORTED.iter().find(|q| c.query.has(q)) {

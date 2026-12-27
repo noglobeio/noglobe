@@ -130,10 +130,52 @@ flags are stored for compatibility but have no effect. `BlockPublicPolicy` or
 anonymous visitors away from objects that already are. `IsPublic` reports whether anything
 in the bucket is shared publicly.
 
+## Browser uploads (POST)
+
+A web application can let a visitor's browser upload a file **directly** to a bucket, without
+the file passing through the application and without giving the browser a secret key. The
+application signs a **POST policy** — a Base64 JSON document with an expiry and conditions —
+and the browser submits it in a multipart form, with the file as the last field.
+
+| Operation | Request | Permission |
+|---|---|---|
+| PostObject | `POST /B` (multipart/form-data) | the key's owner needs `s3:PutObject` |
+
+The form fields, before the `file` field:
+
+| Field | Meaning |
+|---|---|
+| `key` | The object key. `${filename}` is replaced by the uploaded file's name |
+| `policy` | Base64 of the policy JSON |
+| `x-amz-credential` | `ACCESS_KEY/YYYYMMDD/REGION/s3/aws4_request` |
+| `x-amz-signature` | hex HMAC-SHA256 of the Base64 policy with the signing key |
+| `Content-Type`, `x-amz-meta-*`, cache headers | Stored with the object |
+| `success_action_status` (`200`/`201`/`204`) or `success_action_redirect` | What the browser gets back |
+
+Conditions understood in the policy: an exact `{"field":"value"}`, `["eq", "$field", "value"]`,
+`["starts-with", "$field", "prefix"]`, and `["content-length-range", min, max]`. Always set a
+`content-length-range`, and a `starts-with` on `$key`, so an upload cannot grow without bound or
+land anywhere in the bucket.
+
+Until streaming ingest lands (ADR-027), a POST upload is at most 64 MiB; larger files use
+PutObject or a multipart upload. Example form:
+
+```html
+<form action="https://storage.example.com/my-bucket" method="post" enctype="multipart/form-data">
+  <input type="hidden" name="key" value="uploads/customer-42/${filename}">
+  <input type="hidden" name="x-amz-credential" value="AKIA.../20260101/us-east-1/s3/aws4_request">
+  <input type="hidden" name="policy" value="eyJleHBpcm...">
+  <input type="hidden" name="x-amz-signature" value="a1b2...">
+  <input type="hidden" name="success_action_status" value="201">
+  <input type="file" name="file">
+  <button>Upload</button>
+</form>
+```
+
 ## Not implemented
 
 Lifecycle transitions, ACLs, encryption with a KMS key for each bucket (SSE-KMS), MFA
-delete, notifications to topics and functions, replication metrics, inventory, static websites, `SelectObjectContent`, browser form uploads, virtual-hosted-style
+delete, notifications to topics and functions, replication metrics, inventory, static websites, `SelectObjectContent`, virtual-hosted-style
 addresses, and reading a single part with `partNumber`.
 
 ## Errors
