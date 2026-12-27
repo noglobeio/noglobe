@@ -142,6 +142,14 @@ Only with `mode = "distributed"`. See [Cluster](Cluster.md).
 | `listen` | Address the other nodes connect to |
 | `ca_file`, `cert_file`, `key_file` | Files made by `noglobe cluster certs` |
 | `[[cluster.peer]]` with `id` and `address` | Every node, this one included; the same list on every node |
+| `heartbeat_ms` | How often the leader signals the others (default 100) |
+| `election_timeout_min_ms`, `election_timeout_max_ms` | A follower that hears nothing for a time chosen at random in this window calls an election (default 200 and 400) |
+
+The defaults suit a local network. Raise the three timings together where the network is slow or
+the machines are busy or shared — for example a cloud VM whose virtual CPUs are paused for tens of
+milliseconds, which otherwise causes needless leader changes. Longer timings mean slower failover.
+Try `election_timeout_min_ms = 1000`, `election_timeout_max_ms = 2000`, `heartbeat_ms = 300`. The
+election window must stay longer than the heartbeat, and use the same values on every node.
 
 ## Behind a reverse proxy
 

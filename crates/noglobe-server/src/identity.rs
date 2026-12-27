@@ -67,15 +67,10 @@ async fn open_alone(disk: &Disk, id: RaftNodeId, addr: &str) -> anyhow::Result<M
 pub async fn open_member(first_disk: &Disk, cluster: Arc<Cluster>) -> anyhow::Result<MetaGroup> {
     let dir = group_dir(first_disk);
     let net = cluster::Network(cluster.clone());
-    MetaGroup::open_with(
-        &dir,
-        cluster.id,
-        &cluster::group_config(),
-        net,
-        Some(cluster),
-    )
-    .await
-    .with_context(|| format!("opening metadata group in {}", dir.display()))
+    let timing = cluster.timing.clone();
+    MetaGroup::open_with(&dir, cluster.id, &timing, net, Some(cluster))
+        .await
+        .with_context(|| format!("opening metadata group in {}", dir.display()))
 }
 
 /// IAM state the server needs at startup.
