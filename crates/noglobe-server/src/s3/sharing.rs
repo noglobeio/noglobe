@@ -43,6 +43,7 @@ const PARAMETER: &str = "share";
 
 /// Queries that ask for something else than an object's current content.
 const OTHER: &[&str] = &[
+    "attributes",
     "legal-hold",
     "partNumber",
     "retention",
