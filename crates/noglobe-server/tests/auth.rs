@@ -349,12 +349,16 @@ async fn generic_errors_lockout_and_unlock() {
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn ip_throttling_with_retry_after() {
-    let e = env_with("[auth]\nip_threshold = 3\n", true).await;
+    let e = env_with("[auth]\nip_threshold = 1\n", true).await;
     let from = |ip| Opts {
         ip: Some(ip),
         ..Opts::default()
     };
-    for _ in 0..3 {
+    // Build the exponential back-off up to several seconds, stepping the clock
+    // past each block but staying inside the failure window, so the next failure
+    // is counted. A multi-second block keeps the check below from racing real
+    // time on a slow machine; the first block is only one second.
+    for _ in 0..4 {
         let r = call(
             &e,
             "POST",
@@ -364,7 +368,9 @@ async fn ip_throttling_with_retry_after() {
         )
         .await;
         assert_eq!(r.status, StatusCode::UNAUTHORIZED);
+        e.state.clock.advance_secs(5);
     }
+    // The block is now eight seconds, set from the latest clock value.
     let r = call(
         &e,
         "POST",
