@@ -1054,3 +1054,45 @@ async fn object_attributes() {
         only_size.text()
     );
 }
+
+#[tokio::test]
+async fn browser_post_upload_large_streams() {
+    let e = env().await;
+    let r = root(&e).await;
+    let (region, date) = ("us-east-1", "20260101");
+    let policy = r#"{"expiration":"2099-01-01T00:00:00Z","conditions":[{"bucket":"bkt"},["starts-with","$key","big/"],["content-length-range",1,20971520]]}"#;
+    let policy_b64 = data_encoding::BASE64.encode(policy.as_bytes());
+    let k = mac(format!("AWS4{}", r.secret).as_bytes(), date);
+    let k = mac(&k, region);
+    let k = mac(&k, "s3");
+    let k = mac(&k, "aws4_request");
+    let signature = hex(&mac(&k, &policy_b64));
+    let credential = format!("{}/{date}/{region}/s3/aws4_request", r.id);
+    let boundary = "BIGboundary";
+    let f = |name: &str, value: &str| {
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        )
+    };
+    // 9 MiB — larger than the 8 MiB streaming chunk, so it is written in pieces.
+    let file: Vec<u8> = (0..9 * 1024 * 1024u32).map(|i| (i % 251) as u8).collect();
+    let mut body = Vec::new();
+    body.extend_from_slice(f("key", "big/${filename}").as_bytes());
+    body.extend_from_slice(f("x-amz-credential", &credential).as_bytes());
+    body.extend_from_slice(f("policy", &policy_b64).as_bytes());
+    body.extend_from_slice(f("x-amz-signature", &signature).as_bytes());
+    body.extend_from_slice(
+        format!("--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"big.bin\"\r\n\r\n").as_bytes(),
+    );
+    body.extend_from_slice(&file);
+    body.extend_from_slice(format!("\r\n--{boundary}--\r\n").as_bytes());
+    let headers = vec![(
+        "content-type".to_string(),
+        format!("multipart/form-data; boundary={boundary}"),
+    )];
+    let resp = raw(&e.state, "POST", "/bkt", &headers, Body::from(body)).await;
+    assert_eq!(resp.status, StatusCode::NO_CONTENT, "{}", resp.text());
+    let got = r.get("/bkt/big/big.bin").await;
+    assert_eq!(got.body.len(), file.len());
+    assert_eq!(got.body, file);
+}

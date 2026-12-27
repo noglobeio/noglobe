@@ -60,7 +60,7 @@ encrypted bucket are unaffected.
 - The engine's most critical path changes, so the streaming ingest ships as its own PR with
   heavy testing (0 B, just under and over `PEEK`, multi-chunk, a stream that fails mid-way
   publishes nothing, memory stays bounded) before the POST endpoint is built on it.
-- **First version:** a POST upload is buffered in memory and stored through the existing
-  known-length path, so it is capped at 64 MiB (larger files use PutObject or multipart); the
-  peek-then-stream ingest above raises that cap and is the next step. No per-part checksums for
-  a POST upload beyond the whole-object ETag.
+- An unencrypted POST upload is streamed with bounded memory (one 8 MiB chunk at a time), to any
+  size the `content-length-range` allows. A bucket with default encryption still buffers (the
+  sealer needs the length up front), capped at 64 MiB. No per-part checksums for a POST upload
+  beyond the whole-object ETag.

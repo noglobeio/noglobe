@@ -157,8 +157,9 @@ Conditions understood in the policy: an exact `{"field":"value"}`, `["eq", "$fie
 `content-length-range`, and a `starts-with` on `$key`, so an upload cannot grow without bound or
 land anywhere in the bucket.
 
-Until streaming ingest lands (ADR-027), a POST upload is at most 64 MiB; larger files use
-PutObject or a multipart upload. Example form:
+A POST upload to a plain bucket is streamed, so it may be any size the `content-length-range`
+allows. A bucket with default encryption buffers the upload, so there it is capped at 64 MiB
+(larger encrypted files use PutObject or multipart). Example form:
 
 ```html
 <form action="https://storage.example.com/my-bucket" method="post" enctype="multipart/form-data">

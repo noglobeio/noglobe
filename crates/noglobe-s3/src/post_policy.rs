@@ -15,7 +15,7 @@ use crate::{Code, S3Error};
 pub fn check(
     policy_json: &[u8],
     fields: &BTreeMap<String, String>,
-    file_size: u64,
+    file_size: Option<u64>,
     now: i64,
 ) -> Result<(), S3Error> {
     let nomatch = |m: &str| {
@@ -60,7 +60,11 @@ pub fn check(
                     "content-length-range" => {
                         let min = a.get(1).and_then(Value::as_u64).ok_or_else(malformed)?;
                         let max = a.get(2).and_then(Value::as_u64).ok_or_else(malformed)?;
-                        if file_size < min || file_size > max {
+                        // When the size is not known yet (a streaming upload) the
+                        // range is enforced as the stream is read instead.
+                        if let Some(size) = file_size
+                            && (size < min || size > max)
+                        {
                             return Err(S3Error::new(
                                 Code::EntityTooLarge,
                                 "the file size is outside the range the policy allows",
@@ -88,6 +92,28 @@ pub fn check(
         }
     }
     Ok(())
+}
+
+/// The `content-length-range` `(min, max)` of a policy, or the widest range if
+/// it names none. Used to bound a streaming upload as it is read.
+#[must_use]
+pub fn size_range(policy_json: &[u8]) -> (u64, u64) {
+    let Ok(doc) = serde_json::from_slice::<Value>(policy_json) else {
+        return (0, u64::MAX);
+    };
+    let conds = doc.get("conditions").and_then(Value::as_array);
+    for cond in conds.into_iter().flatten() {
+        if let Value::Array(a) = cond
+            && a.first().and_then(Value::as_str) == Some("content-length-range")
+            && let (Some(min), Some(max)) = (
+                a.get(1).and_then(Value::as_u64),
+                a.get(2).and_then(Value::as_u64),
+            )
+        {
+            return (min, max);
+        }
+    }
+    (0, u64::MAX)
 }
 
 /// `2026-12-31T23:59:59.000Z` or without the fraction → Unix seconds, reusing
@@ -127,7 +153,7 @@ mod tests {
             ("key", "customer-42/avatar.png"),
             ("content-type", "image/png"),
         ]);
-        check(POLICY.as_bytes(), &f, 2048, 1_700_000_000).unwrap();
+        check(POLICY.as_bytes(), &f, Some(2048), 1_700_000_000).unwrap();
     }
 
     #[test]
@@ -141,7 +167,7 @@ mod tests {
         let mut f = good.clone();
         f.insert("bucket".into(), "other".into());
         assert_eq!(
-            check(POLICY.as_bytes(), &f, 10, 1_700_000_000)
+            check(POLICY.as_bytes(), &f, Some(10), 1_700_000_000)
                 .unwrap_err()
                 .code,
             Code::AccessDenied
@@ -150,21 +176,21 @@ mod tests {
         let mut f = good.clone();
         f.insert("key".into(), "someone-else/a.png".into());
         assert_eq!(
-            check(POLICY.as_bytes(), &f, 10, 1_700_000_000)
+            check(POLICY.as_bytes(), &f, Some(10), 1_700_000_000)
                 .unwrap_err()
                 .code,
             Code::AccessDenied
         );
         // Too large.
         assert_eq!(
-            check(POLICY.as_bytes(), &good, 2_000_000, 1_700_000_000)
+            check(POLICY.as_bytes(), &good, Some(2_000_000), 1_700_000_000)
                 .unwrap_err()
                 .code,
             Code::EntityTooLarge
         );
         // Expired.
         assert_eq!(
-            check(POLICY.as_bytes(), &good, 10, 2_000_000_000)
+            check(POLICY.as_bytes(), &good, Some(10), 2_000_000_000)
                 .unwrap_err()
                 .code,
             Code::AccessDenied
