@@ -34,6 +34,8 @@ accepts a setting and then ignores it.
 | Get / Put / DeleteBucketLifecycleConfiguration | `?lifecycle` | `s3:GetLifecycleConfiguration`, `s3:PutLifecycleConfiguration` |
 | Get / Put / DeleteBucketEncryption (`AES256`) | `?encryption` | `s3:GetEncryptionConfiguration`, `s3:PutEncryptionConfiguration` |
 | Get / Put / DeleteBucketPolicy | `?policy` | `s3:GetBucketPolicy`, `s3:PutBucketPolicy`, `s3:DeleteBucketPolicy` |
+| Get / Put / DeletePublicAccessBlock | `?publicAccessBlock` | `s3:GetBucketPublicAccessBlock`, `s3:PutBucketPublicAccessBlock` |
+| GetBucketPolicyStatus | `GET /B?policyStatus` | `s3:GetBucketPolicyStatus` |
 | Get / Put / DeleteBucketTagging | `?tagging` | `s3:GetBucketTagging`, `s3:PutBucketTagging` |
 | Get / Put / DeleteBucketCors | `?cors` | `s3:GetBucketCors`, `s3:PutBucketCors` |
 | Get / PutBucketNotificationConfiguration (queues only) | `?notification` | `s3:GetBucketNotification`, `s3:PutBucketNotification` |
@@ -116,6 +118,16 @@ force_path_style = true
 
 These operations are exercised with real SigV4 signatures by the server's
 integration tests on every change; a full third-party conformance run is planned.
+
+## Public access block
+
+`PublicAccessBlock` and `GetBucketPolicyStatus` are mapped to noglobe's model. A noglobe
+bucket policy never grants anonymous access — it is for signed-in users, and anonymous
+access is the separate [public-sharing](Buckets-and-objects.md) feature — so the two ACL
+flags are stored for compatibility but have no effect. `BlockPublicPolicy` or
+`RestrictPublicBuckets` stop a bucket's objects from being shared publicly, and turn
+anonymous visitors away from objects that already are. `IsPublic` reports whether anything
+in the bucket is shared publicly.
 
 ## Not implemented
 

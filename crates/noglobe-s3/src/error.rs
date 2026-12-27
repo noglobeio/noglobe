@@ -94,6 +94,7 @@ codes! {
     NoSuchKey 404 "The specified key does not exist";
     NoSuchLifecycleConfiguration 404 "The lifecycle configuration does not exist";
     NoSuchObjectLockConfiguration 404 "The specified object does not have an object lock configuration";
+    NoSuchPublicAccessBlockConfiguration 404 "The public access block configuration was not found";
     NoSuchUpload 404 "The specified multipart upload does not exist";
     NoSuchVersion 404 "The specified version does not exist";
     NotImplemented 501 "A header or operation you provided implies functionality that is not implemented";

@@ -251,15 +251,17 @@ pub enum Setting {
     Replication,
     /// Takes the place of what `SetLifecycle` stored.
     Lifecycle,
+    PublicAccessBlock,
 }
 
 impl Setting {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Tags,
         Self::Cors,
         Self::Notifications,
         Self::Replication,
         Self::Lifecycle,
+        Self::PublicAccessBlock,
     ];
 
     #[must_use]
@@ -270,6 +272,7 @@ impl Setting {
             Self::Notifications => "notifications",
             Self::Replication => "replication",
             Self::Lifecycle => "lifecycle",
+            Self::PublicAccessBlock => "public-access-block",
         }
     }
 }

@@ -161,6 +161,14 @@ async fn set_public(
     }
     if body.public {
         enabled(&state)?;
+        if sharing::access_block(&state, &b)
+            .await?
+            .blocks_making_public()
+        {
+            return Err(ApiError::forbidden(
+                "the public access block of this bucket forbids making its objects public",
+            ));
+        }
         if sharing::public_paths(&state, &b).await?.len() >= MAX_PUBLIC {
             return Err(ApiError::bad_request(format!(
                 "a bucket can have {MAX_PUBLIC} public files and folders; make a folder public instead"

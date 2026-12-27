@@ -21,6 +21,7 @@ use super::versions::{load_version, require_same_version, version_name};
 use super::{Call, Failure, Outcome, object_arn, put_header, xml_response};
 use crate::objects::{commit, internal, meta_error};
 use crate::state::AppState;
+use noglobe_s3::public_access::{self, PublicAccessBlock};
 
 const MAX_DOCUMENT: u64 = 256 * 1024;
 
@@ -341,4 +342,43 @@ pub(super) async fn answer_page(
     if let Ok(Some(rule)) = cors_rule(state, uri, origin, method, &[]).await {
         allow_origin(r.headers_mut(), &rule, origin);
     }
+}
+
+// -------------------------------------------- public access block & status
+
+pub(super) async fn get_public_access_block(c: &Call, b: &BucketName) -> Outcome {
+    c.on_bucket(b, "GetBucketPublicAccessBlock").await?;
+    let cfg: PublicAccessBlock = setting(&c.state, b, Setting::PublicAccessBlock)
+        .await?
+        .ok_or(Code::NoSuchPublicAccessBlockConfiguration)?;
+    Ok(xml_response(public_access::to_xml(cfg)))
+}
+
+pub(super) async fn put_public_access_block(c: &Call, b: &BucketName, body: Body) -> Outcome {
+    c.on_bucket(b, "PutBucketPublicAccessBlock").await?;
+    let doc = c.payload(body, MAX_DOCUMENT)?;
+    let cfg = public_access::from_xml(&doc.collect(MAX_DOCUMENT).await?)?;
+    set_setting(
+        &c.state,
+        b,
+        Setting::PublicAccessBlock,
+        Some(&cfg),
+        Vec::new(),
+    )
+    .await?;
+    c.audit("s3.bucket.public-access-block.put", b, None);
+    Ok(StatusCode::OK.into_response())
+}
+
+pub(super) async fn policy_status(c: &Call, b: &BucketName) -> Outcome {
+    c.on_bucket(b, "GetBucketPolicyStatus").await?;
+    let bb = b.clone();
+    let public = c
+        .state
+        .meta
+        .read(move |v| super::sharing::exposure(v, &bb))
+        .await
+        .map_err(meta_error)?
+        .is_some();
+    Ok(xml_response(public_access::policy_status_xml(public)))
 }

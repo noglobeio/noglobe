@@ -845,8 +845,6 @@ const UNSUPPORTED: &[&str] = &[
     "logging",
     "metrics",
     "ownershipControls",
-    "policyStatus",
-    "publicAccessBlock",
     "requestPayment",
     "restore",
     "select",
@@ -910,6 +908,20 @@ async fn dispatch(state: &Arc<AppState>, req: Request) -> Outcome {
             let (action, event) = ("PutBucketCors", "s3.bucket.cors.delete");
             tags::remove(&c, &b, Setting::Cors, action, event).await
         }
+        ("PUT", Target::Bucket(b)) if q("publicAccessBlock") => {
+            tags::put_public_access_block(&c, &b, body).await
+        }
+        ("GET", Target::Bucket(b)) if q("publicAccessBlock") => {
+            tags::get_public_access_block(&c, &b).await
+        }
+        ("DELETE", Target::Bucket(b)) if q("publicAccessBlock") => {
+            let (action, event) = (
+                "PutBucketPublicAccessBlock",
+                "s3.bucket.public-access-block.delete",
+            );
+            tags::remove(&c, &b, Setting::PublicAccessBlock, action, event).await
+        }
+        ("GET", Target::Bucket(b)) if q("policyStatus") => tags::policy_status(&c, &b).await,
         ("PUT", Target::Bucket(b)) => create_bucket(&c, b, body).await,
         ("HEAD", Target::Bucket(b)) => {
             c.on_bucket(&b, "ListBucket").await?;
