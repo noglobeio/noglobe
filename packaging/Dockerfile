@@ -1,6 +1,16 @@
 # The published image: the programs of a release, see build.sh. The Dockerfile
 # at the top of the repository builds everything from source instead.
-FROM debian:trixie-slim
+
+# A throwaway stage only to make the data directories with the right owner; the
+# final image has no shell or package manager to create them itself.
+FROM debian:trixie-slim AS prep
+RUN install -d -o 10001 -g 10001 -m 0700 /data /etc/noglobe
+
+# distroless carries glibc, libgcc and the CA certificates the binary needs for
+# identity providers, web hooks, other sites and a KMS, but no shell, package
+# manager, perl or coreutils, so the base brings no vulnerabilities of its own.
+# Pulling the tag again picks up its patched rebuilds.
+FROM gcr.io/distroless/cc-debian12
 ARG TARGETARCH
 ARG VERSION
 LABEL org.opencontainers.image.title="noglobe" \
@@ -10,10 +20,9 @@ LABEL org.opencontainers.image.title="noglobe" \
       org.opencontainers.image.source="https://github.com/noglobeio/noglobe" \
       org.opencontainers.image.url="https://noglobe.io" \
       org.opencontainers.image.documentation="https://noglobe.io/docs/"
-# Certificate authorities, for identity providers, web hooks, other sites, a KMS.
-RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
 # Numeric user, so orchestrators can verify it is not root.
-RUN install -d -o 10001 -g 10001 -m 0700 /data /etc/noglobe
+COPY --from=prep --chown=10001:10001 --chmod=0700 /data /data
+COPY --from=prep --chown=10001:10001 --chmod=0700 /etc/noglobe /etc/noglobe
 COPY linux-${TARGETARCH}/noglobed linux-${TARGETARCH}/noglobe /usr/local/bin/
 COPY linux-${TARGETARCH}/LICENSE linux-${TARGETARCH}/THIRD-PARTY-LICENSES.txt /usr/share/doc/noglobe/
 USER 10001:10001
