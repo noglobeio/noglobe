@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 180" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="butt" stroke-linejoin="miter">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 180" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
 <path d="M138 128h10l62 16h-10Z" fill="currentColor" stroke="none" fill-opacity="0.14"/>
   <path d="M16 128h208"/>
   <path d="M138 128v-14h7l3 3v11"/>
