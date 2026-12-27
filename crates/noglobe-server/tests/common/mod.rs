@@ -57,8 +57,31 @@ pub async fn env_listen(listen: &str, extra: &str, bootstrap: bool) -> Env {
             .await
             .unwrap();
     }
-    let stores = startup::open_stores(&config).unwrap();
-    let meta = identity::open_group(stores[0].disk()).await.unwrap();
+    // After bootstrap, the metadata redb files may take a moment to unlock as the
+    // bootstrap's background tasks finish dropping. Retry briefly before giving up.
+    let (stores, meta) = {
+        let mut opened = None;
+        for attempt in 0..100u32 {
+            match startup::open_stores(&config) {
+                Ok(stores) => match identity::open_group(stores[0].disk()).await {
+                    Ok(meta) => {
+                        opened = Some((stores, meta));
+                        break;
+                    }
+                    Err(e) if attempt < 99 && format!("{e:?}").contains("already open") => {
+                        drop(stores);
+                        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                    }
+                    Err(e) => panic!("opening metadata group: {e:?}"),
+                },
+                Err(e) if attempt < 99 && format!("{e:?}").contains("already open") => {
+                    tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+                }
+                Err(e) => panic!("opening stores: {e:?}"),
+            }
+        }
+        opened.expect("stores and metadata group opened")
+    };
     let ident = identity::load(&config, &meta).await.unwrap();
     Env {
         _dirs: (disk, secrets),

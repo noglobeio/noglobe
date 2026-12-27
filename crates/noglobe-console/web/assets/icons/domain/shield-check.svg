@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="butt" stroke-linejoin="miter">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
 <path d="M14.5 3.5h5v9L14.5 17.8Z" fill="currentColor" stroke="none"/>
   <path d="M4.5 3.5h15v9L12 20.5l-7.5-8Z"/>
   <path class="ng-accent" d="M7.5 11.5l2 2 4-4.5"/>

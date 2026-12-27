@@ -37,7 +37,7 @@
   --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-/* Colour rule: cool neutrals plus ONE steel-blue accent. --accent is for
+/* Colour rule: cool neutrals plus ONE emerald accent. --accent is for
    lines, links and icon details; --cta fills the primary button. Success /
    warning / danger are muted and appear only when they carry a status. No
    gradients, glows or second accent. */
@@ -56,12 +56,12 @@
   --text: #eaeff5;
   --text-muted: #9ba6b5;
   --text-faint: #808b9b;
-  --accent: #93b7dc;
-  --accent-soft: rgba(147, 183, 220, 0.12);
-  --cta: #3d6087;
-  --cta-hover: #476d98;
-  --on-cta: #eaeff5;
-  --focus: rgba(147, 183, 220, 0.6);
+  --accent: #86c4ac;
+  --accent-soft: rgba(134, 196, 172, 0.10);
+  --cta: #46846d;
+  --cta-hover: #51917a;
+  --on-cta: #edfbf5;
+  --focus: rgba(134, 196, 172, 0.5);
   --success: #93b59b;
   --success-soft: rgba(147, 181, 155, 0.1);
   --warning: #ccb07a;
@@ -87,12 +87,12 @@
   --text: #11161f;
   --text-muted: #535f70;
   --text-faint: #5b6777;
-  --accent: #395b80;
-  --accent-soft: rgba(57, 91, 128, 0.09);
-  --cta: #395b80;
-  --cta-hover: #2f4d6e;
+  --accent: #2b7259;
+  --accent-soft: rgba(43, 114, 89, 0.08);
+  --cta: #2b7259;
+  --cta-hover: #225c48;
   --on-cta: #ffffff;
-  --focus: rgba(57, 91, 128, 0.55);
+  --focus: rgba(43, 114, 89, 0.42);
   --success: #3f6a4c;
   --success-soft: rgba(63, 106, 76, 0.09);
   --warning: #775a1c;

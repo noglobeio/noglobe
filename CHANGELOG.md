@@ -4,6 +4,16 @@ Versions follow [semantic versioning](https://semver.org). While they start with
 minor version may change behaviour; this file says so. Disks written by an older version
 can always be read by a newer one, not the other way round.
 
+## 0.7.2, December 2026
+
+**Changed**
+
+- **The web console is recoloured and refreshed.** A single emerald accent replaces the
+  steel-blue one in both themes, and the 76 interface icons gain rounded line caps and joins
+  (the Lucide style). The brand mark is emerald to match. No behaviour changes.
+
+Nothing changes on disk. In a cluster, update one node after the other.
+
 ## 0.7.1, December 2026
 
 **Security**

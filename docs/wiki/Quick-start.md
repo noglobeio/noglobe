@@ -8,11 +8,11 @@ One server on your own computer, in about two minutes. It listens on localhost o
 
 ```sh
 docker run --rm -v noglobe-config:/etc/noglobe -v noglobe-data:/data \
-  --entrypoint noglobe noglobe/noglobe:0.7.1 \
+  --entrypoint noglobe noglobe/noglobe:0.7.2 \
   setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls
 
 docker run -d --name noglobe --init --stop-timeout 40 -p 127.0.0.1:9000:9000 \
-  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.7.1
+  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.7.2
 ```
 
 **Or on Linux**, as a service:
