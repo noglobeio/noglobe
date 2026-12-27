@@ -158,14 +158,14 @@ image (`sudo chown -R 10001:10001 /etc/noglobe /srv/disk1`), and define a shortc
 commands above:
 
 ```sh
-noglobe() { docker run --rm -v /etc/noglobe:/etc/noglobe -v /srv:/srv --entrypoint noglobe noglobe/noglobe:0.7.2 "$@"; }
+noglobe() { docker run --rm -v /etc/noglobe:/etc/noglobe -v /srv:/srv --entrypoint noglobe noglobe/noglobe:0.7.3 "$@"; }
 ```
 
 Then start each node with the network of its machine:
 
 ```sh
 docker run -d --name noglobe --init --restart unless-stopped --stop-timeout 40 \
-  --network host -v /etc/noglobe:/etc/noglobe:ro -v /srv:/srv noglobe/noglobe:0.7.2
+  --network host -v /etc/noglobe:/etc/noglobe:ro -v /srv:/srv noglobe/noglobe:0.7.3
 ```
 
 ## Try it with Docker Compose
