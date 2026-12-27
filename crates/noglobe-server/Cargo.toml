@@ -51,6 +51,7 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 prometheus-client.workspace = true
 ipnet.workspace = true
+multer.workspace = true
 reqwest.workspace = true
 jsonwebtoken.workspace = true
 

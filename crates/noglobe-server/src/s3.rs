@@ -60,6 +60,7 @@ use crate::state::AppState;
 use zeroize::Zeroizing;
 
 pub(crate) mod forward;
+mod post_upload;
 pub(crate) mod sharing;
 pub(crate) mod tags;
 pub(crate) mod versions;
@@ -858,8 +859,20 @@ async fn dispatch(state: &Arc<AppState>, req: Request) -> Outcome {
         .get::<ConnectInfo<SocketAddr>>()
         .map(|c| c.0.ip());
     let (parts, body) = req.into_parts();
-    let c = authenticate(state, &parts.method, &parts.uri, parts.headers, ip).await?;
     let target = Target::parse(parts.uri.path())?;
+    // A browser POST upload authorises itself with a signed policy in the form,
+    // not a request signature, so it is handled before the usual auth.
+    if parts.method == Method::POST
+        && let Target::Bucket(b) = &target
+        && parts
+            .headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .is_some_and(|ct| ct.starts_with("multipart/form-data"))
+    {
+        return post_upload::handle(state, b.clone(), parts.headers, body, ip).await;
+    }
+    let c = authenticate(state, &parts.method, &parts.uri, parts.headers, ip).await?;
     if let Some(q) = UNSUPPORTED.iter().find(|q| c.query.has(q)) {
         return Err(unsupported(format!(
             "the {q} sub-resource is not implemented"

@@ -965,3 +965,50 @@ async fn public_access_block_and_policy_status() {
         "NoSuchPublicAccessBlockConfiguration"
     );
 }
+
+#[tokio::test]
+async fn browser_post_upload() {
+    let e = env().await;
+    let r = root(&e).await; // Client with .id/.secret; /bkt exists
+    let (region, date) = ("us-east-1", "20260101");
+    let policy = r#"{"expiration":"2099-01-01T00:00:00Z","conditions":[{"bucket":"bkt"},["starts-with","$key","up/"],["content-length-range",1,1048576]]}"#;
+    let policy_b64 = data_encoding::BASE64.encode(policy.as_bytes());
+    let k = mac(format!("AWS4{}", r.secret).as_bytes(), date);
+    let k = mac(&k, region);
+    let k = mac(&k, "s3");
+    let k = mac(&k, "aws4_request");
+    let signature = hex(&mac(&k, &policy_b64));
+    let credential = format!("{}/{date}/{region}/s3/aws4_request", r.id);
+
+    let boundary = "ABC123boundary";
+    let f = |name: &str, value: &str| {
+        format!(
+            "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        )
+    };
+    let mut body = String::new();
+    body.push_str(&f("key", "up/${filename}"));
+    body.push_str(&f("x-amz-credential", &credential));
+    body.push_str(&f("policy", &policy_b64));
+    body.push_str(&f("x-amz-signature", &signature));
+    body.push_str(&f("Content-Type", "text/plain"));
+    body.push_str(&format!(
+        "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"hello.txt\"\r\nContent-Type: text/plain\r\n\r\nhello POST\r\n--{boundary}--\r\n"
+    ));
+    let headers = vec![(
+        "content-type".to_string(),
+        format!("multipart/form-data; boundary={boundary}"),
+    )];
+    let resp = raw(&e.state, "POST", "/bkt", &headers, Body::from(body.clone())).await;
+    assert_eq!(resp.status, StatusCode::NO_CONTENT, "{}", resp.text());
+    assert_eq!(r.get("/bkt/up/hello.txt").await.body, b"hello POST");
+    assert_eq!(
+        r.get("/bkt/up/hello.txt").await.h("content-type"),
+        "text/plain"
+    );
+
+    // A tampered signature is refused.
+    let bad = body.replace(&signature, &"0".repeat(signature.len()));
+    let resp = raw(&e.state, "POST", "/bkt", &headers, Body::from(bad)).await;
+    assert_eq!(resp.status, StatusCode::FORBIDDEN, "{}", resp.text());
+}
