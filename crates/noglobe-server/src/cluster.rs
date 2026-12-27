@@ -505,6 +505,8 @@ pub struct Cluster {
     pub id: RaftNodeId,
     pub address: String,
     pub peers: BTreeMap<RaftNodeId, Arc<Peer>>,
+    /// Raft timing for this node's groups, from the configuration.
+    pub timing: GroupConfig,
 }
 
 impl Cluster {
@@ -552,6 +554,7 @@ impl Cluster {
             id: c.node,
             address,
             peers,
+            timing: group_config(c),
         })
     }
 
@@ -879,11 +882,11 @@ impl Cluster {
 /// (heartbeats wait for no disk), and a node with a bad connection asks the
 /// others first (Pre-Vote).
 #[must_use]
-pub fn group_config() -> GroupConfig {
+pub fn group_config(c: &ClusterConfig) -> GroupConfig {
     GroupConfig {
-        heartbeat_ms: 100,
-        election_timeout_min_ms: 200,
-        election_timeout_max_ms: 400,
+        heartbeat_ms: c.heartbeat_ms,
+        election_timeout_min_ms: c.election_timeout_min_ms,
+        election_timeout_max_ms: c.election_timeout_max_ms,
         ..GroupConfig::default()
     }
 }
