@@ -218,6 +218,13 @@ pub struct S3Config {
     /// May objects be made public and shared with links at all?
     #[serde(default = "yes")]
     pub sharing: bool,
+    /// CIDR ranges of reverse proxies in front of noglobe that are allowed to
+    /// set `X-Forwarded-For` / `X-Real-IP`. Empty (the default) ignores those
+    /// headers and uses the socket address, which a client cannot forge. Set it
+    /// only to the proxy's own address, e.g. `["10.0.0.1/32"]`; otherwise a
+    /// client could spoof its address and evade the login throttle.
+    #[serde(default)]
+    pub trusted_proxies: Vec<String>,
 }
 
 impl Default for S3Config {
@@ -229,6 +236,7 @@ impl Default for S3Config {
             tls_key_file: None,
             public_url: None,
             sharing: true,
+            trusted_proxies: Vec::new(),
         }
     }
 }
@@ -354,6 +362,13 @@ impl Config {
         }
         if self.s3.tls_cert_file.is_some() != self.s3.tls_key_file.is_some() {
             return invalid("s3.tls_cert_file and s3.tls_key_file belong together");
+        }
+        for p in &self.s3.trusted_proxies {
+            if p.parse::<ipnet::IpNet>().is_err() {
+                return invalid(&format!(
+                    "s3.trusted_proxies entry {p:?} is not a CIDR range like 10.0.0.0/24"
+                ));
+            }
         }
         if self.disks.is_empty() {
             return invalid("at least one [[disk]] is required");

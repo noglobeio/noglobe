@@ -94,7 +94,7 @@ pub fn gauges(state: &AppState) -> ClusterGauges {
 }
 
 async fn overview(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let c = split(req).await?;
+    let c = split(&state, req).await?;
     let a = authn(&state, &c).await?;
     authorize_admin(&state, &a, c.ip, "admin:ServerInfo", ADMIN_RESOURCE).await?;
     let (used, lost, queued) = state.meta.read_local(|v| {
@@ -276,7 +276,7 @@ async fn change(
     req: Request,
     action: &str,
 ) -> ApiResult<(Authed, axum::body::Bytes)> {
-    let c = split(req).await?;
+    let c = split(state, req).await?;
     let a = authn(state, &c).await?;
     authorize_admin(state, &a, c.ip, action, ADMIN_RESOURCE).await?;
     Ok((a, c.body))

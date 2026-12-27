@@ -390,8 +390,43 @@ pub fn with_headers(mut r: Response) -> Response {
 
 // ---------------------------------------------------------------- helpers
 
-pub(crate) fn client_ip(req_ext: Option<&ConnectInfo<SocketAddr>>) -> Option<IpAddr> {
-    req_ext.map(|c| c.0.ip())
+pub(crate) fn client_ip(state: &AppState, req: &Request) -> Option<IpAddr> {
+    let peer = req
+        .extensions()
+        .get::<ConnectInfo<SocketAddr>>()
+        .map(|c| c.0.ip());
+    resolve_client_ip(peer, req.headers(), &state.config.s3.trusted_proxies)
+}
+
+/// The real client address. If the immediate peer is a configured reverse
+/// proxy, it is the rightmost `X-Forwarded-For` address that is not itself a
+/// trusted proxy, or else `X-Real-IP`; otherwise the socket address, which a
+/// client cannot forge. With no trusted proxies (the default) the forwarded
+/// headers are ignored.
+fn resolve_client_ip(peer: Option<IpAddr>, h: &HeaderMap, trusted: &[String]) -> Option<IpAddr> {
+    let peer = peer?;
+    let nets: Vec<ipnet::IpNet> = trusted.iter().filter_map(|s| s.parse().ok()).collect();
+    let is_trusted = |ip: &IpAddr| nets.iter().any(|n| n.contains(ip));
+    if !is_trusted(&peer) {
+        return Some(peer);
+    }
+    if let Some(xff) = h.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
+        for part in xff.split(',').rev() {
+            if let Ok(ip) = part.trim().parse::<IpAddr>()
+                && !is_trusted(&ip)
+            {
+                return Some(ip);
+            }
+        }
+    }
+    if let Some(ip) = h
+        .get("x-real-ip")
+        .and_then(|v| v.to_str().ok())
+        .and_then(|s| s.trim().parse::<IpAddr>().ok())
+    {
+        return Some(ip);
+    }
+    Some(peer)
 }
 
 pub(crate) fn parse<T: for<'de> Deserialize<'de>>(body: &Bytes) -> ApiResult<T> {
@@ -1148,7 +1183,7 @@ struct LoginBody {
 }
 
 async fn login(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let ip = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
+    let ip = client_ip(&state, &req);
     let headers = req.headers().clone();
     let body = axum::body::to_bytes(req.into_body(), 64 * 1024)
         .await
@@ -1266,7 +1301,7 @@ struct MfaBody {
 }
 
 async fn mfa(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let ip = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
+    let ip = client_ip(&state, &req);
     let headers = req.headers().clone();
     let body = axum::body::to_bytes(req.into_body(), 16 * 1024)
         .await
@@ -1419,7 +1454,7 @@ struct EnrollFinishBody {
 }
 
 async fn enroll_finish(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let ip = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
+    let ip = client_ip(&state, &req);
     let headers = req.headers().clone();
     let body = axum::body::to_bytes(req.into_body(), 16 * 1024)
         .await
@@ -1513,7 +1548,7 @@ async fn logout(State(state): State<Arc<AppState>>, headers: HeaderMap) -> ApiRe
 }
 
 async fn session_info(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let ip = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
+    let ip = client_ip(&state, &req);
     let a = authenticate(&state, req.headers(), false, false).await?;
     let stage = if a.session.mfa_satisfied {
         "ok"
@@ -1550,7 +1585,7 @@ struct PasswordBody {
 }
 
 async fn change_password(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let ip = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
+    let ip = client_ip(&state, &req);
     let headers = req.headers().clone();
     let body = axum::body::to_bytes(req.into_body(), 16 * 1024)
         .await
@@ -1594,7 +1629,7 @@ struct SimulateBody {
 }
 
 async fn simulate(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let ip = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
+    let ip = client_ip(&state, &req);
     let key = req.extensions().get::<KeyCaller>().cloned();
     let headers = req.headers().clone();
     let body = axum::body::to_bytes(req.into_body(), 64 * 1024)
@@ -1659,7 +1694,7 @@ async fn simulate(State(state): State<Arc<AppState>>, req: Request) -> ApiResult
 }
 
 async fn system_info(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
-    let ip = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
+    let ip = client_ip(&state, &req);
     let key = req.extensions().get::<KeyCaller>().cloned();
     let a = identify(&state, req.headers(), key, false).await?;
     authorize_admin(
@@ -1671,4 +1706,56 @@ async fn system_info(State(state): State<Arc<AppState>>, req: Request) -> ApiRes
     )
     .await?;
     Ok(axum::Json(crate::admin::build_info(&state)).into_response())
+}
+
+#[cfg(test)]
+mod ip_tests {
+    use super::resolve_client_ip;
+    use axum::http::{HeaderMap, HeaderName, HeaderValue};
+
+    fn hm(name: &'static str, value: &str) -> HeaderMap {
+        let mut m = HeaderMap::new();
+        m.insert(
+            HeaderName::from_static(name),
+            HeaderValue::from_str(value).unwrap(),
+        );
+        m
+    }
+
+    #[test]
+    fn forwarded_headers_are_trusted_only_from_a_trusted_proxy() {
+        let proxy = Some("10.0.0.1".parse().unwrap());
+        let client = Some("203.0.113.9".parse().unwrap());
+        let trusted = vec!["10.0.0.0/8".to_string()];
+        let none: Vec<String> = Vec::new();
+        // No trusted proxies configured: always the socket address.
+        assert_eq!(
+            resolve_client_ip(proxy, &hm("x-forwarded-for", "203.0.113.9"), &none),
+            proxy
+        );
+        // The peer is a trusted proxy: take the forwarded client.
+        assert_eq!(
+            resolve_client_ip(proxy, &hm("x-forwarded-for", "203.0.113.9"), &trusted),
+            client
+        );
+        // The peer is not a trusted proxy: ignore the header (no spoofing).
+        assert_eq!(
+            resolve_client_ip(client, &hm("x-forwarded-for", "10.9.9.9"), &trusted),
+            client
+        );
+        // A chain: skip trusted proxies, take the rightmost untrusted address.
+        assert_eq!(
+            resolve_client_ip(
+                proxy,
+                &hm("x-forwarded-for", "203.0.113.9, 10.0.0.2"),
+                &trusted
+            ),
+            client
+        );
+        // X-Real-IP is the fallback.
+        assert_eq!(
+            resolve_client_ip(proxy, &hm("x-real-ip", "203.0.113.9"), &trusted),
+            client
+        );
+    }
 }

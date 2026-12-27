@@ -158,6 +158,18 @@ them. nginx and Caddy drop headers with `_` or `.` in their name; metadata such 
 `x-amz-meta-my_name` then ends in `SignatureDoesNotMatch`. Use `-` in names of metadata, or in
 nginx `underscores_in_headers on;`.
 
+So the login throttle and the audit log see the real client address rather than the proxy's, set
+`s3.trusted_proxies` to the proxy's own address(es) and have the proxy send `X-Forwarded-For` (or
+`X-Real-IP`):
+
+```toml
+[s3]
+trusted_proxies = ["127.0.0.1/32"]   # or the proxy's address on a container network
+```
+
+Only connections from these ranges are believed; a direct client cannot forge its address. Left
+empty (the default), the forwarded headers are ignored and the socket address is used.
+
 Pass the original `Host` header and do not change paths or decode them: S3
 signatures cover both. Do not limit body sizes, and turn off request buffering.
 For nginx:

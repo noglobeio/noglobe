@@ -3,11 +3,11 @@
 //! session instead of a request signature) and the format (JSON) differ.
 
 use std::collections::BTreeMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::extract::{ConnectInfo, Path, Request, State};
+use axum::extract::{Path, Request, State};
 use axum::http::{Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post, put};
@@ -78,7 +78,7 @@ impl Call {
         state: &Arc<AppState>,
         req: &Request,
     ) -> impl Future<Output = ApiResult<Self>> + Send + use<> {
-        let ip: Option<IpAddr> = client_ip(req.extensions().get::<ConnectInfo<SocketAddr>>());
+        let ip: Option<IpAddr> = client_ip(state, req);
         let csrf = req.method() != Method::GET && req.method() != Method::HEAD;
         let headers = req.headers().clone();
         let key = req.extensions().get::<KeyCaller>().cloned();
