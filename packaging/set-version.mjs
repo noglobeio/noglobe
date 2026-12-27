@@ -9,9 +9,11 @@ const inDir = (d, end) => readdirSync(d).filter((f) => f.endsWith(end)).map((f) 
 const crate = new RegExp(`^(version = ")(${V})(?=")`, "m");
 const api = new RegExp(`(noglobe management API", version: ")(${V})(?=")`);
 const named = new RegExp(`(noglobe/noglobe:|noglobe\\.io/download/|noglobe-(?=${V}-linux)|\\| \`(?=${V}\` \\| This version))(${V})`, "g");
+const chart = new RegExp(`(appVersion: ")(${V})(?=")`);
 const places = [
   ["Cargo.toml", crate],
   ["docs/api/generate.mjs", api],
+  ["deploy/helm/noglobe/Chart.yaml", chart],
   ...["README.md", "docs/docker-hub.md", ...inDir("docs/wiki", ".md"), ...inDir("deploy/compose", ".yaml"), ...inDir("deploy/kubernetes", ".yaml")].map((f) => [f, named]),
 ];
 const now = read("Cargo.toml").match(crate)[2];

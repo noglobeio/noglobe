@@ -46,12 +46,15 @@ spec:
         # Prepares empty volumes at the first start and does nothing later.
         - name: setup
           image: noglobe/noglobe:0.5.2
-          command: ["sh", "-ec"]
+          # The image has no shell; the CLI is idempotent instead.
+          command: ["noglobe"]
           args:
-            - |
-              [ ! -e /etc/noglobe/noglobe.toml ] || exit 0
-              noglobe setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls \
-                --password-stdin < /run/root/password
+            - setup
+            - --disk=/data/disk1
+            - --listen=0.0.0.0:9000
+            - --without-tls
+            - --password-file=/run/root/password
+            - --skip-if-configured
           securityContext: &locked
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true

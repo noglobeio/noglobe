@@ -44,6 +44,15 @@ pub struct Args {
     /// generating one.
     #[arg(long)]
     pub password_stdin: bool,
+    /// Read the root password from the first line of this file, for an
+    /// orchestrator that mounts it as a secret (no shell needed).
+    #[arg(long, value_name = "FILE", conflicts_with = "password_stdin")]
+    pub password_file: Option<PathBuf>,
+    /// Do nothing and succeed if the configuration already exists, so the step
+    /// is safe to run on every start — an init container on an image with no
+    /// shell to test for the file itself.
+    #[arg(long)]
+    pub skip_if_configured: bool,
 }
 
 /// `s` as a TOML string.
