@@ -149,6 +149,23 @@ no TLS is needed. To reach it from others, set it up with a certificate as
 The image runs as user 10001, never as root. If you mount directories instead of volumes,
 give them to that user: `sudo chown 10001:10001 DIR`.
 
+### Verify the image
+
+Every published image is signed with [cosign](https://github.com/sigstore/cosign), keyless,
+and the signature is recorded in a public transparency log. Check that an image really came
+from this project's release workflow before you run it:
+
+```sh
+cosign verify noglobe/noglobe:0.5.2 \
+  --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp='^https://github.com/noglobeio/noglobe/\.github/workflows/release\.yml@'
+```
+
+The image also carries a signed SBOM (software bill of materials) and build provenance. See
+them with `cosign verify-attestation --type spdxjson ...` and
+`docker buildx imagetools inspect noglobe/noglobe:0.5.2`. The same SBOM is attached to each
+[GitHub release](https://github.com/noglobeio/noglobe/releases) as a file.
+
 ## Docker Compose
 
 ```yaml
