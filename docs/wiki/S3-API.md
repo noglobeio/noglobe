@@ -50,6 +50,7 @@ accepts a setting and then ignores it.
 |---|---|---|
 | PutObject | `PUT /B/K` | `s3:PutObject` |
 | GetObject, HeadObject | `GET`, `HEAD /B/K` | `s3:GetObject` |
+| GetObjectAttributes (`x-amz-object-attributes`) | `GET /B/K?attributes` | `s3:GetObject` |
 | DeleteObject | `DELETE /B/K` | `s3:DeleteObject` |
 | One version of an object | the same with `?versionId=` | `s3:GetObjectVersion`, `s3:DeleteObjectVersion` |
 | Get / PutObjectRetention | `?retention` | `s3:GetObjectRetention`, `s3:PutObjectRetention`; to shorten governance also `s3:BypassGovernanceRetention` |
