@@ -3,7 +3,7 @@
 # category. Needs DOCKERHUB_USERNAME and DOCKERHUB_TOKEN (read, write and delete).
 set -euo pipefail
 api=https://hub.docker.com/v2 image=noglobe/noglobe
-short='Self-hosted S3-compatible object storage in Rust: one server or a cluster, with a web console'
+short='S3-compatible object storage server with web console. Self-hosted, single node or cluster, in Rust.'
 call() { # METHOD PATH, the body on stdin; secrets never become arguments
   curl -fsS --retry 3 -X "$1" -H 'Content-Type: application/json' -H @<(echo "${auth:-X-None: 1}") --data-binary @- "$api/$2"
 }
