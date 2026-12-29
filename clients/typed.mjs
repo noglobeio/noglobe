@@ -110,7 +110,7 @@ function rust({ types, calls }, head) {
     const attrs = [];
     if (req && f.query) attrs.push("skip");
     else if (f.optional) attrs.push("default", 'skip_serializing_if = "Option::is_none"');
-    const doc = f.note ? `    /// ${f.note.replace(/[[\]<>]/g, "\\$&")}\n` : "";
+    const doc = f.note ? `    /// ${f.note.replace(/[\\[\]<>]/g, "\\$&")}\n` : "";
     return `${doc}${attrs.length ? `    #[serde(${attrs.join(", ")})]\n` : ""}    pub ${name(f.key)}: ${f.optional || f.type.optional ? `Option<${T(f.type)}>` : T(f.type)},`;
   };
   // Secrets do not show up when a struct is printed.

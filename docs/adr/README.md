@@ -34,3 +34,4 @@ supersede an earlier one. Status values: *Proposed*, *Accepted*, *Superseded*.
 | [ADR-026](ADR-026-applications.md) | Files that end, long links, and keys for administration | Accepted |
 | [ADR-027](ADR-027-browser-uploads.md) | Browser uploads and streaming ingest | Accepted |
 | [ADR-028](ADR-028-trial.md) | A server to try out, without setup | Accepted |
+| [ADR-029](ADR-029-flushed-note.md) | The end of the Raft log is noted in a pause | Accepted |

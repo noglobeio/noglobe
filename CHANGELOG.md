@@ -4,6 +4,16 @@ Versions follow [semantic versioning](https://semver.org). While they start with
 minor version may change behaviour; this file says so. Disks written by an older version
 can always be read by a newer one, not the other way round.
 
+## 0.9.1, January 2027
+
+**Fixed**
+
+- **Damage to the last confirmed write is noticed.** When the disk damaged the end of the metadata
+  log, the server could take the last confirmed write for one that a power failure had cut short,
+  drop it and start with only a warning in its log. It now notes how far the log is on disk as soon
+  as no writes come for a second, and refuses to start if anything before that place is missing.
+  Only a write in the last second before a crash can still be mistaken.
+
 ## 0.9.0, January 2027
 
 **Added**

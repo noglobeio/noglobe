@@ -165,6 +165,94 @@ async fn mid_log_corruption_is_fatal() {
     assert_eq!(indexes(&mut s).await, (0..10).collect::<Vec<_>>());
 }
 
+/// Wait until it is noted how far the log is flushed; returns the note.
+async fn noted(dir: &Path, before: Option<&[u8]>) -> Vec<u8> {
+    for _ in 0..100 {
+        if let Ok(b) = fs::read(dir.join("flushed"))
+            && Some(&b[..]) != before
+        {
+            return b;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    panic!("no note");
+}
+
+/// No later record proves that the last write had been flushed. The note does.
+#[tokio::test]
+async fn damage_to_the_last_write_is_fatal_after_a_pause() {
+    let d = tempfile::tempdir().unwrap();
+    {
+        let mut s = LogStore::open(d.path()).unwrap();
+        append(&mut s, 0..5).await;
+        let first = noted(d.path(), None).await;
+        append(&mut s, 5..10).await;
+        noted(d.path(), Some(&first)).await;
+    }
+    let seg = segments(d.path()).pop().unwrap();
+    let good = fs::read(&seg).unwrap();
+    for n in 5..10 {
+        flip(&seg, n);
+        let err = LogStore::open(d.path()).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
+        // Zeros look like unused space, a short file like a write cut short.
+        fs::write(&seg, &good).unwrap();
+        change(&seg, |b, at| b[at[n]..].fill(0));
+        assert!(LogStore::open(d.path()).is_err(), "{n} zeros");
+        let end = records(&good)[n];
+        fs::write(&seg, &good[..end]).unwrap();
+        assert!(LogStore::open(d.path()).is_err(), "{n} short");
+        fs::write(&seg, &good).unwrap();
+    }
+    // What comes after the note may still be cut short.
+    let mut s = LogStore::open(d.path()).unwrap();
+    append(&mut s, 10..12).await;
+    drop(s);
+    flip(&seg, 11);
+    let mut s = LogStore::open(d.path()).unwrap();
+    assert_eq!(indexes(&mut s).await, (0..11).collect::<Vec<_>>());
+    drop(s);
+    // A damaged note proves nothing, and does no harm.
+    fs::write(d.path().join("flushed"), b"damaged").unwrap();
+    let mut s = LogStore::open(d.path()).unwrap();
+    assert_eq!(indexes(&mut s).await, (0..11).collect::<Vec<_>>());
+}
+
+/// Raft may shorten the log: that is not damage.
+#[tokio::test]
+async fn truncation_takes_the_note_back() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = LogStore::open(d.path()).unwrap();
+    append(&mut s, 0..10).await;
+    let first = noted(d.path(), None).await;
+    s.truncate_after(Some(log_id::<TypeConfig>(1, 1, 3)))
+        .await
+        .unwrap();
+    assert!(!d.path().join("flushed").exists());
+    drop(s);
+    let mut s = LogStore::open(d.path()).unwrap();
+    assert_eq!(indexes(&mut s).await, (0..4).collect::<Vec<_>>());
+    append(&mut s, 4..6).await;
+    noted(d.path(), Some(&first)).await;
+    drop(s);
+    let mut s = LogStore::open(d.path()).unwrap();
+    assert_eq!(indexes(&mut s).await, (0..6).collect::<Vec<_>>());
+}
+
+/// The note may belong to a segment that is no longer the last one.
+#[tokio::test]
+async fn the_note_survives_rotation_and_purge() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = LogStore::open_with(d.path(), TINY).unwrap();
+    append(&mut s, 0..5).await;
+    noted(d.path(), None).await;
+    append(&mut s, 5..40).await;
+    s.purge(log_id::<TypeConfig>(1, 1, 30)).await.unwrap();
+    drop(s);
+    let mut s = LogStore::open_with(d.path(), TINY).unwrap();
+    assert_eq!(indexes(&mut s).await, (31..40).collect::<Vec<_>>());
+}
+
 /// A power failure may lose any part of a write that was not yet flushed,
 /// and keep what follows.
 #[tokio::test]

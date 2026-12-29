@@ -7,7 +7,7 @@
 name: noglobe
 
 x-node: &node
-  image: ${NOGLOBE_IMAGE:-noglobe/noglobe:0.9.0}
+  image: ${NOGLOBE_IMAGE:-noglobe/noglobe:0.9.1}
   init: true
   restart: unless-stopped
   stop_grace_period: 40s
@@ -35,7 +35,7 @@ services:
     volumes: ["config:/etc/noglobe:ro", "data3:/data"]
 
   setup:
-    image: ${NOGLOBE_IMAGE:-noglobe/noglobe:0.9.0}
+    image: ${NOGLOBE_IMAGE:-noglobe/noglobe:0.9.1}
     profiles: ["setup"]
     # Fresh volumes belong to root; the script hands them to the server's user.
     user: root
