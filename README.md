@@ -68,6 +68,12 @@ aws --endpoint-url http://localhost:9000 s3 cp cat.jpg s3://photos/
 TLS, own disks, upgrades, building from source: [installation](docs/wiki/Installation.md).
 Three nodes, also on one computer to try it: [cluster](docs/wiki/Cluster.md).
 
+## Send a file to someone without an account
+
+Upload it, choose how long the link works, send the link:
+
+<img src="docs/assets/tour.gif" alt="Uploading a file in the console, making a link that works for 7 days, and opening it as a visitor" width="860">
+
 ## What it does
 
 | | |
