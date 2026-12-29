@@ -9,6 +9,9 @@
 //!   start                   u64 index of the first entry appended into an
 //!                           empty log ‖ crc32c (lets recovery detect a lost
 //!                           leading segment when that index is not 0)
+//!   flushed                 postcard(Flushed) ‖ crc32c: how far the last
+//!                           segment had been flushed, noted when no writes
+//!                           come for a while
 //! ```
 //!
 //! Segment header: magic `NOGLOBLG` (8) ‖ version u16 ‖ reserved (6) ‖
@@ -45,6 +48,11 @@
 //!   **last** segment, unless a later record proves (`synced`) that the damaged
 //!   one had been flushed. That, and any other damage, is reported as
 //!   corruption; nothing is guessed.
+//! * No later record speaks for the last write. If no other follows within
+//!   [`QUIET`], the IO thread notes in `flushed` how far the segment is flushed,
+//!   and a log that ends before that place is corrupt as well. Truncation
+//!   removes the note before it shortens the log. Only a write in the last
+//!   moment before a crash can still be mistaken for one that was cut short.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -76,6 +84,9 @@ const SEG_HEADER_LEN: u64 = 32;
 const VOTE_FILE: &str = "vote";
 const PURGED_FILE: &str = "purged";
 const START_FILE: &str = "start";
+const FLUSHED_FILE: &str = "flushed";
+/// Without a write for this long, it is noted how far the log is flushed.
+const QUIET: std::time::Duration = std::time::Duration::from_secs(1);
 pub const DEFAULT_SEGMENT_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug)]
@@ -92,6 +103,8 @@ struct Segment {
 /// while that thread has nothing to do ([`Inner::drain`]).
 #[derive(Debug)]
 struct SegmentFile {
+    /// First index and mark. Segments of version 1 are not written to.
+    id: (u64, Option<u32>),
     file: File,
     direct: Option<File>,
     /// Everything before this offset is flushed.
@@ -112,6 +125,15 @@ struct Loc {
     payload: Option<(u32, u32, u32)>,
 }
 
+/// Contents of [`FLUSHED_FILE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+struct Flushed {
+    first: u64,
+    mark: u32,
+    /// Everything in that segment before this offset had been flushed.
+    offset: u64,
+}
+
 /// One framed record queued for the IO thread.
 struct PendingWrite {
     file: Arc<SegmentFile>,
@@ -128,6 +150,9 @@ enum IoReq {
     },
     /// Reply once everything queued before it is written and fsynced.
     Barrier(mpsc::Sender<io::Result<()>>),
+    /// The same, and remove the note of what is flushed. There is no new one
+    /// before the next write.
+    Forget(mpsc::Sender<io::Result<()>>),
 }
 
 impl std::fmt::Debug for IoReq {
@@ -135,6 +160,7 @@ impl std::fmt::Debug for IoReq {
         match self {
             Self::Write { writes, .. } => write!(f, "IoReq::Write({} records)", writes.len()),
             Self::Barrier(_) => f.write_str("IoReq::Barrier"),
+            Self::Forget(_) => f.write_str("IoReq::Forget"),
         }
     }
 }
@@ -153,6 +179,8 @@ struct Inner {
     /// Index of the first entry appended into an empty log (persisted).
     start: Option<u64>,
     vote: Option<Vote>,
+    /// As found when the log was opened.
+    flushed: Option<Flushed>,
     io_tx: mpsc::Sender<IoReq>,
     pending: Pending,
 }
@@ -335,9 +363,13 @@ impl LogStore {
         let (io_tx, io_rx) = mpsc::channel();
         let pending: Pending = Arc::default();
         let io_pending = pending.clone();
-        std::thread::Builder::new()
-            .name("noglobe-raft-log-io".into())
-            .spawn(move || io_loop(io_rx, io_pending))?;
+        // Only an additional proof: without it the log is as good as before.
+        let flushed = read_small(&dir, FLUSHED_FILE)
+            .and_then(|b| b.map(|b| codec::decode::<Flushed>(&b)).transpose())
+            .unwrap_or_else(|e| {
+                tracing::warn!(dir = %dir.display(), error = %e, "ignoring the unreadable note of what is flushed");
+                None
+            });
         let mut inner = Inner {
             dir: dir.clone(),
             segment_bytes,
@@ -346,6 +378,7 @@ impl LogStore {
             last_purged,
             start,
             vote,
+            flushed,
             io_tx,
             pending,
         };
@@ -353,6 +386,14 @@ impl LogStore {
         for (i, (first, path)) in names.into_iter().enumerate() {
             inner.load_segment(first, path, i + 1 == count)?;
         }
+        let note = Note {
+            dir,
+            noted: flushed,
+            last: inner.segments.last_key_value().map(|(_, s)| s.file.clone()),
+        };
+        std::thread::Builder::new()
+            .name("noglobe-raft-log-io".into())
+            .spawn(move || io_loop(io_rx, io_pending, note))?;
         Ok(Self {
             inner: Arc::new(Mutex::new(inner)),
         })
@@ -512,6 +553,16 @@ impl Inner {
             offset = end;
         }
         let len = torn_at.unwrap_or(file_len);
+        if is_last
+            && let Some(f) = self.flushed
+            && (f.first, Some(f.mark)) == (first, mark)
+            && len < f.offset
+        {
+            return Err(corrupt(format!(
+                "the log ends at offset {len}, although it had been flushed up to {}",
+                f.offset
+            )));
+        }
         let mut rest = vec![0; usize::try_from(file_len - len).map_err(io::Error::other)?];
         file.read_exact_at(&mut rest, len)?;
         let mut prepared = file_len;
@@ -540,6 +591,7 @@ impl Inner {
             first,
             Segment {
                 file: Arc::new(SegmentFile {
+                    id: (first, mark),
                     direct: direct::open(&path),
                     file,
                     synced: AtomicU64::new(len),
@@ -557,9 +609,13 @@ impl Inner {
 
     /// Wait until every queued record is written and fsynced.
     fn drain(&self) -> io::Result<()> {
+        self.ask(IoReq::Barrier)
+    }
+
+    fn ask(&self, req: fn(mpsc::Sender<io::Result<()>>) -> IoReq) -> io::Result<()> {
         let (tx, rx) = mpsc::channel();
         self.io_tx
-            .send(IoReq::Barrier(tx))
+            .send(req(tx))
             .map_err(|_| io::Error::other("log IO thread stopped"))?;
         rx.recv()
             .map_err(|_| io::Error::other("log IO thread stopped"))?
@@ -601,6 +657,7 @@ impl Inner {
             first,
             Segment {
                 file: Arc::new(SegmentFile {
+                    id: (first, Some(mark)),
                     direct: direct::open(&path),
                     file,
                     synced: AtomicU64::new(SEG_HEADER_LEN),
@@ -737,7 +794,8 @@ impl Inner {
         let Some((_, cut)) = self.index.range(from..).next().map(|(i, l)| (*i, *l)) else {
             return Ok(());
         };
-        self.drain()?;
+        // Before the log gets shorter than the note says.
+        self.ask(IoReq::Forget)?;
         // Remove later segments from the end backward (never leaves a hole).
         let later: Vec<u64> = self
             .segments
@@ -856,11 +914,68 @@ impl RunWriter {
     }
 }
 
+/// Keeps [`FLUSHED_FILE`].
+struct Note {
+    dir: PathBuf,
+    noted: Option<Flushed>,
+    /// The segment written to last, until it is noted how far it is flushed.
+    last: Option<Arc<SegmentFile>>,
+}
+
+impl Note {
+    /// The next request. When none comes for a while, make the note first.
+    fn next(&mut self, rx: &mpsc::Receiver<IoReq>) -> Option<IoReq> {
+        if self.last.is_some() {
+            match rx.recv_timeout(QUIET) {
+                Ok(req) => return Some(req),
+                Err(mpsc::RecvTimeoutError::Disconnected) => return None,
+                Err(mpsc::RecvTimeoutError::Timeout) => self.make(),
+            }
+        }
+        rx.recv().ok()
+    }
+
+    fn make(&mut self) {
+        let Some(s) = self.last.take() else { return };
+        let (first, Some(mark)) = s.id else { return };
+        let offset = s.synced.load(Relaxed);
+        let now = Flushed {
+            first,
+            mark,
+            offset,
+        };
+        if self.noted == Some(now) {
+            return;
+        }
+        let written = codec::encode(&now).and_then(|b| {
+            noglobe_disk::fsutil::write_atomic(&self.dir, FLUSHED_FILE, &codec::with_crc(&b))
+                .map_err(disk_err)
+        });
+        match written {
+            Ok(()) => self.noted = Some(now),
+            // The records themselves are safe. The next pause tries again.
+            Err(e) => {
+                tracing::warn!(dir = %self.dir.display(), error = %e, "cannot note how far the raft log is flushed");
+            }
+        }
+    }
+
+    fn forget(&mut self) -> io::Result<()> {
+        self.last = None;
+        self.noted = None;
+        match fs::remove_file(self.dir.join(FLUSHED_FILE)) {
+            Ok(()) => sync_dir(&self.dir),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+}
+
 /// The log IO thread: write queued records in order, one flush per batch.
-fn io_loop(rx: mpsc::Receiver<IoReq>, pending: Pending) {
+fn io_loop(rx: mpsc::Receiver<IoReq>, pending: Pending, mut note: Note) {
     let mut runs = RunWriter::default();
     let mut ahead = Ahead::new(LARGE_BATCH);
-    while let Ok(first) = rx.recv() {
+    while let Some(first) = note.next(&rx) {
         let mut batch = vec![first];
         while let Ok(more) = rx.try_recv() {
             batch.push(more);
@@ -869,7 +984,7 @@ fn io_loop(rx: mpsc::Receiver<IoReq>, pending: Pending) {
             .iter()
             .flat_map(|req| match req {
                 IoReq::Write { writes, .. } => &writes[..],
-                IoReq::Barrier(_) => &[],
+                IoReq::Barrier(_) | IoReq::Forget(_) => &[],
             })
             .collect();
         runs.ahead = ahead.worthwhile(writes.iter().map(|w| w.record.len()).sum());
@@ -907,6 +1022,9 @@ fn io_loop(rx: mpsc::Receiver<IoReq>, pending: Pending) {
                 }
             }
         }
+        if let Some(w) = writes.last() {
+            note.last = Some(w.file.clone());
+        }
         let result = || match &failure {
             None => Ok(()),
             Some((kind, msg)) => Err(io::Error::new(*kind, msg.clone())),
@@ -919,6 +1037,11 @@ fn io_loop(rx: mpsc::Receiver<IoReq>, pending: Pending) {
                 IoReq::Write { callback: None, .. } => {}
                 IoReq::Barrier(tx) => {
                     let _ = tx.send(result());
+                }
+                // Whoever asks holds the lock of the log and waits: no write
+                // of this batch comes after it.
+                IoReq::Forget(tx) => {
+                    let _ = tx.send(result().and_then(|()| note.forget()));
                 }
             }
         }

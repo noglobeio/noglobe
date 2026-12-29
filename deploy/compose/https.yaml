@@ -7,7 +7,7 @@
 name: noglobe-https
 services:
   noglobe:
-    image: noglobe/noglobe:0.9.0
+    image: noglobe/noglobe:0.9.1
     init: true
     restart: unless-stopped
     stop_grace_period: 40s
@@ -22,7 +22,7 @@ services:
     depends_on:
       noglobe: { condition: service_healthy }
   setup:
-    image: noglobe/noglobe:0.9.0
+    image: noglobe/noglobe:0.9.1
     profiles: ["setup"]
     entrypoint: ["noglobe", "setup", "--disk", "/data/disk1", "--listen", "0.0.0.0:9000", "--without-tls"]
     volumes: ["config:/etc/noglobe", "data:/data"]
