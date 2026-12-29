@@ -8,6 +8,8 @@
 - **Web console:** buckets, files with preview, sharing links, users, groups, policies, access keys, cluster
 - **Secure:** two-factor sign-in, single sign-on (OIDC), IAM policies, encryption at rest, never runs as root
 
+**Look around first:** [demo.noglobe.io](https://demo.noglobe.io), sign in as `demo` with `look-around-here` (read-only, reset every hour)
+
 **Quick links:** [Website](https://noglobe.io) · [Documentation](https://noglobe.io/docs/) · [Source code](https://github.com/noglobeio/noglobe) · [Releases](https://github.com/noglobeio/noglobe/releases) · [Issues](https://github.com/noglobeio/noglobe/issues) · [Client libraries](https://noglobe.io/docs/clients.html)
 
 ## Tags
