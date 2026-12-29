@@ -69,6 +69,8 @@ export interface Session {
   has_password: boolean;
   expires_at_unix: number;
   idle_timeout_secs: number;
+  /** Started with `noglobed --try`: everything is deleted when it stops. */
+  trial?: boolean;
 }
 
 export interface LoginResult {

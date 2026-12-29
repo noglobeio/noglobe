@@ -4,6 +4,17 @@ Versions follow [semantic versioning](https://semver.org). While they start with
 minor version may change behaviour; this file says so. Disks written by an older version
 can always be read by a newer one, not the other way round.
 
+## 0.9.0, January 2027
+
+**Added**
+
+- **`noglobed --try`** starts a server to look around in, with one command and no setup:
+  `docker run --rm -p 127.0.0.1:9000:9000 noglobe/noglobe --try`. It works in a new temporary
+  directory, prints a random password, does not ask for a second factor, and deletes everything
+  when it stops. No configuration file can switch this on for a real server.
+- **First steps** on the overview of the console: a bucket, a file, an access key. The card goes
+  away when all three are done.
+
 ## 0.8.0, December 2026
 
 **Added**

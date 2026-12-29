@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { api, errorText, type SystemInfo } from "../api";
 import { Icon } from "../icons";
 import { Alert, Badge, Card, CopyButton, KeyValue, Ring, Spinner, Stat, Table } from "../ui";
+import { FirstSteps } from "./FirstSteps";
 
-export function Overview() {
+export function Overview({ user }: { user: string }) {
   const [info, setInfo] = useState<SystemInfo | null>(null);
   const [error, setError] = useState<string | null>(null);
 
@@ -20,6 +21,7 @@ export function Overview() {
 
   return (
     <div className="stack stack--lg">
+      <FirstSteps user={user} />
       <div className="grid grid--stats">
         <Stat icon={<Icon.Version />} label="Version" value={info.version} />
         <Stat icon={<Icon.ModeStandalone />} label="Mode" value={mode} />

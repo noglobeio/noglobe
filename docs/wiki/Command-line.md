@@ -7,6 +7,7 @@ Two programs: `noglobed` is the server, `noglobe` prepares and checks it.
 ```
 noglobed --config /etc/noglobe/noglobe.toml
 noglobed --config ... --check-config     # check settings and disks, then exit
+noglobed --try                           # a server to try out; its data is deleted when it stops
 ```
 
 `SIGTERM` or Ctrl-C stops it cleanly: it finishes running requests for up to 30

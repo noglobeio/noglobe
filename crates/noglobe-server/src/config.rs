@@ -137,6 +137,11 @@ pub struct AuthConfig {
     /// when something else protects the connection: a TLS proxy in front, or
     /// a container port that is published on localhost only.
     pub console_without_tls: bool,
+    /// Set by `noglobed --try` ([`crate::trial`]) and by nothing else: a
+    /// configuration file that names it is refused. Administrators may then
+    /// work without a second factor, because the server is gone when it stops.
+    #[serde(skip)]
+    pub trial: bool,
 }
 
 impl Default for AuthConfig {
@@ -151,6 +156,7 @@ impl Default for AuthConfig {
             max_concurrent_password_checks: 4,
             public_url: None,
             console_without_tls: false,
+            trial: false,
         }
     }
 }
