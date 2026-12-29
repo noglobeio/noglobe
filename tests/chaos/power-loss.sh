@@ -28,13 +28,16 @@ C=$(docker create "${IMAGE:-noglobe:dev}"); docker cp -q "$C:/usr/local/bin/nogl
 docker run -d --name "$NAME" --privileged -v /dev:/dev -v /lib/modules:/lib/modules:ro -p "127.0.0.1:$PORT:9000" noglobe-power sleep infinity > /dev/null
 docker cp -q "$T/noglobed" "$NAME:/usr/local/bin/"; docker cp -q "$T/noglobe" "$NAME:/usr/local/bin/"; docker cp -q power-loss.py "$NAME:/"
 rm -r "$T"
-inside 'modprobe dm-flakey; truncate -s 6G /disk.img; losetup -f --show /disk.img > /loop
+read -r -d '' setup_script <<'EOS_SETUP' || true
+modprobe dm-flakey; truncate -s 6G /disk.img; losetup -f --show /disk.img > /loop
   echo "0 $(blockdev --getsz $(cat /loop)) linear $(cat /loop) 0" > /on
   echo "0 $(blockdev --getsz $(cat /loop)) flakey $(cat /loop) 0 0 1 1 error_writes" > /off
   dmsetup create ngpower --table "$(cat /on)"; dmsetup mknodes; mkfs.ext4 -q /dev/mapper/ngpower; mount /dev/mapper/ngpower /mnt; mkdir /mnt/disk
   printf "[s3]\nlisten = \"0.0.0.0:9000\"\nregion = \"us-east-1\"\n[[disk]]\npath = \"/mnt/disk\"\n[security]\nmaster_key_file = \"/master.key\"\n[auth]\nconsole_without_tls = true\n" > /noglobe.toml
   noglobe disk format /mnt/disk --confirm /mnt/disk > /dev/null
-  echo benchmark-passphrase-42 | noglobe admin bootstrap --config /noglobe.toml --password-stdin > /dev/null 2>&1'
+  echo benchmark-passphrase-42 | noglobe admin bootstrap --config /noglobe.toml --password-stdin > /dev/null 2>&1
+EOS_SETUP
+inside "$setup_script"
 serve() {
   docker exec -d "$NAME" bash -c 'exec noglobed --config /noglobe.toml >> /log 2>&1'
   for _ in $(seq 60); do curl -s -o /dev/null "http://127.0.0.1:$PORT/" && return; sleep 0.25; done
@@ -46,10 +49,13 @@ export ACCESS_KEY SECRET_KEY
 for r in $(seq "$ROUNDS"); do
   inside 'python3 /power-loss.py write /confirmed' & W=$!
   sleep "$((RANDOM % 3 + 2)).$((RANDOM % 10))"
-  inside 'dmsetup suspend --noflush --nolockfs ngpower; dmsetup load ngpower --table "$(cat /off)"; dmsetup resume ngpower
+read -r -d '' suspend_script <<'EOS_SUSPEND' || true
+dmsetup suspend --noflush --nolockfs ngpower; dmsetup load ngpower --table "$(cat /off)"; dmsetup resume ngpower
     sleep 0.5; pkill -9 noglobed; sleep 0.3; umount /mnt || umount -l /mnt; sleep 0.3
     dmsetup suspend --noflush --nolockfs ngpower; dmsetup load ngpower --table "$(cat /on)"; dmsetup resume ngpower
-    mount /dev/mapper/ngpower /mnt'
+    mount /dev/mapper/ngpower /mnt
+EOS_SUSPEND
+inside "$suspend_script"
   wait $W || true
   serve
   echo -n "round $r: "; inside 'python3 /power-loss.py check /confirmed'

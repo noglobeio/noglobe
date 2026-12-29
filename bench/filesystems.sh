@@ -6,8 +6,12 @@
 #   ./filesystems.sh ext4=/mnt/ext4 xfs=/mnt/xfs
 #
 # Results: results/filesystems.jsonl
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit
 export LIB=1
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=run.sh
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=run.sh
 . ./run.sh
 set +e
 empty() { docker run --rm -v "$DIR:/m" alpine sh -c 'rm -rf /m/noglobe-bench'; }

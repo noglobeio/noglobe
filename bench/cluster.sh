@@ -12,8 +12,12 @@
 #   rustfs   erasure coding, 2 data + 2 parity
 # Results: results/cluster.jsonl
 # SIZES=none measures only 16 MiB objects, SIZES="4096" those and 4 KiB.
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit
 export LIB=1
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=run.sh
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=run.sh
 . ./run.sh
 trap clean_all EXIT
 NODES=n1:9000,n2:9000,n3:9000,n4:9000
@@ -106,8 +110,8 @@ measure() { # system, op, size, connections, seconds
 for system in "$@"; do
   start_cluster "$system" || { echo "$system did not start"; continue; }
   [ "$SIZES" = none ] || for size in ${SIZES-4096 65536 1048576}; do
-    measure "$system" put $size 32,256 5
-    measure "$system" get $size 32,256 5
+    measure "$system" put "$size" 32,256 5
+    measure "$system" get "$size" 32,256 5
   done
   measure "$system" put 16777216 16 5
   measure "$system" get 16777216 16 5

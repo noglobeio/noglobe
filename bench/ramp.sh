@@ -11,8 +11,12 @@
 # Choose some of them with PHASES="get-16m put-16m".
 # get-many (not in the default) reads 4 KiB from 100,000 objects.
 # Results: results/ramp.jsonl (get-many: many.jsonl), and live in Grafana ("Limits").
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit
 export LIB=1
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=run.sh
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=run.sh
 . ./run.sh
 SMALL=${SMALL:-32,128,512,1024,2048,4096,8192,16000}
 LARGE=${LARGE:-8,32,128,256,512,1024}
@@ -29,14 +33,14 @@ HUGE=${HUGE:-1,4,16,64,256}
 for system in "$@"; do
   for p in ${PHASES:-get-4k put-4k get-64k put-64k get-16m put-16m get-256m put-256m}; do
     case $p in
-      get-64k) phase "$system" get 65536 $SMALL ;;
-      put-64k) phase "$system" put 65536 $SMALL ;;
-      get-4k) phase "$system" get 4096 $SMALL ;;
-      put-4k) phase "$system" put 4096 $SMALL ;;
+      get-64k) phase "$system" get 65536 "$SMALL" ;;
+      put-64k) phase "$system" put 65536 "$SMALL" ;;
+      get-4k) phase "$system" get 4096 "$SMALL" ;;
+      put-4k) phase "$system" put 4096 "$SMALL" ;;
       get-many) OBJECTS=100000 OUT=many phase "$system" get 4096 64,512 ;;
-      get-16m) phase "$system" get 16777216 $LARGE ;;
-      put-16m) phase "$system" put 16777216 $LARGE ;;
-      get-256m) phase "$system" get 268435456 $HUGE ;;
+      get-16m) phase "$system" get 16777216 "$LARGE" ;;
+      put-16m) phase "$system" put 16777216 "$LARGE" ;;
+      get-256m) phase "$system" get 268435456 "$HUGE" ;;
       put-256m) SECS=4 phase "$system" put 268435456 1,4,16,64 ;;
     esac
   done
