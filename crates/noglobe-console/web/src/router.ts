@@ -47,4 +47,11 @@ export function match(pattern: string, path: string): Record<string, string> | n
   return out;
 }
 
+/** Was this page opened with `#name`, to begin with an action? The mark is used up. */
+export function takeHash(name: string): boolean {
+  if (window.location.hash !== `#${name}`) return false;
+  window.history.replaceState(null, "", window.location.pathname);
+  return true;
+}
+
 export const href = (path: string) => BASE + path;

@@ -157,7 +157,7 @@ function find(path: string, session: Session, onSessionChanged: () => void): { p
     case "/account":
       return { page: p(path), body: <Account session={session} onChanged={onSessionChanged} /> };
     case "/":
-      return { page: p("/"), body: <Overview /> };
+      return { page: p("/"), body: <Overview user={session.user} /> };
     default:
       return { page: { ...p("/"), needs: undefined, label: "Not found", subtitle: "This page does not exist" }, body: <NotFound /> };
   }
@@ -255,6 +255,7 @@ function Shell({ session, onSignOut, onSessionChanged }: { session: Session; onS
           </div>
         </header>
         <main className="content">
+          {session.trial ? <Alert tone="info">This server is only for trying noglobe. Everything in it is deleted when it stops.</Alert> : null}
           <CanProvider value={can}>{body}</CanProvider>
         </main>
       </div>

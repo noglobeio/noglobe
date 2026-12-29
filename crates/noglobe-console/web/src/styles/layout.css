@@ -71,6 +71,7 @@
 .topbar__subtitle { font-size: var(--text-sm); color: var(--text-muted); }
 .topbar__user { display: flex; align-items: center; gap: var(--space-3); font-weight: 500; }
 /* Content and top bar share one centred column. */
+.content > .alert { margin-bottom: var(--space-5); }
 .content { width: 100%; max-width: calc(1360px + 2 * var(--space-8)); margin: 0 auto; padding: var(--space-6) var(--space-8) var(--space-10); }
 
 @media (max-width: 960px) {

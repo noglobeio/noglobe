@@ -38,15 +38,21 @@ single server or on a cluster of three to seven.
 
 ## Start
 
-**Docker**
+**Try it with one command.** It prints an address and a password, and deletes everything when you stop it:
+
+```sh
+docker run --rm -p 127.0.0.1:9000:9000 noglobe/noglobe:0.9.0 --try
+```
+
+**Docker, to keep your data**
 
 ```sh
 docker run --rm -v noglobe-config:/etc/noglobe -v noglobe-data:/data \
-  --entrypoint noglobe noglobe/noglobe:0.8.0 \
+  --entrypoint noglobe noglobe/noglobe:0.9.0 \
   setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls     # prints the password
 
 docker run -d --name noglobe --init --stop-timeout 40 -p 127.0.0.1:9000:9000 \
-  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.8.0
+  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.9.0
 ```
 
 **Debian, Ubuntu, RHEL, Rocky Linux, Fedora, SUSE** (x86-64 and ARM64)

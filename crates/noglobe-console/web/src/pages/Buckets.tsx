@@ -1,10 +1,10 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { buckets, type BucketDetail, type BucketSummary } from "../api";
 import { useCan } from "../can";
 import { bytes, count, dateTime, relative } from "../format";
 import { useAction, useData } from "../hooks";
 import { Icon } from "../icons";
-import { navigate } from "../router";
+import { navigate, takeHash } from "../router";
 import { Alert, Art, Badge, Breadcrumbs, Button, Card, Checkbox, ConfirmDialog, EntityHeader, Field, Link, Loader, Modal, SearchField, Stat, Table, Tabs, TextArea, Toolbar } from "../ui";
 import { ConnectDialog } from "./Connect";
 import { UploadFormDialog } from "./UploadForm";
@@ -19,6 +19,9 @@ export function Buckets() {
   const { data, error } = useData(() => buckets.list(), []);
   const [q, setQ] = useState("");
   const [creating, setCreating] = useState(false);
+  useEffect(() => {
+    if (takeHash("create")) setCreating(true);
+  }, []);
   const shown = useMemo(() => (data?.buckets ?? []).filter((b) => b.name.includes(q.trim().toLowerCase())), [data, q]);
   const total = (f: (b: BucketSummary) => number) => (data?.buckets ?? []).reduce((n, b) => n + f(b), 0);
   const create = (

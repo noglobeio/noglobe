@@ -28,6 +28,8 @@ COPY --from=prep --chown=10001:10001 --chmod=0700 /etc/noglobe /etc/noglobe
 COPY linux-${TARGETARCH}/noglobed linux-${TARGETARCH}/noglobe /usr/local/bin/
 COPY linux-${TARGETARCH}/LICENSE linux-${TARGETARCH}/THIRD-PARTY-LICENSES.txt /usr/share/doc/noglobe/
 USER 10001:10001
+# For `--try`: a published port does not reach localhost of the container.
+ENV NOGLOBE_TRY_LISTEN=0.0.0.0:9000
 EXPOSE 9000 9100
 HEALTHCHECK --interval=10s --timeout=4s --start-period=20s CMD ["noglobe", "admin", "ready"]
 ENTRYPOINT ["noglobed"]

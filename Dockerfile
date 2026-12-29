@@ -21,6 +21,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 RUN install -d -o 10001 -g 10001 -m 0700 /data /etc/noglobe
 COPY --from=build /out/ /usr/local/bin/
 USER 10001:10001
+# For `--try`: a published port does not reach localhost of the container.
+ENV NOGLOBE_TRY_LISTEN=0.0.0.0:9000
 EXPOSE 9000 9100
 HEALTHCHECK --interval=10s --timeout=4s --start-period=20s CMD ["noglobe", "admin", "ready"]
 ENTRYPOINT ["noglobed"]
