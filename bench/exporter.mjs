@@ -22,8 +22,9 @@ http
       res.setHeader("content-type", "text/plain; version=0.0.4"); // Prometheus refuses answers without it
       res.end(out.join(""));
     } catch (e) {
+      console.error(e);
       res.statusCode = 500;
-      res.end(String(e));
+      res.end("cannot read the containers\n");
     }
   })
   .listen(9900);

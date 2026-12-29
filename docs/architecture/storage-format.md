@@ -198,6 +198,8 @@ meta/groups/{group_id}/
     vote                    postcard(Vote) ‖ crc32c          (atomic replace)
     purged                  postcard(LogId) ‖ crc32c         (atomic replace)
     start                   u64 first index appended into an empty log ‖ crc32c
+    flushed                 postcard(first_index, mark, offset) ‖ crc32c: how far
+                            the last segment is flushed (atomic replace, ADR-029)
   sm/
     store.redb              state machine: tables `kv` (metadata keys,
                             data-model.md §6) and `sys` (applied log id,
@@ -217,9 +219,10 @@ length ‖ crc32c ‖ payload up to the end of the file) is read, not appended t
 
 **Recovery rules.**
 - The log ends at the first incomplete or damaged record of the **last** segment
-  if no later record says that this place had been flushed. Such a write was
-  never confirmed; a power failure may have kept any part of it. What follows is
-  cut off.
+  if neither a later record nor `flushed` says that this place had been flushed.
+  Such a write was never confirmed; a power failure may have kept any part of it.
+  What follows is cut off. `flushed` is written when no write follows for a second,
+  so damage to a write in the last second before a crash is not told apart.
 - A last segment shorter than its header (crash during creation) is removed.
 - Anything else (bad CRC followed by more data, damage in a non-final
   segment, an index gap, a missing leading segment detected through
