@@ -52,3 +52,16 @@ jobs:
       - run: node clients/generate.mjs --check
       # Links in the documentation lead somewhere.
       - run: node docs/check.mjs
+
+  shell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The shell scripts are checked as strictly as the Rust.
+      - run: |
+          find . -path ./.git -prune -o -type f -name '*.sh' -print0 |
+            sort -z |
+            xargs -0 --no-run-if-empty shellcheck
