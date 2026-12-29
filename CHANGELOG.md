@@ -4,6 +4,23 @@ Versions follow [semantic versioning](https://semver.org). While they start with
 minor version may change behaviour; this file says so. Disks written by an older version
 can always be read by a newer one, not the other way round.
 
+## 0.8.0, December 2026
+
+**Added**
+
+- **Upload forms from the console.** *Upload form* on the page of a bucket makes the HTML of a form
+  with which visitors of a website, without an account, send files into one folder, up to a size
+  and a date you choose. Each form has a key of its own that can only store files in this folder;
+  deactivate the key and the form ends.
+
+**Changed**
+
+- **Browser uploads (POST) are streamed**, so they may be as large as their policy allows; they
+  were limited to 64 MiB. In a bucket with default encryption the limit stays.
+- Console: the PDF icon matches the others, and the cards of the overview have one height.
+
+Nothing changes on disk. In a cluster, update one node after the other.
+
 ## 0.7.3, December 2026
 
 **Changed**
