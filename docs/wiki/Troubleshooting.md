@@ -6,7 +6,7 @@
 | `RequestTimeTooSkewed` | The client's clock is off by more than 15 minutes |
 | `AuthorizationHeaderMalformed`, wrong region | The client signs with another region than `[s3] region` |
 | `InvalidRequest` about signature version 2 | Set the client to version 4; in boto3 `signature_version="s3v4"` |
-| The bucket name appears as `bucket.host` and cannot be resolved, or every bucket looks empty | Switch on path-style addressing |
+| The bucket name appears as `bucket.host` and cannot be resolved, or every bucket looks empty | Switch on path-style addressing, or give [each bucket a host](Configuration.md#a-host-for-each-bucket) |
 | Presigned addresses fail with `SignatureDoesNotMatch`, everything else works | They were made for another host name than the one they are opened with; see [Clients](Clients.md#any-s3-client) |
 | `InvalidAccessKeyId` | The key does not exist here, or belongs to another deployment |
 | `AccessDenied` for something that should work | Ask the **Policy simulator** |

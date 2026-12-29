@@ -12,8 +12,8 @@ use axum::Json;
 use axum::extract::Path as Param;
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
-use common::ROOT_PW;
 use common::client::*;
+use common::{HOST, ROOT_PW};
 use noglobe_core::id::ClusterId;
 use noglobe_disk::FormatOptions;
 use noglobe_server::identity::{self, RootPassword};
@@ -140,7 +140,12 @@ async fn a_new_key_seals_and_the_old_one_still_opens() {
     assert_eq!(s.identity.master_keys.last().unwrap().id(), 2);
     // The access key is sealed with the old one as well.
     let state = s.clone();
-    let c = Client { state, id, secret };
+    let c = Client {
+        state,
+        id,
+        secret,
+        host: HOST.into(),
+    };
     assert_eq!(c.get("/bkt/old").await.body, b"old secret");
     c.send("PUT", "/bkt/new", &SSE, b"new secret").await;
     assert_eq!(c.get("/bkt/new").await.body, b"new secret");

@@ -131,7 +131,8 @@ noglobe speaks the S3 API, so existing S3 tools work. They need four things:
 | Access key and secret key | from **My access keys** in the console |
 | Addressing | **path style** (`https://host/bucket/key`) |
 
-Path style must be switched on in most SDKs. Signature version 4 is required.
+Path style must be switched on in most SDKs, unless the server gives
+[each bucket a host](Configuration.md#a-host-for-each-bucket). Signature version 4 is required.
 
 Presigned addresses hold the host in their signature. Make them with the address that the
 visitor will use, and let a proxy in front pass the `Host` header on unchanged.

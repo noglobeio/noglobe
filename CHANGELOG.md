@@ -12,6 +12,10 @@ can always be read by a newer one, not the other way round.
   `docker run --rm -p 127.0.0.1:9000:9000 noglobe/noglobe --try`. It works in a new temporary
   directory, prints a random password, does not ask for a second factor, and deletes everything
   when it stops. No configuration file can switch this on for a real server.
+- **Virtual-hosted addresses.** With `domains = ["s3.example.com"]` under `[s3]`,
+  `https://photos.s3.example.com/cat.jpg` is `cat.jpg` in the bucket `photos`, so applications work
+  that cannot switch to path style. It needs wildcard DNS and a wildcard certificate. The console is
+  not reachable on the hosts of buckets.
 - **First steps** on the overview of the console: a bucket, a file, an access key. The card goes
   away when all three are done.
 
