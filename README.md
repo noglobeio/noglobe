@@ -38,15 +38,21 @@ single server or on a cluster of three to seven.
 
 ## Start
 
-**Docker**
+**Try it with one command.** It prints an address and a password, and deletes everything when you stop it:
+
+```sh
+docker run --rm -p 127.0.0.1:9000:9000 noglobe/noglobe:0.9.0 --try
+```
+
+**Docker, to keep your data**
 
 ```sh
 docker run --rm -v noglobe-config:/etc/noglobe -v noglobe-data:/data \
-  --entrypoint noglobe noglobe/noglobe:0.8.0 \
+  --entrypoint noglobe noglobe/noglobe:0.9.0 \
   setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls     # prints the password
 
 docker run -d --name noglobe --init --stop-timeout 40 -p 127.0.0.1:9000:9000 \
-  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.8.0
+  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.9.0
 ```
 
 **Debian, Ubuntu, RHEL, Rocky Linux, Fedora, SUSE** (x86-64 and ARM64)
@@ -67,6 +73,12 @@ aws --endpoint-url http://localhost:9000 s3 cp cat.jpg s3://photos/
 
 TLS, own disks, upgrades, building from source: [installation](docs/wiki/Installation.md).
 Three nodes, also on one computer to try it: [cluster](docs/wiki/Cluster.md).
+
+## Send a file to someone without an account
+
+Upload it, choose how long the link works, send the link:
+
+<img src="docs/assets/tour.gif" alt="Uploading a file in the console, making a link that works for 7 days, and opening it as a visitor" width="860">
 
 ## What it does
 

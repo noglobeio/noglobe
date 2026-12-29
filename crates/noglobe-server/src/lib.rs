@@ -38,6 +38,7 @@ pub mod sso;
 pub mod startup;
 pub mod state;
 pub mod targets;
+pub mod trial;
 
 use std::future::Future;
 use std::net::SocketAddr;

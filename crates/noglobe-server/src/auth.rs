@@ -596,7 +596,7 @@ pub(crate) async fn authorize_admin(
             "{action} is not allowed on {resource}"
         )));
     }
-    if !mfa && a.key.is_none() {
+    if !mfa && a.key.is_none() && !state.config.auth.trial {
         tracing::info!(target: "audit", event = "iam.denied", reason = "mfa", user = %a.user.name, action, resource);
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -1142,6 +1142,9 @@ async fn permissions(state: &AppState, user: &UserRecord, ctx: &Context) -> ApiR
 /// for all of them. Rights that a policy itself ties to a second factor do
 /// not count: without one they are simply absent.
 async fn mfa_mandatory(state: &AppState, user: &UserRecord, ctx: &Context) -> ApiResult<bool> {
+    if state.config.auth.trial {
+        return Ok(false);
+    }
     Ok(user.is_root || !permissions(state, user, ctx).await?.is_empty())
 }
 
@@ -1574,6 +1577,7 @@ async fn session_info(State(state): State<Arc<AppState>>, req: Request) -> ApiRe
         "csrf_token": a.csrf,
         "expires_at_unix": a.session.expires_at.0 / NANOS,
         "idle_timeout_secs": state.config.auth.idle_timeout_secs,
+        "trial": state.config.auth.trial,
     }))
     .into_response())
 }

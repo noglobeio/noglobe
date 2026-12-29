@@ -2,17 +2,29 @@
 
 One server on your own computer, in about two minutes. It listens on localhost only.
 
+## Only looking?
+
+One command starts a server to try out:
+
+```sh
+docker run --rm -p 127.0.0.1:9000:9000 noglobe/noglobe:0.9.0 --try
+```
+
+or, with the program installed, `noglobed --try`. It prints an address and a password; there
+is no second factor to set up. **Everything in it is deleted when it stops.** For data you want to
+keep, go on with step 1.
+
 ## 1. Start the server
 
 **With Docker**, on any system:
 
 ```sh
 docker run --rm -v noglobe-config:/etc/noglobe -v noglobe-data:/data \
-  --entrypoint noglobe noglobe/noglobe:0.8.0 \
+  --entrypoint noglobe noglobe/noglobe:0.9.0 \
   setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls
 
 docker run -d --name noglobe --init --stop-timeout 40 -p 127.0.0.1:9000:9000 \
-  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.8.0
+  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.9.0
 ```
 
 **Or on Linux**, as a service:
@@ -35,6 +47,8 @@ The S3 API and the web console are both on port 9000.
 
 Open <http://localhost:9000>, sign in as `root`, and set up two-factor authentication
 with an authenticator app when asked. Keep the recovery codes.
+
+**First steps** on the overview leads you to a first bucket, a first file and an access key.
 
 ## 3. Store something
 

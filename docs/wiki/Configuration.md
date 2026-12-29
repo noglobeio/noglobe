@@ -58,7 +58,27 @@ refuse `/_noglobe/`. No S3 request uses that path.
 | `region` | `us-east-1` | Region name that clients sign with |
 | `tls_cert_file`, `tls_key_file` | none | PEM certificate chain and private key. With both set, the port speaks HTTPS only |
 | `public_url` | none | Address in links to objects, for example `https://s3.example.com`. Without it, the one the console was opened at |
+| `domains` | none | Host names under which every bucket has [a host of its own](#a-host-for-each-bucket), for example `["s3.example.com"]` |
 | `sharing` | `true` | May objects be [made public or shared with links](Buckets-and-objects.md#sharing)? `false` also closes what is open already |
+
+### A host for each bucket
+
+```toml
+[s3]
+domains = ["s3.example.com"]
+```
+
+`https://photos.s3.example.com/cat.jpg` is then `cat.jpg` in the bucket `photos`. Applications that
+cannot be switched to path style need this. `https://s3.example.com/photos/cat.jpg` works as before.
+
+- **DNS:** a record for `s3.example.com` and one for `*.s3.example.com`, both to the server.
+- **Certificate:** for both names. Let's Encrypt gives one for `*.` only with the DNS challenge. It
+  covers one level, so a bucket with a dot in its name works in the path only.
+- **Proxy:** it has to take both names (nginx: `server_name s3.example.com *.s3.example.com;`) and
+  pass the `Host` header on unchanged.
+
+The console is not reachable on the hosts of buckets. Name a domain that is used for nothing else:
+every name below it is a bucket.
 
 ## TLS
 

@@ -28,6 +28,8 @@ pub struct Client {
     pub state: Arc<AppState>,
     pub id: String,
     pub secret: String,
+    /// Host name that requests are sent to.
+    pub host: String,
 }
 
 #[derive(Debug)]
@@ -78,7 +80,7 @@ impl Client {
         let day = format!("{y:04}{mo:02}{d:02}");
         let date = format!("{day}T{h:02}{mi:02}{s:02}Z");
         let mut headers: Vec<(String, String)> = vec![
-            ("host".into(), "127.0.0.1:9000".into()),
+            ("host".into(), self.host.clone()),
             ("x-amz-content-sha256".into(), hash.into()),
             ("x-amz-date".into(), date.clone()),
         ];
@@ -133,8 +135,10 @@ impl Client {
             "X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Credential={}&X-Amz-Date={date}&X-Amz-Expires={seconds}&X-Amz-SignedHeaders=host{extra}",
             encode(format!("{}/{scope}", self.id).as_bytes(), false)
         );
-        let canonical =
-            format!("{m}\n{path}\n{query}\nhost:127.0.0.1:9000\n\nhost\nUNSIGNED-PAYLOAD");
+        let canonical = format!(
+            "{m}\n{path}\n{query}\nhost:{}\n\nhost\nUNSIGNED-PAYLOAD",
+            self.host
+        );
         let to_sign = format!(
             "AWS4-HMAC-SHA256\n{date}\n{scope}\n{}",
             hex(&Sha256::digest(canonical.as_bytes()))
@@ -228,5 +232,6 @@ pub async fn key(state: &Arc<AppState>, owner: &str, session: Option<&str>) -> C
         state: state.clone(),
         id,
         secret,
+        host: super::HOST.into(),
     }
 }

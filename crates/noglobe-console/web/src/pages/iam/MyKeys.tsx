@@ -1,8 +1,9 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { iam, type Session } from "../../api";
 import { useCan } from "../../can";
 import { useData } from "../../hooks";
 import { Icon } from "../../icons";
+import { takeHash } from "../../router";
 import { Button, Card, Loader } from "../../ui";
 import { CreateKeyModal, KeyTable } from "./shared";
 
@@ -10,6 +11,9 @@ import { CreateKeyModal, KeyTable } from "./shared";
 export function MyKeys({ session }: { session: Session }) {
   const keys = useData(() => iam.keys(session.user), [session.user]);
   const [creating, setCreating] = useState(false);
+  useEffect(() => {
+    if (takeHash("create")) setCreating(true);
+  }, []);
   const can = useCan();
   const may = can("iam:CreateAccessKey") || can("iam:CreateServiceAccount");
   return (

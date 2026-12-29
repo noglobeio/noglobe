@@ -48,6 +48,7 @@ use noglobe_s3::sigv4::{Auth, ChunkSigner, Payload as Signed, Request as SignedR
 use noglobe_s3::uri::{self, Query, Target};
 use noglobe_s3::xml::{self, Writer, escape as xml_escape};
 use noglobe_s3::{Code, checksum, tagging};
+use tower::ServiceExt;
 use uuid::Uuid;
 
 use crate::admin;
@@ -60,6 +61,7 @@ use crate::state::AppState;
 use zeroize::Zeroizing;
 
 pub(crate) mod forward;
+pub(crate) mod hosts;
 mod post_upload;
 pub(crate) mod sharing;
 pub(crate) mod tags;
@@ -91,10 +93,20 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/console/", get(crate::console::serve_root))
         .route("/console/{*path}", get(crate::console::serve))
         .fallback(|| async { (StatusCode::NOT_FOUND, "not found\n") });
-    Router::new()
+    let domains = state.config.s3.domains.clone();
+    let all = Router::new()
         .nest(RESERVED_PREFIX, reserved)
         .fallback(entry)
-        .with_state(state)
+        .with_state(state);
+    if domains.is_empty() {
+        return all;
+    }
+    // Before routing, because the path decides where a request goes.
+    let domains: Arc<[String]> = domains.into();
+    Router::new().fallback(move |req: Request| {
+        let req = hosts::to_path_style(&domains, req);
+        all.clone().oneshot(req)
+    })
 }
 
 /// Is this a person opening the server's address in a browser? S3 clients
@@ -249,7 +261,7 @@ pub(crate) async fn signer(
     }
     let signed = SignedRequest {
         method: method.as_str(),
-        raw_path: target.path(),
+        raw_path: hosts::sent_path(&state.config.s3.domains, headers, target),
         query,
         headers: &list,
     };
@@ -1083,7 +1095,7 @@ async fn create_bucket(c: &Call, b: BucketName, body: Body) -> Outcome {
             return Err(Code::InvalidLocationConstraint.into());
         }
     }
-    let location = format!("/{b}");
+    let location = hosts::address(&c.state.config.s3.domains, &c.headers, &b, "");
     new_bucket(&c.state, &c.user.name, b, locked).await?;
     Ok(([(header::LOCATION, location)], ()).into_response())
 }
@@ -2050,9 +2062,10 @@ async fn complete_upload(c: &Call, b: &BucketName, k: &ObjectKey, body: Body) ->
     let parts = listed.into_iter().map(|p| (p.number, p.md5)).collect();
     let (etag, done) = finish_upload(&c.state, (b, k, upload_id), parts, condition).await?;
     let mut w = Writer::new("CompleteMultipartUploadResult");
+    let key = uri::encode(k.as_str().as_bytes(), true);
     w.leaf(
         "Location",
-        format!("/{b}/{}", uri::encode(k.as_str().as_bytes(), true)),
+        hosts::address(&c.state.config.s3.domains, &c.headers, b, &key),
     )
     .leaf("Bucket", b)
     .leaf("Key", k.as_str())

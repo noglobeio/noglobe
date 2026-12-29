@@ -131,7 +131,11 @@ noglobe speaks the S3 API, so existing S3 tools work. They need four things:
 | Access key and secret key | from **My access keys** in the console |
 | Addressing | **path style** (`https://host/bucket/key`) |
 
-Path style must be switched on in most SDKs. Signature version 4 is required.
+Path style must be switched on in most SDKs, unless the server gives
+[each bucket a host](Configuration.md#a-host-for-each-bucket). Signature version 4 is required.
+
+Presigned addresses hold the host in their signature. Make them with the address that the
+visitor will use, and let a proxy in front pass the `Host` header on unchanged.
 
 ### AWS CLI
 
@@ -188,6 +192,38 @@ const s3 = new S3Client({
 });
 await s3.send(new PutObjectCommand({ Bucket: "documents", Key: "hello.txt", Body: "hello" }));
 ```
+
+### PHP and Laravel
+
+```php
+$s3 = new Aws\S3\S3Client([
+    'region' => 'us-east-1',
+    'endpoint' => 'https://storage.example.com',
+    'use_path_style_endpoint' => true,
+    'credentials' => ['key' => 'NK...', 'secret' => '...'],
+]);
+$s3->putObject(['Bucket' => 'documents', 'Key' => 'hello.txt', 'Body' => 'hello']);
+```
+
+In Laravel, the `s3` disk needs these lines in `.env`:
+
+```ini
+AWS_ACCESS_KEY_ID=NK...
+AWS_SECRET_ACCESS_KEY=...
+AWS_DEFAULT_REGION=us-east-1
+AWS_BUCKET=documents
+AWS_ENDPOINT=https://storage.example.com
+AWS_USE_PATH_STYLE_ENDPOINT=true
+```
+
+`temporaryUrl()` and `temporaryUploadUrl()` work. Two things to know:
+
+- **`AWS_ENDPOINT` has to be the address that visitors use**, not an internal one such as
+  `http://noglobe:9000`. The host is part of the signature, so an address whose host is changed
+  afterwards ends in `SignatureDoesNotMatch`. The option `temporary_url` of the disk does exactly
+  that change, so leave it out.
+- **Leave out the visibility `public`.** It uses ACLs, which noglobe does not have. Make a folder
+  or a bucket public in the console instead, under **Sharing**.
 
 ### Go
 

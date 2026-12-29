@@ -137,6 +137,11 @@ pub struct AuthConfig {
     /// when something else protects the connection: a TLS proxy in front, or
     /// a container port that is published on localhost only.
     pub console_without_tls: bool,
+    /// Set by `noglobed --try` ([`crate::trial`]) and by nothing else: a
+    /// configuration file that names it is refused. Administrators may then
+    /// work without a second factor, because the server is gone when it stops.
+    #[serde(skip)]
+    pub trial: bool,
 }
 
 impl Default for AuthConfig {
@@ -151,6 +156,7 @@ impl Default for AuthConfig {
             max_concurrent_password_checks: 4,
             public_url: None,
             console_without_tls: false,
+            trial: false,
         }
     }
 }
@@ -218,6 +224,12 @@ pub struct S3Config {
     /// May objects be made public and shared with links at all?
     #[serde(default = "yes")]
     pub sharing: bool,
+    /// Names under which buckets have hosts of their own: with
+    /// `["s3.example.com"]`, `https://photos.s3.example.com/a.jpg` is `a.jpg` in
+    /// the bucket `photos`. Needs DNS and a certificate for `*.s3.example.com`.
+    /// Addresses with the bucket in the path work as well.
+    #[serde(default)]
+    pub domains: Vec<String>,
     /// CIDR ranges of reverse proxies in front of noglobe that are allowed to
     /// set `X-Forwarded-For` / `X-Real-IP`. Empty (the default) ignores those
     /// headers and uses the socket address, which a client cannot forge. Set it
@@ -236,6 +248,7 @@ impl Default for S3Config {
             tls_key_file: None,
             public_url: None,
             sharing: true,
+            domains: Vec::new(),
             trusted_proxies: Vec::new(),
         }
     }
@@ -433,6 +446,31 @@ impl Config {
             };
             if !url.as_ref().is_some_and(origin) {
                 return invalid("s3.public_url must look like https://s3.example.com");
+            }
+        }
+        for d in &self.s3.domains {
+            let label = |l: &str| {
+                let ok = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+                !l.is_empty() && l.len() <= 63 && l.bytes().all(ok)
+            };
+            if !d.split('.').all(label) || d.parse::<std::net::Ipv4Addr>().is_ok() {
+                return invalid(&format!(
+                    "s3.domains entry {d:?} must be a host name in lower case, like s3.example.com"
+                ));
+            }
+            // Its first label would be taken for a bucket, and the console be gone.
+            for (name, u) in [
+                ("auth.public_url", &a.public_url),
+                ("s3.public_url", &self.s3.public_url),
+            ] {
+                let url = u.as_ref().and_then(|u| reqwest::Url::parse(u).ok());
+                let host = url.as_ref().and_then(|u| u.host_str()).unwrap_or_default();
+                let named = self.s3.domains.iter().any(|d| d == host);
+                if !named && crate::s3::hosts::below(host, d).is_some() {
+                    return invalid(&format!(
+                        "{name} is below {d:?} of s3.domains, where the names are buckets"
+                    ));
+                }
             }
         }
         if self.s3.region.is_empty() {

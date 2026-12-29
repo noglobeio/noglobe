@@ -36,6 +36,11 @@ pub async fn env_with(extra: &str, bootstrap: bool) -> Env {
 }
 
 pub async fn env_listen(listen: &str, extra: &str, bootstrap: bool) -> Env {
+    env_s3(listen, "", extra, bootstrap).await
+}
+
+/// `s3`: more lines for the section `[s3]`.
+pub async fn env_s3(listen: &str, s3: &str, extra: &str, bootstrap: bool) -> Env {
     let disk = tempfile::tempdir().unwrap();
     let secrets = tempfile::tempdir().unwrap();
     noglobe_disk::format(
@@ -47,7 +52,7 @@ pub async fn env_listen(listen: &str, extra: &str, bootstrap: bool) -> Env {
     )
     .unwrap();
     let toml = format!(
-        "[s3]\nlisten = \"{listen}\"\nregion = \"us-east-1\"\n[admin]\nlisten = \"127.0.0.1:0\"\n[[disk]]\npath = {:?}\n[security]\nmaster_key_file = {:?}\n{extra}",
+        "[s3]\nlisten = \"{listen}\"\nregion = \"us-east-1\"\n{s3}\n[admin]\nlisten = \"127.0.0.1:0\"\n[[disk]]\npath = {:?}\n[security]\nmaster_key_file = {:?}\n{extra}",
         disk.path().display().to_string(),
         secrets.path().join("master.key").display().to_string(),
     );
