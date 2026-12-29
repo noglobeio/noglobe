@@ -42,6 +42,8 @@ pub(super) async fn handle(
     ip: Option<IpAddr>,
 ) -> Outcome {
     let malformed = || Failure::from(Code::MalformedPOSTRequest);
+    let folder = super::hosts::address(&state.config.s3.domains, &headers, &bucket, "");
+    let folder = format!("{}/", folder.trim_end_matches('/'));
     let ct = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
@@ -241,7 +243,7 @@ pub(super) async fn handle(
         .await?
     };
 
-    response(&fields, &bucket, &object_key, &written.etag)
+    response(&fields, &bucket, &object_key, &written.etag, &folder)
 }
 
 /// Content-Type, cache headers and `x-amz-meta-*` from the form, as the write
@@ -280,8 +282,8 @@ fn response(
     bucket: &BucketName,
     key: &str,
     etag: &str,
+    folder: &str,
 ) -> Outcome {
-    let location = |extra: &str| format!("/{bucket}/{key}{extra}");
     if let Some(url) = fields
         .get("success_action_redirect")
         .or_else(|| fields.get("redirect"))
@@ -306,7 +308,7 @@ fn response(
         "200" => Ok(StatusCode::OK.into_response()),
         "201" => {
             let mut w = noglobe_s3::xml::Writer::new("PostResponse");
-            w.leaf("Location", location(""))
+            w.leaf("Location", format!("{folder}{key}"))
                 .leaf("Bucket", bucket.as_str())
                 .leaf("Key", key)
                 .leaf("ETag", etag);

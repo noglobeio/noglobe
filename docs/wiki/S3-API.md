@@ -2,7 +2,7 @@
 
 **Endpoint:** `http://HOST:9000`, or `https://` with a [certificate](Configuration.md#tls). The port is
 `[s3] listen` in the configuration; [all ports](Configuration.md#ports-and-addresses). The region is
-`us-east-1` unless you change it. Path style only (`https://host/BUCKET/KEY`).
+`us-east-1` unless you change it. Path style (`https://host/BUCKET/KEY`) always works; `https://BUCKET.host/KEY` after [a setting](Configuration.md#a-host-for-each-bucket).
 
 What is not listed here is answered with `501 NotImplemented`; noglobe never
 accepts a setting and then ignores it.
@@ -92,9 +92,9 @@ accepts a setting and then ignores it.
 ## S3 clients
 
 Any client that uses the operations above works. The one thing to set is
-**path-style addressing** (`https://host/bucket/key`): virtual-hosted-style
-(`https://bucket.host/key`) is not implemented, because a self-hosted server has
-no wildcard certificate. Sign with SigV4 and an access key.
+**path-style addressing** (`https://host/bucket/key`). Virtual-hosted-style
+(`https://bucket.host/key`) needs [a setting on the server](Configuration.md#a-host-for-each-bucket),
+wildcard DNS and a wildcard certificate. Sign with SigV4 and an access key.
 
 AWS CLI:
 
@@ -176,8 +176,7 @@ allows. A bucket with default encryption buffers the upload, so there it is capp
 ## Not implemented
 
 Lifecycle transitions, ACLs, encryption with a KMS key for each bucket (SSE-KMS), MFA
-delete, notifications to topics and functions, replication metrics, inventory, static websites, `SelectObjectContent`, virtual-hosted-style
-addresses, and reading a single part with `partNumber`.
+delete, notifications to topics and functions, replication metrics, inventory, static websites, `SelectObjectContent`, and reading a single part with `partNumber`.
 
 ## Errors
 
