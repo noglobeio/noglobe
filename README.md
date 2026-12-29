@@ -8,9 +8,9 @@
 **Self-hosted, S3-compatible object storage, written in Rust**
 
 [![CI](https://github.com/noglobeio/noglobe/actions/workflows/ci.yml/badge.svg)](https://github.com/noglobeio/noglobe/actions/workflows/ci.yml)
-[![Release](https://img.shields.io/github/v/release/noglobeio/noglobe?color=395B80)](https://github.com/noglobeio/noglobe/releases/latest)
-[![Docker](https://img.shields.io/docker/v/noglobe/noglobe?label=docker&sort=semver&color=395B80)](https://hub.docker.com/r/noglobe/noglobe)
-[![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-395B80)](LICENSING.md)
+[![Release](https://img.shields.io/github/v/release/noglobeio/noglobe?color=2B7259)](https://github.com/noglobeio/noglobe/releases/latest)
+[![Docker](https://img.shields.io/docker/v/noglobe/noglobe?label=docker&sort=semver&color=2B7259)](https://hub.docker.com/r/noglobe/noglobe)
+[![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-2B7259)](LICENSING.md)
 
 [Website](https://noglobe.io) · [Documentation](https://noglobe.io/docs/) ·
 [Quick start](https://noglobe.io/docs/quick-start.html) ·
@@ -26,7 +26,7 @@
 
 noglobe stores files on your own servers behind the API of Amazon S3. The storage engine,
 the replicated metadata, the S3 API and a full web console are one program. It runs on a
-single server or on a cluster of three to seven, and is an open-source alternative to MinIO.
+single server or on a cluster of three to seven.
 
 > [!NOTE]
 > **Status: early.** What is described here works and is tested, also with killed nodes

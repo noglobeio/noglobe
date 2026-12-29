@@ -17,7 +17,7 @@
 | `0.7.3` | This version; does not change. Use it in production |
 | `latest` | The newest version |
 
-Architectures: `linux/amd64`, `linux/arm64`. Base: Debian slim. [Dockerfile](https://github.com/noglobeio/noglobe/blob/main/Dockerfile)
+Architectures: `linux/amd64`, `linux/arm64`. Base: distroless Debian 13, no shell and no package manager. [Dockerfile](https://github.com/noglobeio/noglobe/blob/main/packaging/Dockerfile)
 
 ## Quick start
 

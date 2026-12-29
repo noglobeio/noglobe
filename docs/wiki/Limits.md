@@ -22,8 +22,8 @@ the hard way.
   (use sticky sessions for the console)
 - Reusing the space of deleted small objects on macOS. On Linux it is free at
   once; elsewhere when everything in the same pack file (256 MiB) is deleted
-- Clusters on Kubernetes: there is a tested file for [one server](Installation.md#kubernetes),
-  but no operator and no Helm chart
+- Clusters on Kubernetes: there is a tested file and a Helm chart for
+  [one server](Installation.md#kubernetes), but no operator
 - Windows as a server
 
 **Fixed limits**
