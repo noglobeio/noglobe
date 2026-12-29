@@ -17,6 +17,9 @@
 [S3 compatibility](https://noglobe.io/docs/s3-api.html) ·
 [Benchmarks](https://noglobe.io/docs/performance.html)
 
+**Look around first:** [demo.noglobe.io](https://demo.noglobe.io), sign in as `demo` with `look-around-here`<br>
+<sub>Read-only, with sample files, reset every hour</sub>
+
 <picture>
   <source media="(prefers-color-scheme: dark)" srcset="docs/assets/console-dark.webp">
   <img src="docs/assets/console-light.webp" alt="The web console of noglobe with the files in a bucket" width="860">
