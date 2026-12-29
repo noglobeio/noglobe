@@ -8,16 +8,18 @@
 - **Web console:** buckets, files with preview, sharing links, users, groups, policies, access keys, cluster
 - **Secure:** two-factor sign-in, single sign-on (OIDC), IAM policies, encryption at rest, never runs as root
 
+**Look around first:** [demo.noglobe.io](https://demo.noglobe.io), sign in as `demo` with `look-around-here` (read-only, reset every hour)
+
 **Quick links:** [Website](https://noglobe.io) · [Documentation](https://noglobe.io/docs/) · [Source code](https://github.com/noglobeio/noglobe) · [Releases](https://github.com/noglobeio/noglobe/releases) · [Issues](https://github.com/noglobeio/noglobe/issues) · [Client libraries](https://noglobe.io/docs/clients.html)
 
 ## Tags
 
 | Tag | Meaning |
 |---|---|
-| `0.7.3` | This version; does not change. Use it in production |
+| `0.8.0` | This version; does not change. Use it in production |
 | `latest` | The newest version |
 
-Architectures: `linux/amd64`, `linux/arm64`. Base: Debian slim. [Dockerfile](https://github.com/noglobeio/noglobe/blob/main/Dockerfile)
+Architectures: `linux/amd64`, `linux/arm64`. Base: distroless Debian 13, no shell and no package manager. [Dockerfile](https://github.com/noglobeio/noglobe/blob/main/packaging/Dockerfile)
 
 ## Quick start
 
@@ -25,7 +27,7 @@ Set it up once. This prints the password of `root`, only this one time:
 
 ```sh
 docker run --rm -v noglobe-config:/etc/noglobe -v noglobe-data:/data \
-  --entrypoint noglobe noglobe/noglobe:0.7.3 \
+  --entrypoint noglobe noglobe/noglobe:0.8.0 \
   setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls
 ```
 
@@ -34,7 +36,7 @@ Start it:
 ```sh
 docker run -d --name noglobe --init --restart unless-stopped --stop-timeout 40 \
   -p 127.0.0.1:9000:9000 \
-  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.7.3
+  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.8.0
 ```
 
 Open <http://localhost:9000> and sign in as `root`. The first sign-in sets up the second factor. Create an access key under **My access keys** and use any S3 client:
@@ -66,14 +68,14 @@ All files are in [deploy/compose](https://github.com/noglobeio/noglobe/tree/main
 name: noglobe-single
 services:
   noglobe:
-    image: noglobe/noglobe:0.7.3
+    image: noglobe/noglobe:0.8.0
     init: true
     restart: unless-stopped
     stop_grace_period: 40s
     ports: ["127.0.0.1:9000:9000"]
     volumes: ["config:/etc/noglobe:ro", "data:/data"]
   setup:
-    image: noglobe/noglobe:0.7.3
+    image: noglobe/noglobe:0.8.0
     profiles: ["setup"]
     entrypoint: ["noglobe", "setup", "--disk", "/data/disk1", "--listen", "0.0.0.0:9000", "--without-tls"]
     volumes: ["config:/etc/noglobe", "data:/data"]
@@ -101,14 +103,14 @@ x-disks: &disks
   - ${DISKS:-/mnt}/disk4/noglobe:/disks/4
 services:
   noglobe:
-    image: noglobe/noglobe:0.7.3
+    image: noglobe/noglobe:0.8.0
     init: true
     restart: unless-stopped
     stop_grace_period: 40s
     ports: ["127.0.0.1:9000:9000"]
     volumes: *disks
   setup:
-    image: noglobe/noglobe:0.7.3
+    image: noglobe/noglobe:0.8.0
     profiles: ["setup"]
     entrypoint: ["noglobe", "setup", "--disk", "/disks/1", "--disk", "/disks/2", "--disk", "/disks/3", "--disk", "/disks/4", "--listen", "0.0.0.0:9000", "--without-tls"]
     volumes: *disks
@@ -130,7 +132,7 @@ volumes:
 name: noglobe-https
 services:
   noglobe:
-    image: noglobe/noglobe:0.7.3
+    image: noglobe/noglobe:0.8.0
     init: true
     restart: unless-stopped
     stop_grace_period: 40s
@@ -145,7 +147,7 @@ services:
     depends_on:
       noglobe: { condition: service_healthy }
   setup:
-    image: noglobe/noglobe:0.7.3
+    image: noglobe/noglobe:0.8.0
     profiles: ["setup"]
     entrypoint: ["noglobe", "setup", "--disk", "/data/disk1", "--listen", "0.0.0.0:9000", "--without-tls"]
     volumes: ["config:/etc/noglobe", "data:/data"]
@@ -182,7 +184,7 @@ Three machines or more, one node on each, so that a machine may fail. Make the c
 name: noglobe
 services:
   noglobe:
-    image: noglobe/noglobe:0.7.3
+    image: noglobe/noglobe:0.8.0
     init: true
     restart: unless-stopped
     stop_grace_period: 40s

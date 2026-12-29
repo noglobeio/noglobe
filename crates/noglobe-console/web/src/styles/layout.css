@@ -12,7 +12,7 @@
 .grid > .card { align-self: stretch; }
 .grid--pair { gap: var(--space-4); grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr)); }
 .grid--2 { grid-template-columns: repeat(auto-fit, minmax(min(100%, 380px), 1fr)); }
-.grid--stats { grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
+.grid--stats { align-items: stretch; grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr)); }
 .media { display: flex; align-items: center; gap: var(--space-6); }
 .media__body { flex: 1; min-width: 0; }
 .muted { color: var(--text-muted); }

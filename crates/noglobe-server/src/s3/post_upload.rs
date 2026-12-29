@@ -8,6 +8,8 @@ use std::collections::BTreeMap;
 use std::net::IpAddr;
 use std::sync::Arc;
 
+use tokio::sync::{mpsc, oneshot};
+
 use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, header};
 use axum::response::IntoResponse;
@@ -23,10 +25,12 @@ use super::{Call, Outcome, xml_response};
 use crate::objects::{self, Payload, Source, Verifier, internal, meta_error};
 use crate::state::AppState;
 
-/// Largest file a browser POST may upload for now; it is buffered in memory.
-/// Larger uploads use PutObject or multipart until streaming ingest lands
-/// (ADR-027).
-const MAX_POST: usize = 64 * 1024 * 1024;
+/// Sizing hint for a streamed upload: forces chunked storage with bounded
+/// memory (one chunk at a time). See ADR-027.
+const CHUNK_HINT: u64 = 8 * 1024 * 1024;
+/// An encrypted browser upload is buffered (encryption needs the length up
+/// front), so it is capped at this size; larger files use PutObject.
+const ENCRYPTED_CAP: u64 = 64 * 1024 * 1024;
 /// A form field other than the file is small.
 const MAX_FIELD: usize = 16 * 1024;
 
@@ -41,52 +45,66 @@ pub(super) async fn handle(
     let ct = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
-        .unwrap_or("");
+        .unwrap_or_default();
     let boundary = multer::parse_boundary(ct).map_err(|_| malformed())?;
-    let mut form = multer::Multipart::new(body.into_data_stream(), boundary);
 
-    // The fields before the file, then the file itself (it must come last).
-    let mut fields: BTreeMap<String, String> = BTreeMap::new();
-    let mut file: Option<(String, Bytes)> = None;
-    while let Some(mut field) = form.next_field().await.map_err(|_| malformed())? {
-        let name = field.name().unwrap_or_default().to_ascii_lowercase();
-        if name == "file" {
-            let filename = field.file_name().unwrap_or_default().to_string();
-            let mut buf = Vec::new();
-            while let Some(chunk) = field
-                .chunk()
-                .await
-                .map_err(|_| Failure::from(Code::IncompleteBody))?
+    // Parse the form in a task that owns the stream (multer borrows it, the
+    // write path needs an owned one): it sends the fields before the file, then
+    // the file's bytes a chunk at a time, with back-pressure.
+    let (meta_tx, meta_rx) = oneshot::channel::<Option<(String, BTreeMap<String, String>)>>();
+    let (data_tx, data_rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(8);
+    tokio::spawn(async move {
+        let mut form = multer::Multipart::new(body.into_data_stream(), boundary);
+        let mut fields: BTreeMap<String, String> = BTreeMap::new();
+        let mut meta = Some(meta_tx);
+        while let Ok(Some(mut field)) = form.next_field().await {
+            if field
+                .name()
+                .unwrap_or_default()
+                .eq_ignore_ascii_case("file")
             {
-                if buf.len() + chunk.len() > MAX_POST {
-                    return Err(Failure::new(
-                        Code::EntityTooLarge,
-                        "this file is larger than a browser POST may upload here; use PutObject",
-                    ));
+                let filename = field.file_name().unwrap_or_default().to_string();
+                if let Some(m) = meta.take() {
+                    let _ = m.send(Some((filename, std::mem::take(&mut fields))));
                 }
-                buf.extend_from_slice(&chunk);
+                loop {
+                    match field.chunk().await {
+                        Ok(Some(chunk)) => {
+                            if data_tx.send(Ok(chunk)).await.is_err() {
+                                return;
+                            }
+                        }
+                        Ok(None) => return,
+                        Err(_) => {
+                            let _ = data_tx
+                                .send(Err(std::io::Error::other("the upload was cut off")))
+                                .await;
+                            return;
+                        }
+                    }
+                }
             }
-            file = Some((filename, Bytes::from(buf)));
-            break;
+            let name = field.name().unwrap_or_default().to_ascii_lowercase();
+            if let Ok(value) = field.text().await
+                && value.len() <= MAX_FIELD
+            {
+                fields.entry(name).or_insert(value);
+            }
         }
-        let value = field.text().await.map_err(|_| malformed())?;
-        if value.len() > MAX_FIELD {
-            return Err(Failure::new(
-                Code::MalformedPOSTRequest,
-                "a form field is too large",
-            ));
+        if let Some(m) = meta.take() {
+            let _ = m.send(None);
         }
-        fields.entry(name).or_insert(value);
-    }
-    let (filename, data) =
-        file.ok_or_else(|| Failure::new(Code::MalformedPOSTRequest, "the form has no file field"))?;
-    let file_size = data.len() as u64;
-    // The bucket is in the URL, not a field, but a policy may have a condition
-    // on it, so make it available to the check.
+    });
+
+    let Some((filename, mut fields)) = meta_rx.await.map_err(|_| malformed())? else {
+        return Err(Failure::new(
+            Code::MalformedPOSTRequest,
+            "the form has no file field",
+        ));
+    };
     fields.insert("bucket".into(), bucket.as_str().to_string());
     let get = |k: &str| fields.get(k).map(String::as_str).unwrap_or_default();
 
-    // Credentials and the signed policy.
     let (cred, signature, policy_b64) = (
         get("x-amz-credential"),
         get("x-amz-signature"),
@@ -106,8 +124,6 @@ pub(super) async fn handle(
             "the credential names the wrong region",
         ));
     }
-
-    // Resolve the access key to its owner and secret.
     let id = access_key.clone();
     let found = state
         .meta
@@ -137,21 +153,15 @@ pub(super) async fn handle(
         &key_rec.sealed_secret,
     )
     .map_err(internal)?;
-
-    // The signature proves the application made this policy; then the policy's
-    // own conditions are checked against the submitted fields and the size.
     sigv4::verify_post_policy(&plain, &date, &region, policy_b64, signature)?;
     let policy_json = data_encoding::BASE64
         .decode(policy_b64.as_bytes())
         .map_err(|_| malformed())?;
-    post_policy::check(
-        &policy_json,
-        &fields,
-        file_size,
-        now.0.div_euclid(1_000_000_000),
-    )?;
+    // The size is not known until the stream ends, so its condition is enforced
+    // while reading; everything else is checked now.
+    post_policy::check(&policy_json, &fields, None, now.0.div_euclid(1_000_000_000))?;
+    let (min_size, max_size) = post_policy::size_range(&policy_json);
 
-    // The object key: `${filename}` is replaced by the uploaded file's name.
     let key_field = get("key");
     if key_field.is_empty() {
         return Err(Failure::new(
@@ -162,7 +172,6 @@ pub(super) async fn handle(
     let object_key = key_field.replace("${filename}", &filename);
     let okey = ObjectKey::new(&object_key).map_err(|_| Failure::from(Code::InvalidArgument))?;
 
-    // Store it as the key's owner, reusing the normal write path.
     let synth = synthetic_headers(&fields);
     let context = super::describe_client(state, &user.name, ip, &synth);
     let c = Call {
@@ -183,9 +192,54 @@ pub(super) async fn handle(
         .await?;
     attributes.encrypt |= super::versions::encryption(state, &bucket).await?;
     let verifier = Verifier::new(None, None, None, None);
-    let payload = Payload::new(Body::from(data), None, file_size, verifier);
-    let source = Source::Client(Box::new(payload));
-    let written = objects::put(state.clone(), rec, okey, attributes, None, source).await?;
+
+    let written = if attributes.encrypt {
+        // Encryption needs the length up front, so a buffered, bounded upload.
+        let cap = max_size.min(ENCRYPTED_CAP);
+        let mut rx = data_rx;
+        let mut buf = Vec::new();
+        while let Some(part) = rx.recv().await {
+            let chunk = part.map_err(|_| Failure::from(Code::IncompleteBody))?;
+            if buf.len() as u64 + chunk.len() as u64 > cap {
+                return Err(Failure::new(
+                    Code::EntityTooLarge,
+                    "an encrypted browser upload must fit in memory; use PutObject for larger files",
+                ));
+            }
+            buf.extend_from_slice(&chunk);
+        }
+        if (buf.len() as u64) < min_size {
+            return Err(Failure::new(
+                Code::EntityTooLarge,
+                "the file is smaller than the policy allows",
+            ));
+        }
+        let size = buf.len() as u64;
+        let payload = Payload::new(Body::from(buf), None, size, verifier);
+        objects::put(
+            state.clone(),
+            rec,
+            okey,
+            attributes,
+            None,
+            Source::Client(Box::new(payload)),
+        )
+        .await?
+    } else {
+        let stream = futures_util::stream::unfold(data_rx, |mut rx| async move {
+            rx.recv().await.map(|part| (part, rx))
+        });
+        let payload = Payload::streaming(Body::from_stream(stream), CHUNK_HINT, max_size, verifier);
+        objects::put(
+            state.clone(),
+            rec,
+            okey,
+            attributes,
+            None,
+            Source::Client(Box::new(payload)),
+        )
+        .await?
+    };
 
     response(&fields, &bucket, &object_key, &written.etag)
 }
