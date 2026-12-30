@@ -22,6 +22,7 @@ Keep this port private. The two health paths also exist on the S3 port under
 | `noglobe_disk_accepts_data{disk_id}` | 0 if a disk has [too little space](Disks-and-file-systems.md#when-a-disk-is-full) for new data |
 | `noglobe_s3_requests_total{status}` | S3 requests by HTTP status |
 | `noglobe_s3_request_duration_seconds{method}` | histogram: time until the answer starts |
+| `noglobe_s3_received_bytes_total`, `noglobe_s3_sent_bytes_total` | bytes in the bodies of S3 requests and answers, counted as they pass; of a download that is cut off, only what was sent |
 | `noglobe_cluster_nodes_online`, `noglobe_cluster_voters` | reachable members, all members |
 | `noglobe_cluster_has_leader` | 1 if this node knows a leader |
 | `noglobe_repair_queue_chunks` | chunks with fewer copies than wanted (counted up to 1000) |

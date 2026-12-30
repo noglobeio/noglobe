@@ -65,9 +65,11 @@ pub(crate) mod hosts;
 mod post_upload;
 pub(crate) mod sharing;
 pub(crate) mod tags;
+mod trace;
 pub(crate) mod versions;
 
 use sharing::By;
+use trace::Trace;
 use versions::{load_version, parse_version, version_name};
 
 type Failure = noglobe_s3::S3Error;
@@ -131,6 +133,8 @@ async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
         return axum::response::Redirect::temporary(noglobe_console::BASE_PATH).into_response();
     }
     let request_id = Uuid::now_v7().simple().to_string();
+    let trace = Trace::new(&state);
+    let req = req.map(|body| trace.request(body));
     let origin = req.headers().get(header::ORIGIN).cloned();
     let visitor = is_visitor(&method, req.headers());
     let work = async {
@@ -191,7 +195,7 @@ async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
         .s3_duration
         .get_or_create(&vec![("method".into(), verb.into())])
         .observe(begun.elapsed().as_secs_f64());
-    resp
+    resp.map(|body| trace.response(body))
 }
 
 fn status(e: &Failure) -> StatusCode {

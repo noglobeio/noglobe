@@ -46,6 +46,8 @@ pub struct Metrics {
     pub s3_requests: Family<Labels, Counter>,
     /// Until the response headers are ready; large bodies follow after that.
     pub s3_duration: Timer,
+    pub s3_received: Counter,
+    pub s3_sent: Counter,
     cluster: [Gauge; 8],
     /// Free bytes, size, and whether it takes new data, of each disk.
     space: Vec<[Gauge; 3]>,
@@ -120,6 +122,19 @@ impl Metrics {
             s3_duration.clone(),
         );
 
+        let [s3_received, s3_sent] = [
+            (
+                "s3_received_bytes",
+                "Bytes received in the bodies of S3 requests",
+            ),
+            ("s3_sent_bytes", "Bytes sent in the bodies of S3 responses"),
+        ]
+        .map(|(name, help)| {
+            let c = Counter::default();
+            registry.register(name, help, c.clone());
+            c
+        });
+
         let cluster = [
             ("cluster_voters", "Members of the metadata group"),
             ("cluster_nodes_online", "Members that can be reached"),
@@ -155,6 +170,8 @@ impl Metrics {
             registry,
             s3_requests,
             s3_duration,
+            s3_received,
+            s3_sent,
             cluster,
             space,
         }
