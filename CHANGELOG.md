@@ -4,6 +4,34 @@ Versions follow [semantic versioning](https://semver.org). While they start with
 minor version may change behaviour; this file says so. Disks written by an older version
 can always be read by a newer one, not the other way round.
 
+## 0.10.0, January 2027
+
+**Added**
+
+- **Access log.** With `access = true` under `[log]`, every S3 request leaves one line: who asked for
+  what, from where, the status, the time and the bytes. Signatures and the tokens of links are never
+  in it. It is off by default.
+- **More metrics:** bytes received and sent, sign-ins by result, locked accounts, refused requests,
+  and when the TLS certificate ends. Alert rules for Prometheus, with what to do about each, are in
+  `deploy/prometheus/alerts.yaml`.
+- **Audit log:** a refused S3 request is recorded with the address of the client and the request ID.
+  [Monitoring](docs/wiki/Monitoring.md) lists all audit events.
+- **Search in the console:** find files and folders by the beginning of their name, also in folders
+  with more files than one page shows.
+- **Shell completions** with `noglobe completions bash`, `zsh` or `fish`, and manual pages in the
+  packages for Debian and RPM systems.
+- The documentation shows how to back up with restic.
+
+**Fixed**
+
+- **Browser uploads keep to the smallest size of their policy.** A large upload that is stored while
+  it arrives was accepted although it was smaller than `content-length-range` allows. A file that is
+  too small is now always refused, with `EntityTooSmall` instead of `EntityTooLarge`.
+- `noglobed` without a configuration says that `noglobe setup` comes first.
+
+Thanks to [@wrvnnull](https://github.com/wrvnnull), who made the check of our shell scripts, the
+first contribution from outside.
+
 ## 0.9.1, January 2027
 
 **Fixed**

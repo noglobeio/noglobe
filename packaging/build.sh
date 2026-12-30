@@ -71,7 +71,7 @@ for arch in "${archs[@]}"; do
   bin=$out/linux-$arch
   cp packaging/noglobed.service LICENSE "$bin/"
   # The tar of macOS would add its own attributes as extra files.
-  plain=(); tar --version | grep -q bsdtar && plain=(--no-xattrs --no-mac-metadata)
+  plain=(); [[ $(tar --version) == *bsdtar* ]] && plain=(--no-xattrs --no-mac-metadata)
   tar -C "$bin" "${plain[@]}" --owner=0 --group=0 -czf "$out/noglobe-$version-linux-$arch.tar.gz" noglobed noglobe noglobed.service \
     LICENSE THIRD-PARTY-LICENSES.txt
   for kind in deb rpm; do
