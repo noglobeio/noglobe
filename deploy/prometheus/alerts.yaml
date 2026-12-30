@@ -1,0 +1,115 @@
+# Alerts for noglobe. In prometheus.yml:
+#   rule_files: [alerts.yaml]
+# What the metrics mean: https://noglobe.io/docs/monitoring.html
+# critical: somebody has to look now. warning: on the same or the next day.
+# The numbers are a beginning; change them to what is normal for you.
+groups:
+  - name: noglobe
+    rules:
+      - alert: NoglobeNodeOffline
+        expr: noglobe_cluster_nodes_online < noglobe_cluster_voters
+        for: 5m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $labels.instance }} does not reach every node of the cluster"
+          description: >-
+            Look on the Cluster page which node is missing, and there at its power, its network and
+            the log of noglobed. The cluster goes on while more than half of the nodes are there.
+      - alert: NoglobeRepairQueue
+        expr: noglobe_repair_queue_chunks > 0
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value }} chunks have had too few copies for an hour"
+          description: >-
+            Repair does not get on. Bring nodes and disks that are missing back, or say on the
+            Cluster page that they are lost, and see that the others have space for new copies.
+      - alert: NoglobeDamagedChunks
+        expr: noglobe_scrub_lost_chunks > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "The check of all data found {{ $value }} damaged chunks without a good copy"
+          description: >-
+            The Cluster page names the objects. Restore them from a backup, and replace the disk
+            that damaged them.
+      - alert: NoglobeCheckGaveUp
+        expr: noglobe_scrub_stopped_disks > 0
+        labels: { severity: critical }
+        annotations:
+          summary: "The check of {{ $value }} disks ended early because too much was wrong"
+          description: >-
+            The disk, its cable or its controller is probably failing. Look at the kernel log and
+            smartctl, and replace the disk.
+      - alert: NoglobeEventsWaiting
+        expr: noglobe_events_waiting > 0 and delta(noglobe_events_waiting[1h]) > 0
+        for: 1h
+        labels: { severity: warning }
+        annotations:
+          summary: "Notifications or replication fall behind, {{ $value }} events wait"
+          description: >-
+            Test the targets in the console: one of them is probably away or refuses the
+            credentials. Events are dropped when a queue is full.
+      - alert: NoglobeServerErrors
+        expr: >-
+          sum by (instance) (rate(noglobe_s3_requests_total{status=~"5.."}[5m]))
+          / sum by (instance) (rate(noglobe_s3_requests_total[5m])) > 0.05
+        for: 10m
+        labels: { severity: critical }
+        annotations:
+          summary: "{{ $value | humanizePercentage }} of the S3 requests to {{ $labels.instance }} fail"
+          description: >-
+            The log of noglobed has the reason. Often it is a full disk (507) or a cluster without
+            a majority.
+      - alert: NoglobeDiskFillsUp
+        expr: noglobe_disk_free_bytes / noglobe_disk_size_bytes < 0.2
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "Only {{ $value | humanizePercentage }} of disk {{ $labels.disk_id }} is free"
+          description: >-
+            Add disks or nodes, or delete data. The space of deleted objects is free again after
+            about a day.
+      - alert: NoglobeDiskFull
+        expr: noglobe_disk_accepts_data == 0
+        labels: { severity: critical }
+        annotations:
+          summary: "Disk {{ $labels.disk_id }} takes no new data"
+          description: >-
+            Uploads are refused when no other disk can take them; reading and deleting go on. Add
+            disks or nodes, or delete data.
+      - alert: NoglobeCertificateEnds
+        expr: noglobe_tls_certificate_not_after_seconds - time() < 14 * 86400
+        labels: { severity: warning }
+        annotations:
+          summary: "The TLS certificate of {{ $labels.instance }} ends in {{ $value | humanizeDuration }}"
+          description: >-
+            Tools like certbot renew it earlier, so something is wrong with them. noglobe takes the
+            new files without a restart.
+
+  - name: noglobe-access
+    rules:
+      - alert: NoglobeManyFailedSignIns
+        expr: sum(increase(noglobe_sign_ins_total{result="failure"}[10m])) > 20
+        labels: { severity: warning }
+        annotations:
+          summary: "{{ $value | humanize }} sign-ins to the console failed in ten minutes"
+          description: >-
+            Somebody may be guessing passwords. auth.login.failure in the audit log has the names
+            and addresses.
+      - alert: NoglobeAccountLocked
+        expr: sum(increase(noglobe_accounts_locked_total[10m])) > 0
+        labels: { severity: warning }
+        annotations:
+          summary: "An account was locked after too many failed sign-ins"
+          description: >-
+            auth.account.locked in the audit log has the name. Ask the person; if it was somebody
+            else, block the address.
+      - alert: NoglobeManyRefusedRequests
+        expr: sum by (service) (rate(noglobe_requests_denied_total[10m])) > 1
+        for: 10m
+        labels: { severity: warning }
+        annotations:
+          summary: "More than one {{ $labels.service }} request per second is refused"
+          description: >-
+            Probably an application lost its rights or uses the wrong key. s3.denied and iam.denied
+            in the audit log have the user, the action and the resource.

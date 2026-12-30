@@ -40,35 +40,21 @@ scrape_configs:
       - targets: ["storage1:9001", "storage2:9001", "storage3:9001"]
 ```
 
-Worth an alert: `noglobe_cluster_nodes_online < noglobe_cluster_voters` for
-five minutes, `noglobe_repair_queue_chunks > 0` for an hour, `noglobe_events_waiting` that keeps
-growing, any `noglobe_scrub_lost_chunks` or `noglobe_scrub_stopped_disks`, a rising share of
-`status=~"5.."`, and `noglobe_disk_free_bytes / noglobe_disk_size_bytes < 0.2`.
+Worth an alert, and ready to use in
+[`deploy/prometheus/alerts.yaml`](https://github.com/noglobeio/noglobe/blob/main/deploy/prometheus/alerts.yaml)
+together with what to do:
 
-Less than 14 days until the certificate ends. Tools like certbot renew it earlier, so this means
-that something is wrong with them:
-
-```yaml
-- alert: NoglobeCertificateEnds
-  expr: noglobe_tls_certificate_not_after_seconds - time() < 14 * 86400
-```
-
-Somebody may be guessing passwords, or an application lost its rights:
-
-```yaml
-groups:
-  - name: noglobe-access
-    rules:
-      - alert: NoglobeManyFailedSignIns
-        expr: sum(increase(noglobe_sign_ins_total{result="failure"}[10m])) > 20
-      - alert: NoglobeAccountLocked
-        expr: sum(increase(noglobe_accounts_locked_total[10m])) > 0
-      - alert: NoglobeManyRefusedRequests
-        expr: sum by (service) (rate(noglobe_requests_denied_total[10m])) > 1
-        for: 10m
-```
-
-Who it was is in the audit log.
+- `noglobe_cluster_nodes_online < noglobe_cluster_voters` for five minutes
+- `noglobe_repair_queue_chunks > 0` for an hour
+- any `noglobe_scrub_lost_chunks` or `noglobe_scrub_stopped_disks`
+- `noglobe_events_waiting` that keeps growing
+- a rising share of `status=~"5.."`
+- `noglobe_disk_free_bytes / noglobe_disk_size_bytes < 0.2`, or a disk that takes no data
+- a certificate that ends in less than 14 days:
+  `noglobe_tls_certificate_not_after_seconds - time() < 14 * 86400`
+- many failed sign-ins, for example
+  `sum(increase(noglobe_sign_ins_total{result="failure"}[10m])) > 20`, and locked accounts
+- many refused requests: `sum by (service) (rate(noglobe_requests_denied_total[10m])) > 1`
 
 ## Logs and audit
 
