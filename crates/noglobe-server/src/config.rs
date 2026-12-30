@@ -279,6 +279,9 @@ pub struct DiskConfig {
 pub struct LogConfig {
     #[serde(default)]
     pub format: LogFormat,
+    /// Write one line for every S3 request, with the target `access`.
+    #[serde(default)]
+    pub access: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]

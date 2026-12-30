@@ -30,6 +30,7 @@ public_url = "https://storage.example.com"
 
 [log]
 format = "text"                  # or "json"
+access = false                   # true: one line for every S3 request
 ```
 
 ## Ports and addresses
@@ -151,6 +152,13 @@ it up, add the section, run `noglobe admin master-key wrap` and restart.
 | `max_concurrent_password_checks` | 4 | Each check uses 64 MiB of memory |
 | `public_url` | none | Address people open the console at; needed for single sign-on behind a proxy |
 | `console_without_tls` | `false` | Allow the console on a network address without TLS here. Only when something else protects the connection |
+
+## `[log]`
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `format` | `text` | `text`, or `json` for one JSON object per line |
+| `access` | `false` | Write [one line for every S3 request](Monitoring.md#access-log) |
 
 ## `[cluster]`
 

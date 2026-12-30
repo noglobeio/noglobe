@@ -48,3 +48,26 @@ object per line. Security-relevant events have the target `audit`: sign-ins and
 failures, changes to users, keys and policies, refused requests, created and
 deleted buckets, lost disks and removed nodes. Passwords, secret keys and
 tokens are never logged.
+
+### Access log
+
+With `access = true` in `[log]`, every S3 request leaves one line with the target `access`, written
+when the answer has been sent or the client has gone away. It is off by default, because a busy
+server writes many of them. The console is not in it.
+
+| Field | |
+|---|---|
+| `request_id` | the one the client got as `x-amz-request-id` |
+| `method`, `bucket`, `key` | what was asked for; keys are quoted, with line breaks as `\n` |
+| `status` | HTTP status; missing if the client went away before the answer |
+| `duration_ms` | until the last byte |
+| `received`, `sent` | bytes of the bodies that really passed |
+| `user`, `access_key` | who signed it, with the ID of the key; missing if nobody did, or if the signature was wrong |
+| `ip` | address of the client; behind a proxy, set [`trusted_proxies`](Configuration.md#behind-a-reverse-proxy) |
+
+```json
+{"timestamp":"2027-01-04T09:12:44.120385Z","level":"INFO","fields":{"request_id":"01942f6b7c1a7d03b1f4a52d8a5e9c10","method":"GET","bucket":"photos","key":"2026/cat.jpg","status":200,"duration_ms":12,"received":0,"sent":482113,"user":"web-shop","access_key":"NKEXAMPLE","ip":"203.0.113.9"},"target":"access"}
+```
+
+Signatures, tokens of links and the `Authorization` header are never in it: the query of an address
+is left out altogether.

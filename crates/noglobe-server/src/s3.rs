@@ -194,6 +194,7 @@ async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
         .s3_duration
         .get_or_create(&vec![("method".into(), verb.into())])
         .observe(begun.elapsed().as_secs_f64());
+    trace.answered(resp.status());
     resp.map(|body| trace.response(body))
 }
 
@@ -330,6 +331,7 @@ async fn authenticate(
         return sharing::visitor(state, method, target, headers, query, (ip, trace)).await;
     };
     let user = by.user;
+    trace.signed_by(&user.name, &by.key.access_key_id);
     let mut context = describe_client(state, &user.name, ip, &headers);
     if let Some(t) = headers.get(TAGGING).and_then(|t| t.to_str().ok()) {
         context = tags::with_tags(context, &tagging::from_query(t)?);

@@ -158,6 +158,7 @@ pub(super) async fn handle(
     )
     .map_err(internal)?;
     sigv4::verify_post_policy(&plain, &date, &region, policy_b64, signature)?;
+    trace.signed_by(&user.name, &key_rec.access_key_id);
     let policy_json = data_encoding::BASE64
         .decode(policy_b64.as_bytes())
         .map_err(|_| malformed())?;

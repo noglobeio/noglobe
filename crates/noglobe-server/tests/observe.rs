@@ -154,3 +154,80 @@ async fn a_refused_request_can_be_traced_to_its_client() {
     let denied = log.of("audit").pop().unwrap();
     assert_eq!(denied["request_id"], r.h("x-amz-request-id"));
 }
+
+#[tokio::test]
+async fn the_access_log_has_one_line_for_each_request_and_no_secrets() {
+    let e = env_with("[log]\naccess = true\n", true).await;
+    let c = key(&e.state, "root", None).await;
+    c.put("/bkt", b"").await;
+    c.put("/bkt/a%20b", b"hello").await;
+
+    let log = Log::begin(true);
+    let r = c.get("/bkt/a%20b").await;
+    let line = log.of("access").pop().unwrap();
+    assert_eq!(line["request_id"], r.h("x-amz-request-id"));
+    assert_eq!(line["method"], "GET");
+    assert_eq!(
+        (&line["bucket"], &line["key"]),
+        (&"bkt".into(), &"a b".into())
+    );
+    assert_eq!(line["status"], 200);
+    assert!(line["duration_ms"].is_u64());
+    assert_eq!((&line["received"], &line["sent"]), (&0.into(), &5.into()));
+    assert_eq!(
+        (&line["user"], &line["access_key"]),
+        (&"root".into(), &c.id.clone().into())
+    );
+    c.put("/bkt/c", b"four").await;
+    assert_eq!(log.of("access").pop().unwrap()["received"], 4);
+
+    // A presigned address opens the object for whoever reads it.
+    let address = c.presign("GET", "/bkt/a%20b", 60, "");
+    let signature = address.rsplit_once('=').unwrap().1;
+    assert_eq!(
+        open(&e, &c, &address, "192.0.2.7", "").await,
+        StatusCode::OK
+    );
+    assert_eq!(log.of("access").pop().unwrap()["ip"], "192.0.2.7");
+    // Nobody is named if the signature is wrong.
+    let wrong = address.replace(signature, &"0".repeat(64));
+    assert_eq!(
+        open(&e, &c, &wrong, "192.0.2.7", "").await,
+        StatusCode::FORBIDDEN
+    );
+    let line = log.of("access").pop().unwrap();
+    assert_eq!(
+        (&line["status"], &line["user"]),
+        (&403.into(), &Value::Null)
+    );
+    assert_eq!(log.of("access").len(), 4);
+    let lines: String = log.of("access").iter().map(Value::to_string).collect();
+    for secret in [signature, "Signature", "AWS4-HMAC"] {
+        assert!(!lines.contains(secret), "{secret} in {lines}");
+    }
+}
+
+#[tokio::test]
+async fn a_key_cannot_forge_lines_of_the_access_log() {
+    let e = env_with("[log]\naccess = true\n", true).await;
+    let c = key(&e.state, "root", None).await;
+    c.put("/bkt", b"").await;
+    let log = Log::begin(false);
+    c.get("/bkt/x%0A2027-01-01T00:00:00Z%20%20INFO%20access:%20forged")
+        .await;
+    let text = log.text();
+    assert!(text.contains("forged"), "{text}");
+    assert!(
+        !text.lines().any(|l| l.starts_with("2027-01-01T00:00:00Z")),
+        "{text}"
+    );
+}
+
+#[tokio::test]
+async fn the_access_log_is_off_by_default() {
+    let e = env().await;
+    let c = key(&e.state, "root", None).await;
+    let log = Log::begin(true);
+    c.put("/bkt", b"").await;
+    assert!(log.of("access").is_empty());
+}
