@@ -21,6 +21,26 @@ fn timer() -> Histogram {
     ))
 }
 
+/// How a sign-in to the console ended.
+#[derive(Debug, Clone, Copy)]
+pub enum SignIn {
+    /// All steps are done; a right password alone does not count if a second
+    /// factor is still to come.
+    Success,
+    Failure,
+    /// The password was right, but the account is locked.
+    Locked,
+}
+
+/// What a refused request was about.
+#[derive(Debug, Clone, Copy)]
+pub enum Service {
+    /// Buckets and objects, through the S3 API or the console.
+    S3,
+    /// Users, policies and the administration of the server.
+    Iam,
+}
+
 /// State of the cluster, read when the metrics are asked for.
 #[derive(Debug, Clone, Default)]
 pub struct ClusterGauges {
@@ -46,6 +66,9 @@ pub struct Metrics {
     pub s3_requests: Family<Labels, Counter>,
     /// Until the response headers are ready; large bodies follow after that.
     pub s3_duration: Timer,
+    sign_ins: Family<Labels, Counter>,
+    pub accounts_locked: Counter,
+    denied: Family<Labels, Counter>,
     pub s3_received: Counter,
     pub s3_sent: Counter,
     cluster: [Gauge; 8],
@@ -122,6 +145,38 @@ impl Metrics {
             s3_duration.clone(),
         );
 
+        // Nothing a client chooses may become a label, such as a name or an
+        // address: everybody could then fill the memory. All values exist from
+        // the beginning, so that an alert sees the first increase too.
+        let [sign_ins, denied] = [
+            (
+                "sign_ins",
+                "Sign-ins to the console by result",
+                "result",
+                &["success", "failure", "locked"][..],
+            ),
+            (
+                "requests_denied",
+                "Requests refused because a permission was missing",
+                "service",
+                &["s3", "iam"][..],
+            ),
+        ]
+        .map(|(name, help, label, values)| {
+            let f = Family::<Labels, Counter>::default();
+            for v in values {
+                let _ = f.get_or_create(&vec![(label.into(), (*v).into())]);
+            }
+            registry.register(name, help, f.clone());
+            f
+        });
+        let accounts_locked = Counter::default();
+        registry.register(
+            "accounts_locked",
+            "Accounts locked after too many failed sign-ins",
+            accounts_locked.clone(),
+        );
+
         let [s3_received, s3_sent] = [
             (
                 "s3_received_bytes",
@@ -170,11 +225,35 @@ impl Metrics {
             registry,
             s3_requests,
             s3_duration,
+            sign_ins,
+            accounts_locked,
+            denied,
             s3_received,
             s3_sent,
             cluster,
             space,
         }
+    }
+
+    pub fn sign_in(&self, result: SignIn) {
+        let result = match result {
+            SignIn::Success => "success",
+            SignIn::Failure => "failure",
+            SignIn::Locked => "locked",
+        };
+        self.sign_ins
+            .get_or_create(&vec![("result".into(), result.into())])
+            .inc();
+    }
+
+    pub fn denied(&self, service: Service) {
+        let service = match service {
+            Service::S3 => "s3",
+            Service::Iam => "iam",
+        };
+        self.denied
+            .get_or_create(&vec![("service".into(), service.into())])
+            .inc();
     }
 
     pub fn render(&self, c: &ClusterGauges) -> Result<String, std::fmt::Error> {

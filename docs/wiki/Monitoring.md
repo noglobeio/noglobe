@@ -23,6 +23,9 @@ Keep this port private. The two health paths also exist on the S3 port under
 | `noglobe_s3_requests_total{status}` | S3 requests by HTTP status |
 | `noglobe_s3_request_duration_seconds{method}` | histogram: time until the answer starts |
 | `noglobe_s3_received_bytes_total`, `noglobe_s3_sent_bytes_total` | bytes in the bodies of S3 requests and answers, counted as they pass; of a download that is cut off, only what was sent |
+| `noglobe_sign_ins_total{result}` | sign-ins to the console: `success` when all steps are done, `failure`, or `locked` for the right password of a locked account |
+| `noglobe_accounts_locked_total` | how often an account was locked after too many failures |
+| `noglobe_requests_denied_total{service}` | requests without the permission they need: `s3` for buckets and objects, `iam` for users and administration |
 | `noglobe_cluster_nodes_online`, `noglobe_cluster_voters` | reachable members, all members |
 | `noglobe_cluster_has_leader` | 1 if this node knows a leader |
 | `noglobe_repair_queue_chunks` | chunks with fewer copies than wanted (counted up to 1000) |
@@ -40,6 +43,23 @@ Worth an alert: `noglobe_cluster_nodes_online < noglobe_cluster_voters` for
 five minutes, `noglobe_repair_queue_chunks > 0` for an hour, `noglobe_events_waiting` that keeps
 growing, any `noglobe_scrub_lost_chunks` or `noglobe_scrub_stopped_disks`, a rising share of
 `status=~"5.."`, and `noglobe_disk_free_bytes / noglobe_disk_size_bytes < 0.2`.
+
+Somebody may be guessing passwords, or an application lost its rights:
+
+```yaml
+groups:
+  - name: noglobe-access
+    rules:
+      - alert: NoglobeManyFailedSignIns
+        expr: sum(increase(noglobe_sign_ins_total{result="failure"}[10m])) > 20
+      - alert: NoglobeAccountLocked
+        expr: sum(increase(noglobe_accounts_locked_total[10m])) > 0
+      - alert: NoglobeManyRefusedRequests
+        expr: sum by (service) (rate(noglobe_requests_denied_total[10m])) > 1
+        for: 10m
+```
+
+Who it was is in the audit log.
 
 ## Logs and audit
 

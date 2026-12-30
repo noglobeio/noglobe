@@ -230,6 +230,7 @@ async fn guard_rights(
     let Some(action) = auth::missing_right(state, actor, rights, &ctx).await? else {
         return Ok(());
     };
+    state.metrics.denied(crate::metrics::Service::Iam);
     tracing::info!(target: "audit", event = "iam.denied", reason = "escalation", user = %actor.user.name, action);
     Err(ApiError::forbidden(format!(
         "{who} rights that you do not have yourself, such as {action}"

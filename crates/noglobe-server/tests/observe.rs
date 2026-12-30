@@ -12,9 +12,11 @@ use axum::http::{Request, StatusCode};
 use common::client::*;
 use common::*;
 use http_body_util::BodyExt;
+use noglobe_iam::model::Target;
+use noglobe_meta::iam::IamCommand;
 use noglobe_server::metrics::ClusterGauges;
 use noglobe_server::s3;
-use serde_json::Value;
+use serde_json::{Value, json};
 use tower::ServiceExt;
 
 /// The lines of the log, as text or JSON, while this is alive. Only of this
@@ -230,4 +232,64 @@ async fn the_access_log_is_off_by_default() {
     let log = Log::begin(true);
     c.put("/bkt", b"").await;
     assert!(log.of("access").is_empty());
+}
+
+#[tokio::test]
+async fn sign_ins_and_refusals_are_counted() {
+    let limits = "[auth]\nip_threshold = 1000\nlockout_threshold = 2\n";
+    let e = env_with(limits, true).await;
+    let pw = "a long enough password";
+    create_user(&e, "ann", pw, None).await;
+    let doc = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"console:Login","Resource":"*"}]}"#;
+    let put = IamCommand::PutPolicy {
+        name: "login".into(),
+        document: doc.into(),
+        at: e.state.clock.now(),
+    };
+    meta_iam(&e, put).await;
+    let attach = IamCommand::AttachPolicy {
+        target: Target::User("ann".into()),
+        policy: "login".into(),
+    };
+    meta_iam(&e, attach).await;
+    let sign_ins = || {
+        ["success", "failure", "locked"]
+            .map(|r| metric(&e, &format!("noglobe_sign_ins_total{{result=\"{r}\"}}")).unwrap())
+    };
+    let denied = |s: &str| {
+        metric(
+            &e,
+            &format!("noglobe_requests_denied_total{{service=\"{s}\"}}"),
+        )
+        .unwrap()
+    };
+    assert_eq!(sign_ins(), [0, 0, 0]);
+
+    assert_eq!(
+        login(&e, "ann", "wrong").await.status,
+        StatusCode::UNAUTHORIZED
+    );
+    assert_eq!(sign_ins(), [0, 1, 0]);
+    let r = login(&e, "ann", pw).await;
+    assert_eq!(r.status, StatusCode::OK, "{:?}", r.json);
+    assert_eq!(sign_ins(), [1, 1, 0]);
+
+    // The password of root is only the first step.
+    root_full_session(&e).await;
+    assert_eq!(sign_ins(), [2, 1, 0]);
+
+    let who = with(&r.cookie().unwrap(), &r.csrf());
+    let users = call(&e, "GET", "/v1/iam/users", json!({}), who).await;
+    assert_eq!(users.status, StatusCode::FORBIDDEN);
+    assert_eq!((denied("s3"), denied("iam")), (0, 1));
+    let c = key(&e.state, "ann", None).await;
+    assert_eq!(c.get("/bkt").await.status, StatusCode::FORBIDDEN);
+    assert_eq!((denied("s3"), denied("iam")), (1, 1));
+
+    for _ in 0..2 {
+        login(&e, "ann", "wrong").await;
+    }
+    assert_eq!(metric(&e, "noglobe_accounts_locked_total"), Some(1));
+    login(&e, "ann", pw).await;
+    assert_eq!(sign_ins(), [2, 3, 1]);
 }

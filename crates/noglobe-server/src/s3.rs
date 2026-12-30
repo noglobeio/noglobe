@@ -413,6 +413,7 @@ impl Call {
         if self.may(bucket, action, arn).await? {
             return Ok(());
         }
+        self.state.metrics.denied(crate::metrics::Service::S3);
         tracing::info!(target: "audit", event = "s3.denied", user = %self.user.name, action, resource = arn, ip = ?self.trace.ip, request_id = self.trace.id);
         Err(Code::AccessDenied.into())
     }

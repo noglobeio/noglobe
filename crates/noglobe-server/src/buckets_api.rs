@@ -121,6 +121,7 @@ impl Call {
         if self.may(b, action, arn).await? {
             return Ok(());
         }
+        self.state.metrics.denied(crate::metrics::Service::S3);
         tracing::info!(target: "audit", event = "s3.denied", user = %self.who.user.name, action, resource = arn, ip = ?self.ip, via = "console");
         Err(ApiError::forbidden(format!(
             "s3:{action} is not allowed on {arn}"
