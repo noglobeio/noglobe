@@ -12,7 +12,7 @@ set -eo pipefail
 cd "$(dirname "$0")"
 CPUS=${CPUS:-0-3} LOAD_CPUS=${LOAD_CPUS:-4-7} MEMORY=${MEMORY:-4g}
 export ACCESS_KEY=GK0123456789ab0123456789ab
-export SECRET_KEY=$(printf 'b%.0s' $(seq 64))
+SECRET_KEY=$(printf 'b%.0s' $(seq 64)); export SECRET_KEY
 mkdir -p results tmp
 docker network inspect bench > /dev/null 2>&1 || docker network create bench > /dev/null
 
@@ -57,7 +57,7 @@ T
       OPTS=(-e "MINIO_ROOT_USER=$ACCESS_KEY" -e "MINIO_ROOT_PASSWORD=$SECRET_KEY")
       server "$1" "${MINIO_IMAGE:-cgr.dev/chainguard/minio:latest}" server /data ;;
     seaweedfs)
-      echo '{"identities":[{"name":"bench","credentials":[{"accessKey":"'$ACCESS_KEY'","secretKey":"'$SECRET_KEY'"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' > tmp/weed.json
+      echo '{"identities":[{"name":"bench","credentials":[{"accessKey":"'$ACCESS_KEY'","secretKey":"'"$SECRET_KEY"'"}],"actions":["Admin","Read","Write","List","Tagging"]}]}' > tmp/weed.json
       OPTS=(-v "$PWD/tmp/weed.json:/s3.json:ro")
       server "$1" "${SEAWEEDFS_IMAGE:-chrislusf/seaweedfs:4.56}" server -dir=/data -s3 -s3.port=9000 -s3.config=/s3.json -volume.max=100
       if [ "$1" = seaweedfs-fsync ]; then

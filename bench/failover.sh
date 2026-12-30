@@ -1,9 +1,11 @@
 #!/bin/bash
 # failover.sh <image> "<nodes>": kill these nodes, one after the other, while
 # clients read and write; shows the longest wait. Node 1 is the first leader.
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit
 export NOGLOBE_IMAGE=${1:-noglobe:dev}; V=${2:-1 3}
 set --
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=cluster.sh
 . ./cluster.sh
 start_cluster noglobe > /dev/null || exit 1
 set +e
