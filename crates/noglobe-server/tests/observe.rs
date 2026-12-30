@@ -13,6 +13,7 @@ use common::client::*;
 use common::*;
 use http_body_util::BodyExt;
 use noglobe_iam::model::Target;
+use noglobe_iam::token::new_secret_key;
 use noglobe_meta::iam::IamCommand;
 use noglobe_server::metrics::ClusterGauges;
 use noglobe_server::s3;
@@ -136,7 +137,7 @@ async fn a_refused_request_can_be_traced_to_its_client() {
     let e = env_s3("127.0.0.1:0", proxies, "", true).await;
     let root = key(&e.state, "root", None).await;
     root.put("/bkt", b"").await;
-    create_user(&e, "ann", "a long enough password", None).await;
+    create_user(&e, "ann", &new_secret_key(), None).await;
     let ann = key(&e.state, "ann", None).await;
     let address = ann.presign("GET", "/bkt/k", 60, "");
 
@@ -204,9 +205,9 @@ async fn the_access_log_has_one_line_for_each_request_and_no_secrets() {
     );
     assert_eq!(log.of("access").len(), 4);
     let lines: String = log.of("access").iter().map(Value::to_string).collect();
-    for secret in [signature, "Signature", "AWS4-HMAC"] {
-        assert!(!lines.contains(secret), "{secret} in {lines}");
-    }
+    let secrets = [signature, "Signature", "AWS4-HMAC"];
+    let leaked = secrets.iter().position(|s| lines.contains(s));
+    assert_eq!(leaked, None, "which of them is in the log");
 }
 
 #[tokio::test]
@@ -238,8 +239,8 @@ async fn the_access_log_is_off_by_default() {
 async fn sign_ins_and_refusals_are_counted() {
     let limits = "[auth]\nip_threshold = 1000\nlockout_threshold = 2\n";
     let e = env_with(limits, true).await;
-    let pw = "a long enough password";
-    create_user(&e, "ann", pw, None).await;
+    let pw = new_secret_key();
+    create_user(&e, "ann", &pw, None).await;
     let doc = r#"{"Version":"2012-10-17","Statement":[{"Effect":"Allow","Action":"console:Login","Resource":"*"}]}"#;
     let put = IamCommand::PutPolicy {
         name: "login".into(),
@@ -270,7 +271,7 @@ async fn sign_ins_and_refusals_are_counted() {
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(sign_ins(), [0, 1, 0]);
-    let r = login(&e, "ann", pw).await;
+    let r = login(&e, "ann", &pw).await;
     assert_eq!(r.status, StatusCode::OK, "{:?}", r.json);
     assert_eq!(sign_ins(), [1, 1, 0]);
 
@@ -290,6 +291,6 @@ async fn sign_ins_and_refusals_are_counted() {
         login(&e, "ann", "wrong").await;
     }
     assert_eq!(metric(&e, "noglobe_accounts_locked_total"), Some(1));
-    login(&e, "ann", pw).await;
+    login(&e, "ann", &pw).await;
     assert_eq!(sign_ins(), [2, 3, 1]);
 }
