@@ -63,14 +63,15 @@ struct Certificate {
     end: CertificateEnd,
 }
 
-/// When the certificate that is served now ends, in seconds since 1970.
+/// When the certificate that is served now ends, in seconds since 1970; 0 if
+/// that cannot be read.
 #[derive(Debug, Clone, Default)]
 pub struct CertificateEnd(Arc<AtomicI64>);
 
 impl CertificateEnd {
     #[must_use]
-    pub fn get(&self) -> i64 {
-        self.0.load(Ordering::Relaxed)
+    pub fn get(&self) -> Option<i64> {
+        Some(self.0.load(Ordering::Relaxed)).filter(|t| *t != 0)
     }
 }
 
@@ -90,9 +91,14 @@ impl Certificate {
     /// The pair, and when its own certificate ends, the first of the chain.
     fn read(cert: &Path, key: &Path) -> anyhow::Result<(Arc<CertifiedKey>, i64)> {
         let chain = load_certs(cert)?;
-        let end = x509_parser::parse_x509_certificate(&chain[0])
-            .map(|(_, c)| c.validity().not_after.timestamp())
-            .with_context(|| format!("reading the certificate in {}", cert.display()))?;
+        // Only a metric: a date that cannot be read must not stop the server.
+        let end = match x509_parser::parse_x509_certificate(&chain[0]) {
+            Ok((_, c)) => c.validity().not_after.timestamp(),
+            Err(e) => {
+                tracing::warn!(file = %cert.display(), "cannot read when the TLS certificate ends: {e}");
+                0
+            }
+        };
         let ck = CertifiedKey::from_der(chain, load_key(key)?, &provider())
             .with_context(|| format!("{} and {}", cert.display(), key.display()))?;
         Ok((Arc::new(ck), end))
@@ -307,16 +313,16 @@ mod tests {
         renew(&cert, &key, 2030);
         let c = Certificate::open(&cert, &key).unwrap();
         let end = c.end.clone();
-        assert_eq!(end.get(), 1_893_456_000);
+        assert_eq!(end.get(), Some(1_893_456_000));
 
         let mut seen = None;
         renew(&cert, &key, 2031);
         c.refresh(&mut seen);
-        assert_eq!(end.get(), 1_924_992_000);
+        assert_eq!(end.get(), Some(1_924_992_000));
 
         // What cannot be used is not served, so its end does not count.
         std::fs::write(&key, "nonsense").unwrap();
         c.refresh(&mut seen);
-        assert_eq!(end.get(), 1_924_992_000);
+        assert_eq!(end.get(), Some(1_924_992_000));
     }
 }

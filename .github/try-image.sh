@@ -10,5 +10,5 @@ docker run -d --name $id --init -p 127.0.0.1::9000 -v $id-config:/etc/noglobe:ro
 at=http://$(docker port $id 9000/tcp | head -n 1)
 for _ in $(seq 30); do curl -fsS -o /dev/null "$at/_noglobe/health/ready" 2> /dev/null && break; sleep 1; done
 curl -fsS -o /dev/null "$at/_noglobe/health/ready"
-curl -fsS "$at/_noglobe/console/" | grep -q '<title>'
+grep -q '<title>' <<< "$(curl -fsS "$at/_noglobe/console/")"
 echo "$image: starts, ready, console"
