@@ -49,6 +49,9 @@ enum Command {
     ///
     /// For bash, add this line to ~/.bashrc: source <(noglobe completions bash)
     Completions { shell: Shell },
+    /// Write the manual pages into DIR; packaging/build.sh does this.
+    #[command(hide = true)]
+    Man { dir: PathBuf },
 }
 
 #[derive(Debug, Clone, Copy, ValueEnum)]
@@ -218,6 +221,12 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             let mut script = Vec::new();
             clap_complete::generate(shell, &mut Cli::command(), "noglobe", &mut script);
             std::io::Write::write_all(&mut std::io::stdout(), &script)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Man { dir } => {
+            std::fs::create_dir_all(&dir)?;
+            clap_mangen::generate_to(Cli::command(), &dir)
+                .with_context(|| format!("writing manual pages to {}", dir.display()))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Setup(a) => {

@@ -33,6 +33,23 @@ fn completions_for_each_shell() {
 }
 
 #[test]
+fn manual_pages_for_every_command() {
+    let d = tempfile::tempdir().unwrap();
+    let out = noglobe().arg("man").arg(d.path()).output().unwrap();
+    assert!(out.status.success());
+    let page = |name: &str| {
+        let text = std::fs::read_to_string(d.path().join(name)).unwrap();
+        text.replace("\\-", "-")
+    };
+    assert!(page("noglobe.1").contains(".TH noglobe 1"));
+    assert!(page("noglobe-setup.1").contains("--without-tls"));
+    assert!(page("noglobe-admin-bootstrap.1").contains("--generate-password"));
+    // The command that makes them is of no use to anybody else.
+    assert!(!page("noglobe.1").contains("noglobe-man"));
+    assert!(!d.path().join("noglobe-man.1").exists());
+}
+
+#[test]
 fn format_requires_confirm() {
     let d = tempfile::tempdir().unwrap();
     let out = noglobe()

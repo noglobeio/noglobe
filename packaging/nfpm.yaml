@@ -21,6 +21,10 @@ contents:
     expand: true
     dst: /usr/bin/noglobe
     file_info: { mode: 0755 }
+  - src: ${MAN}/*.1.gz
+    expand: true
+    dst: /usr/share/man/man1/
+    file_info: { mode: 0644 }
   - src: packaging/noglobed.service
     dst: /usr/lib/systemd/system/noglobed.service
     file_info: { mode: 0644 }

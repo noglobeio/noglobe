@@ -92,6 +92,7 @@ thiserror = "2"
 anyhow = "1"
 clap = { version = "4.6", features = ["derive", "env"] }
 clap_complete = "4.6"
+clap_mangen = "0.3"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter", "json", "fmt"] }
 prometheus-client = "0.26"
