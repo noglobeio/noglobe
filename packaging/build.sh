@@ -56,7 +56,9 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/$out:/out" -v noglobe-release:/target
     cargo build --release --locked --target "$t" -p noglobe-cli
     rm -rf /out/man
     "/target/$t/release/noglobe" man /out/man
-    gzip -9n /out/man/*.1' build "${archs[@]}"
+    gzip -9n /out/man/*.1
+    # noglobe makes files for itself only; what follows does not run as root.
+    chmod -R a+rX /out/man' build "${archs[@]}"
 
 # The licences of everything inside.
 docker run --rm -v "$PWD:/src:ro" -v "$PWD/$out:/out" -v noglobe-release:/target:ro \
