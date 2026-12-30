@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { iam, type Provider, type ProviderInput, type ProviderTest } from "../../api";
-import { dateTime, relative } from "../../format";
+import { dateTime, plural, relative } from "../../format";
 import { useAction, useData } from "../../hooks";
 import { Icon } from "../../icons";
 import { navigate } from "../../router";
@@ -141,7 +141,7 @@ function Editor({ old, base, groups, onSaved }: { old: Provider | null; base: st
         icon={<Icon.IdentityProviders />}
         title={old?.display_name ?? "New provider"}
         badges={old ? <ProviderStatus p={old} /> : undefined}
-        meta={old ? `${old.user_count} user(s) · changed ${relative(old.updated_at)}` : "OpenID Connect: Keycloak, Entra ID, Okta, Google Workspace and others"}
+        meta={old ? `${plural(old.user_count, "user")} · changed ${relative(old.updated_at)}` : "OpenID Connect: Keycloak, Entra ID, Okta, Google Workspace and others"}
         actions={
           <>
             {old ? (
@@ -184,7 +184,7 @@ function Editor({ old, base, groups, onSaved }: { old: Provider | null; base: st
             {test.error ? <Alert>{test.error}</Alert> : null}
             {tested ? (
               <Alert tone="success">
-                The provider answers. {tested.signing_keys} signing key(s), {tested.signing_algorithms.join(", ") || "algorithms not listed"}.
+                The provider answers. {plural(tested.signing_keys, "signing key")}, {tested.signing_algorithms.join(", ") || "algorithms not listed"}.
               </Alert>
             ) : null}
             <Field label="Client ID" required className="mono" autoComplete="off" value={v.client_id} onChange={(e) => set({ client_id: e.target.value.trim() })} />
@@ -257,7 +257,7 @@ function Editor({ old, base, groups, onSaved }: { old: Provider | null; base: st
           onClose={() => (setDeleting(false), del.setError(null))}
           onConfirm={() => void del.run(() => iam.deleteProvider(old.id)).then((ok) => ok && navigate(LIST))}
         >
-          {old.user_count} user(s) are signed out and can no longer sign in this way. Their accounts and access keys stay.
+          {plural(old.user_count, "user is", "users are")} signed out and can no longer sign in this way. Accounts and access keys stay.
         </ConfirmDialog>
       ) : null}
     </>

@@ -35,6 +35,9 @@ export function bytes(n: number): string {
 
 export const count = (n: number) => n.toLocaleString();
 
+/** "1 member", "2 members". */
+export const plural = (n: number, one: string, many = `${one}s`) => `${count(n)} ${n === 1 ? one : many}`;
+
 /** Strong random password from the browser CSPRNG (5 groups of 5, ~143 bits). */
 export function generatePassword(): string {
   const alphabet = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789";
