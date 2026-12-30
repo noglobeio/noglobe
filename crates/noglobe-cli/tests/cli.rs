@@ -16,6 +16,23 @@ fn version() {
 }
 
 #[test]
+fn completions_for_each_shell() {
+    for (shell, begins) in [
+        ("bash", "_noglobe()"),
+        ("zsh", "#compdef noglobe"),
+        ("fish", "# Print an optspec"),
+    ] {
+        let out = noglobe().args(["completions", shell]).output().unwrap();
+        assert!(out.status.success(), "{shell}");
+        let script = String::from_utf8(out.stdout).unwrap();
+        assert!(script.starts_with(begins), "{shell}: {script:.80}");
+        assert!(script.contains("bootstrap"), "{shell}");
+    }
+    let out = noglobe().args(["completions", "tcsh"]).output().unwrap();
+    assert!(!out.status.success());
+}
+
+#[test]
 fn format_requires_confirm() {
     let d = tempfile::tempdir().unwrap();
     let out = noglobe()
