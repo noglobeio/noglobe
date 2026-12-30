@@ -16,8 +16,6 @@ cd "$(dirname "$0")" || exit
 export LIB=1
 # shellcheck source-path=SCRIPTDIR
 # shellcheck source=run.sh
-# shellcheck source-path=SCRIPTDIR
-# shellcheck source=run.sh
 . ./run.sh
 trap clean_all EXIT
 NODES=n1:9000,n2:9000,n3:9000,n4:9000

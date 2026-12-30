@@ -26,6 +26,10 @@ one() { # LIBRARY; stops at the first error
 }
 for library in clients/*/; do
   library=$(basename "$library")
-  echo "::group::$library"; if ! one "$library"; then bad=1; echo "::error::$library: see above"; fi; echo "::endgroup::"
+  echo "::group::$library"; (one "$library")
+  # $? is the subshell status; one() runs in a subshell so its cd and exit stay contained.
+  # shellcheck disable=SC2181
+  [ $? = 0 ] || { bad=1; echo "::error::$library: see above"; }
+  echo "::endgroup::"
 done
 rm -rf "$work"; exit $bad
