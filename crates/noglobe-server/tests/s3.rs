@@ -1013,6 +1013,66 @@ async fn browser_post_upload() {
     assert_eq!(resp.status, StatusCode::FORBIDDEN, "{}", resp.text());
 }
 
+/// A signed form with one file, for a policy that allows 5 to 10 bytes.
+async fn post_file(e: &Env, c: &Client, key: &str, file: &str) -> R {
+    let (region, date) = ("us-east-1", "20260101");
+    let policy = r#"{"expiration":"2099-01-01T00:00:00Z","conditions":[{"bucket":"bkt"},["starts-with","$key",""],["content-length-range",5,10]]}"#;
+    let policy = data_encoding::BASE64.encode(policy.as_bytes());
+    let mut k = mac(format!("AWS4{}", c.secret).as_bytes(), date);
+    for part in [region, "s3", "aws4_request"] {
+        k = mac(&k, part);
+    }
+    let credential = format!("{}/{date}/{region}/s3/aws4_request", c.id);
+    let mut body = String::new();
+    for (name, value) in [
+        ("key", key),
+        ("x-amz-credential", &credential),
+        ("policy", &policy),
+        ("x-amz-signature", &hex(&mac(&k, &policy))),
+        ("file\"; filename=\"f", file),
+    ] {
+        body.push_str(&format!(
+            "--XX\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n"
+        ));
+    }
+    body.push_str("--XX--\r\n");
+    let headers = vec![(
+        "content-type".to_string(),
+        "multipart/form-data; boundary=XX".to_string(),
+    )];
+    raw(&e.state, "POST", "/bkt", &headers, Body::from(body)).await
+}
+
+#[tokio::test]
+async fn browser_post_upload_says_if_a_file_is_too_small_or_too_large() {
+    let e = env().await;
+    let c = root(&e).await;
+    // Streamed first, then buffered, as encryption needs it.
+    for encrypted in [false, true] {
+        if encrypted {
+            let doc = "<ServerSideEncryptionConfiguration><Rule><ApplyServerSideEncryptionByDefault><SSEAlgorithm>AES256</SSEAlgorithm></ApplyServerSideEncryptionByDefault></Rule></ServerSideEncryptionConfiguration>";
+            let r = c.send("PUT", "/bkt?encryption", &[], doc.as_bytes()).await;
+            assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+        }
+        for (file, code) in [
+            ("", "EntityTooSmall"),
+            ("1234", "EntityTooSmall"),
+            ("12345678901", "EntityTooLarge"),
+        ] {
+            let r = post_file(&e, &c, "refused", file).await;
+            assert_eq!(r.status, StatusCode::BAD_REQUEST, "{}", r.text());
+            assert_eq!(r.code(), code, "{encrypted} {file:?}");
+            assert!(!r.text().contains("part"), "{}", r.text());
+            assert_eq!(c.get("/bkt/refused").await.code(), "NoSuchKey");
+        }
+        for file in ["12345", "1234567890"] {
+            let r = post_file(&e, &c, "taken", file).await;
+            assert_eq!(r.status, StatusCode::NO_CONTENT, "{}", r.text());
+            assert_eq!(c.get("/bkt/taken").await.body, file.as_bytes());
+        }
+    }
+}
+
 #[tokio::test]
 async fn object_attributes() {
     let e = env().await;

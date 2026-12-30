@@ -211,10 +211,7 @@ pub(super) async fn handle(
             buf.extend_from_slice(&chunk);
         }
         if (buf.len() as u64) < min_size {
-            return Err(Failure::new(
-                Code::EntityTooLarge,
-                "the file is smaller than the policy allows",
-            ));
+            return Err(post_policy::too_small());
         }
         let size = buf.len() as u64;
         let payload = Payload::new(Body::from(buf), None, size, verifier);
@@ -231,7 +228,8 @@ pub(super) async fn handle(
         let stream = futures_util::stream::unfold(data_rx, |mut rx| async move {
             rx.recv().await.map(|part| (part, rx))
         });
-        let payload = Payload::streaming(Body::from_stream(stream), CHUNK_HINT, max_size, verifier);
+        let range = (min_size, max_size);
+        let payload = Payload::streaming(Body::from_stream(stream), CHUNK_HINT, range, verifier);
         objects::put(
             state.clone(),
             rec,
