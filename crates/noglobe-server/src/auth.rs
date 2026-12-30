@@ -40,6 +40,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tokio::sync::{OnceCell, Semaphore};
 
+use crate::metrics::{Service, SignIn};
 use crate::state::AppState;
 
 pub const SESSION_COOKIE: &str = "__Host-noglobe_session";
@@ -585,18 +586,21 @@ pub(crate) async fn authorize_admin(
     let mfa = session_has_mfa(&a.session, &a.user);
     let ctx = request_context(state, &a.user.name, ip, mfa);
     if a.key.is_some() && a.key_policy().is_none() {
+        state.metrics.denied(Service::Iam);
         tracing::info!(target: "audit", event = "iam.denied", reason = "key", user = %a.user.name, action, resource);
         return Err(ApiError::forbidden(
             "this access key is for files; administration needs one with a policy that names iam: or admin: actions",
         ));
     }
     if !allowed(state, &a.user, a.key_policy(), action, resource, &ctx).await? {
+        state.metrics.denied(Service::Iam);
         tracing::info!(target: "audit", event = "iam.denied", user = %a.user.name, action, resource);
         return Err(ApiError::forbidden(format!(
             "{action} is not allowed on {resource}"
         )));
     }
     if !mfa && a.key.is_none() && !state.config.auth.trial {
+        state.metrics.denied(Service::Iam);
         tracing::info!(target: "audit", event = "iam.denied", reason = "mfa", user = %a.user.name, action, resource);
         return Err(ApiError::new(
             StatusCode::FORBIDDEN,
@@ -1218,11 +1222,13 @@ async fn login(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
         if exists {
             record_failure(&state, &b.user, now).await?;
         }
+        state.metrics.sign_in(SignIn::Failure);
         tracing::info!(target: "audit", event = "auth.login.failure", user = %b.user, ip = ?ip);
         return Err(ApiError::invalid_credentials());
     };
     if user.locked_until.is_some_and(|t| t > now) {
         ip_failure(&state, ip, now.0);
+        state.metrics.sign_in(SignIn::Locked);
         tracing::warn!(target: "audit", event = "auth.login.locked", user = %user.name, ip = ?ip);
         return Err(ApiError::invalid_credentials());
     }
@@ -1237,6 +1243,7 @@ async fn login(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
     )
     .await?
     {
+        state.metrics.sign_in(SignIn::Failure);
         tracing::info!(target: "audit", event = "auth.login.denied", user = %user.name, ip = ?ip);
         return Err(ApiError::forbidden(
             "console access is not allowed for this user",
@@ -1270,6 +1277,9 @@ pub(crate) async fn begin_session(
     } else {
         "ok"
     };
+    if status == "ok" {
+        state.metrics.sign_in(SignIn::Success);
+    }
     let body = json!({ "status": status });
     issue_session(state, user, status == "ok", ip, headers, body).await
 }
@@ -1292,6 +1302,7 @@ async fn record_failure(state: &AppState, user: &str, now: Timestamp) -> ApiResu
         locked_until: Some(_),
     }) = out
     {
+        state.metrics.accounts_locked.inc();
         tracing::warn!(target: "audit", event = "auth.account.locked", user = %user);
     }
     Ok(())
@@ -1369,6 +1380,7 @@ async fn mfa(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
     if !ok {
         ip_failure(&state, ip, now.0);
         record_failure(&state, &a.user.name, now).await?;
+        state.metrics.sign_in(SignIn::Failure);
         tracing::info!(target: "audit", event = "auth.mfa.failure", user = %a.user.name, ip = ?ip);
         return Err(ApiError::invalid_credentials());
     }
@@ -1381,6 +1393,7 @@ async fn mfa(State(state): State<Arc<AppState>>, req: Request) -> ApiResult {
     )
     .await?
     .ok();
+    state.metrics.sign_in(SignIn::Success);
     tracing::info!(target: "audit", event = "auth.login.success", user = %a.user.name, ip = ?ip, recovery = b.recovery_code.is_some());
     issue_session(&state, &a.user, true, ip, &headers, json!({"status": "ok"})).await
 }
@@ -1513,6 +1526,10 @@ async fn enroll_finish(State(state): State<Arc<AppState>>, req: Request) -> ApiR
     )
     .await?
     .map_err(|e| ApiError::new(StatusCode::CONFLICT, "MfaAlreadyEnrolled", e.to_string()))?;
+    if !a.session.mfa_satisfied {
+        // The second factor was the last step of a sign-in.
+        state.metrics.sign_in(SignIn::Success);
+    }
     tracing::info!(target: "audit", event = "auth.mfa.enrolled", user = %a.user.name, ip = ?ip);
     // Every earlier session was opened without the second factor.
     iam(

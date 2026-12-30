@@ -20,6 +20,8 @@ pub struct AppState {
     /// Free space on the disks of this node.
     pub space: Arc<crate::space::Meter>,
     pub metrics: Metrics,
+    /// None without TLS.
+    pub certificate: Option<crate::net::CertificateEnd>,
     /// True while the server accepts traffic; cleared when draining.
     pub ready: AtomicBool,
     /// Standalone metadata group (ADR-014 P1).
@@ -155,6 +157,7 @@ impl AppState {
             lost_disks: std::sync::RwLock::default(),
             space,
             metrics,
+            certificate: None,
             ready: AtomicBool::new(false),
             meta,
             identity,

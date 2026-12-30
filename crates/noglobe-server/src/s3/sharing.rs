@@ -21,6 +21,7 @@ use noglobe_s3::uri::{self, Query, Target};
 use noglobe_s3::{Code, S3Error as Failure};
 use serde::{Deserialize, Serialize};
 
+use super::trace::Trace;
 use super::versions::require_same_version;
 use super::{Call, Outcome, UNSUPPORTED, commit, internal, meta_error};
 use crate::state::AppState;
@@ -282,7 +283,7 @@ pub(super) async fn visitor(
     target: &Uri,
     headers: HeaderMap,
     query: Query,
-    ip: Option<IpAddr>,
+    (ip, trace): (Option<IpAddr>, &Arc<Trace>),
 ) -> Outcome<Call> {
     let refused = || Failure::new(Code::AccessDenied, "this address is not public");
     let asks = |q: &str| UNSUPPORTED.contains(&q) || OTHER.contains(&q) || q.starts_with("X-Amz-");
@@ -333,6 +334,7 @@ pub(super) async fn visitor(
         user,
         session_policy: None,
         private: super::is_private(state, ip),
+        trace: trace.clone(),
         headers,
         query,
         signed: Signed::Unsigned,

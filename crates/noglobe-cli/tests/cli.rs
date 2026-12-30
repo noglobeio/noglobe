@@ -16,6 +16,40 @@ fn version() {
 }
 
 #[test]
+fn completions_for_each_shell() {
+    for (shell, begins) in [
+        ("bash", "_noglobe()"),
+        ("zsh", "#compdef noglobe"),
+        ("fish", "# Print an optspec"),
+    ] {
+        let out = noglobe().args(["completions", shell]).output().unwrap();
+        assert!(out.status.success(), "{shell}");
+        let script = String::from_utf8(out.stdout).unwrap();
+        assert!(script.starts_with(begins), "{shell}: {script:.80}");
+        assert!(script.contains("bootstrap"), "{shell}");
+    }
+    let out = noglobe().args(["completions", "tcsh"]).output().unwrap();
+    assert!(!out.status.success());
+}
+
+#[test]
+fn manual_pages_for_every_command() {
+    let d = tempfile::tempdir().unwrap();
+    let out = noglobe().arg("man").arg(d.path()).output().unwrap();
+    assert!(out.status.success());
+    let page = |name: &str| {
+        let text = std::fs::read_to_string(d.path().join(name)).unwrap();
+        text.replace("\\-", "-")
+    };
+    assert!(page("noglobe.1").contains(".TH noglobe 1"));
+    assert!(page("noglobe-setup.1").contains("--without-tls"));
+    assert!(page("noglobe-admin-bootstrap.1").contains("--generate-password"));
+    // The command that makes them is of no use to anybody else.
+    assert!(!page("noglobe.1").contains("noglobe-man"));
+    assert!(!d.path().join("noglobe-man.1").exists());
+}
+
+#[test]
 fn format_requires_confirm() {
     let d = tempfile::tempdir().unwrap();
     let out = noglobe()

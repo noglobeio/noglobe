@@ -271,10 +271,51 @@ rclone sync old:photos noglobe:photos --progress
 rclone check old:photos noglobe:photos
 ```
 
+### restic
+
+Encrypted backups into the bucket `backup`. In the console, make the bucket, and an access key with
+this policy, so that whoever finds the key reaches nothing else:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+      "Resource": "arn:noglobe:s3:::backup"
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject"],
+      "Resource": "arn:noglobe:s3:::backup/*"
+    }
+  ]
+}
+```
+
+```sh
+export AWS_ACCESS_KEY_ID=NK...
+export AWS_SECRET_ACCESS_KEY=...
+export AWS_DEFAULT_REGION=us-east-1
+export RESTIC_REPOSITORY=s3:https://storage.example.com/backup/laptop
+export RESTIC_PASSWORD_FILE=~/.restic-password     # without it the backup cannot be read
+
+restic init                                        # once
+restic backup ~/Documents
+restic snapshots
+restic check
+restic restore latest --target /tmp/restored
+restic forget --keep-daily 7 --keep-weekly 4 --prune
+```
+
+Try a restore before you need one, and keep the password somewhere else than on this computer.
+
 ## What has been tested
 
 The AWS CLI, boto3, the AWS SDKs for JavaScript and Go, and rclone were run with the
 settings above against a real server: buckets, small and multipart uploads, ranges,
 copies, listings, batch deletes and awkward key names, and where the tool has them
 presigned addresses and conditional writes. The settings for Rust follow the
-documentation of its SDK and have not been run by us yet.
+documentation of its SDK and have not been run by us yet. All commands for restic were
+run with restic 0.18.0 and this policy, a restore included.

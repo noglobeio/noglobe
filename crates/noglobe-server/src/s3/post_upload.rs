@@ -21,6 +21,7 @@ use noglobe_s3::uri::Query;
 use noglobe_s3::{Code, S3Error as Failure, post_policy};
 
 use super::sharing::By;
+use super::trace::Trace;
 use super::{Call, Outcome, xml_response};
 use crate::objects::{self, Payload, Source, Verifier, internal, meta_error};
 use crate::state::AppState;
@@ -40,6 +41,7 @@ pub(super) async fn handle(
     headers: HeaderMap,
     body: Body,
     ip: Option<IpAddr>,
+    trace: &Arc<Trace>,
 ) -> Outcome {
     let malformed = || Failure::from(Code::MalformedPOSTRequest);
     let folder = super::hosts::address(&state.config.s3.domains, &headers, &bucket, "");
@@ -156,6 +158,7 @@ pub(super) async fn handle(
     )
     .map_err(internal)?;
     sigv4::verify_post_policy(&plain, &date, &region, policy_b64, signature)?;
+    trace.signed_by(&user.name, &key_rec.access_key_id);
     let policy_json = data_encoding::BASE64
         .decode(policy_b64.as_bytes())
         .map_err(|_| malformed())?;
@@ -187,6 +190,7 @@ pub(super) async fn handle(
         signer: None,
         by: By::Signature,
         private: super::is_private(state, ip),
+        trace: trace.clone(),
     };
     let rec = c.on_object(&bucket, &okey, "PutObject").await?;
     let mut attributes = c.attributes()?;
@@ -211,10 +215,7 @@ pub(super) async fn handle(
             buf.extend_from_slice(&chunk);
         }
         if (buf.len() as u64) < min_size {
-            return Err(Failure::new(
-                Code::EntityTooLarge,
-                "the file is smaller than the policy allows",
-            ));
+            return Err(post_policy::too_small());
         }
         let size = buf.len() as u64;
         let payload = Payload::new(Body::from(buf), None, size, verifier);
@@ -231,7 +232,8 @@ pub(super) async fn handle(
         let stream = futures_util::stream::unfold(data_rx, |mut rx| async move {
             rx.recv().await.map(|part| (part, rx))
         });
-        let payload = Payload::streaming(Body::from_stream(stream), CHUNK_HINT, max_size, verifier);
+        let range = (min_size, max_size);
+        let payload = Payload::streaming(Body::from_stream(stream), CHUNK_HINT, range, verifier);
         objects::put(
             state.clone(),
             rec,

@@ -6,6 +6,7 @@
 use std::io;
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -59,16 +60,45 @@ struct Certificate {
     cert: PathBuf,
     key: PathBuf,
     current: RwLock<Arc<CertifiedKey>>,
+    end: CertificateEnd,
 }
 
+/// When the certificate that is served now ends, in seconds since 1970.
+#[derive(Debug, Clone, Default)]
+pub struct CertificateEnd(Arc<AtomicI64>);
+
+impl CertificateEnd {
+    #[must_use]
+    pub fn get(&self) -> i64 {
+        self.0.load(Ordering::Relaxed)
+    }
+}
+
+type Stamp = Option<(std::time::SystemTime, std::time::SystemTime)>;
+
 impl Certificate {
-    fn read(cert: &Path, key: &Path) -> anyhow::Result<Arc<CertifiedKey>> {
-        let ck = CertifiedKey::from_der(load_certs(cert)?, load_key(key)?, &provider())
-            .with_context(|| format!("{} and {}", cert.display(), key.display()))?;
-        Ok(Arc::new(ck))
+    fn open(cert: &Path, key: &Path) -> anyhow::Result<Self> {
+        let (current, end) = Self::read(cert, key)?;
+        Ok(Self {
+            cert: cert.to_path_buf(),
+            key: key.to_path_buf(),
+            current: RwLock::new(current),
+            end: CertificateEnd(Arc::new(AtomicI64::new(end))),
+        })
     }
 
-    fn stamp(&self) -> Option<(std::time::SystemTime, std::time::SystemTime)> {
+    /// The pair, and when its own certificate ends, the first of the chain.
+    fn read(cert: &Path, key: &Path) -> anyhow::Result<(Arc<CertifiedKey>, i64)> {
+        let chain = load_certs(cert)?;
+        let end = x509_parser::parse_x509_certificate(&chain[0])
+            .map(|(_, c)| c.validity().not_after.timestamp())
+            .with_context(|| format!("reading the certificate in {}", cert.display()))?;
+        let ck = CertifiedKey::from_der(chain, load_key(key)?, &provider())
+            .with_context(|| format!("{} and {}", cert.display(), key.display()))?;
+        Ok((Arc::new(ck), end))
+    }
+
+    fn stamp(&self) -> Stamp {
         let at = |p: &Path| std::fs::metadata(p).and_then(|m| m.modified()).ok();
         Some((at(&self.cert)?, at(&self.key)?))
     }
@@ -77,21 +107,27 @@ impl Certificate {
         let mut seen = self.stamp();
         loop {
             tokio::time::sleep(CERT_CHECK).await;
-            let now = self.stamp();
-            if now == seen || now.is_none() {
-                continue;
-            }
-            match Self::read(&self.cert, &self.key) {
-                Ok(ck) => {
-                    if let Ok(mut c) = self.current.write() {
-                        *c = ck;
-                    }
-                    seen = now;
-                    tracing::info!(file = %self.cert.display(), "TLS certificate reloaded");
+            self.refresh(&mut seen);
+        }
+    }
+
+    /// Take the files again if they are not those of `seen` any more.
+    fn refresh(&self, seen: &mut Stamp) {
+        let now = self.stamp();
+        if now == *seen || now.is_none() {
+            return;
+        }
+        match Self::read(&self.cert, &self.key) {
+            Ok((ck, end)) => {
+                if let Ok(mut c) = self.current.write() {
+                    *c = ck;
                 }
-                // Perhaps only one file was replaced so far; keep the old pair.
-                Err(e) => tracing::warn!("cannot reload the TLS certificate: {e:#}"),
+                self.end.0.store(end, Ordering::Relaxed);
+                *seen = now;
+                tracing::info!(file = %self.cert.display(), "TLS certificate reloaded");
             }
+            // Perhaps only one file was replaced so far; keep the old pair.
+            Err(e) => tracing::warn!("cannot reload the TLS certificate: {e:#}"),
         }
     }
 }
@@ -104,19 +140,16 @@ impl ResolvesServerCert for Certificate {
 
 /// TLS for a public listener (TLS 1.2 and 1.3; hybrid post-quantum key
 /// exchange with clients that support it).
-pub fn public_tls(cert: &Path, key: &Path) -> anyhow::Result<Arc<ServerConfig>> {
-    let certificate = Arc::new(Certificate {
-        current: RwLock::new(Certificate::read(cert, key)?),
-        cert: cert.to_path_buf(),
-        key: key.to_path_buf(),
-    });
+pub fn public_tls(cert: &Path, key: &Path) -> anyhow::Result<(Arc<ServerConfig>, CertificateEnd)> {
+    let certificate = Arc::new(Certificate::open(cert, key)?);
+    let end = certificate.end.clone();
     tokio::spawn(certificate.clone().watch());
     let mut c = ServerConfig::builder_with_provider(provider())
         .with_safe_default_protocol_versions()?
         .with_no_client_auth()
         .with_cert_resolver(certificate);
     c.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
-    Ok(Arc::new(c))
+    Ok((Arc::new(c), end))
 }
 
 /// TLS 1.3 for the cluster listener. Only clients with a certificate from
@@ -251,4 +284,39 @@ pub(crate) fn tune(b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {
         .tcp_keepalive(Duration::from_secs(5))
         .pool_max_idle_per_host(64)
         .pool_idle_timeout(Duration::from_secs(45))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use super::*;
+
+    /// Writes a new pair that ends in the year `end`.
+    fn renew(cert: &Path, key: &Path, end: i32) {
+        let pair = rcgen::KeyPair::generate().unwrap();
+        let mut p = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+        p.not_after = rcgen::date_time_ymd(end, 1, 1);
+        std::fs::write(cert, p.self_signed(&pair).unwrap().pem()).unwrap();
+        std::fs::write(key, pair.serialize_pem()).unwrap();
+    }
+
+    #[test]
+    fn the_end_follows_a_replaced_certificate() {
+        let d = tempfile::tempdir().unwrap();
+        let (cert, key) = (d.path().join("tls.crt"), d.path().join("tls.key"));
+        renew(&cert, &key, 2030);
+        let c = Certificate::open(&cert, &key).unwrap();
+        let end = c.end.clone();
+        assert_eq!(end.get(), 1_893_456_000);
+
+        let mut seen = None;
+        renew(&cert, &key, 2031);
+        c.refresh(&mut seen);
+        assert_eq!(end.get(), 1_924_992_000);
+
+        // What cannot be used is not served, so its end does not count.
+        std::fs::write(&key, "nonsense").unwrap();
+        c.refresh(&mut seen);
+        assert_eq!(end.get(), 1_924_992_000);
+    }
 }

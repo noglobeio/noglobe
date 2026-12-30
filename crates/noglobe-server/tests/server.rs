@@ -49,6 +49,33 @@ async fn body_string(resp: axum::response::Response) -> String {
     .unwrap()
 }
 
+/// What `noglobed` says when it cannot start with this configuration file.
+fn complaint(config: &Path) -> String {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_noglobed"))
+        .arg("--config")
+        .arg(config)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    String::from_utf8(out.stderr).unwrap()
+}
+
+#[test]
+fn points_to_the_setup_only_if_there_is_no_configuration() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("noglobe.toml");
+    let said = complaint(&file);
+    let lines: Vec<_> = said.lines().collect();
+    assert_eq!(lines.len(), 2, "{said}");
+    assert!(lines[0].contains("noglobe.toml"), "{said}");
+    assert!(lines[1].contains("noglobe setup"), "{said}");
+
+    // It exists but is wrong, or cannot be read: a setup would not help.
+    std::fs::write(&file, "nonsense = ").unwrap();
+    assert!(!complaint(&file).contains("noglobe setup"));
+    assert!(!complaint(d.path()).contains("noglobe setup"));
+}
+
 #[test]
 fn refuses_unformatted_disk_and_does_not_format_it() {
     let d = tempfile::tempdir().unwrap();
@@ -255,6 +282,36 @@ async fn http_get(addr: std::net::SocketAddr, path: &str) -> String {
     let mut out = String::new();
     s.read_to_string(&mut out).await.unwrap();
     out
+}
+
+#[tokio::test]
+async fn metrics_say_when_the_certificate_ends() {
+    let d = tempfile::tempdir().unwrap();
+    format_disk(d.path(), ClusterId::generate());
+    let name = "noglobe_tls_certificate_not_after_seconds";
+    let shown = async |config| {
+        let server = Server::bind(config).await.unwrap();
+        let app = admin::router(server.state().clone());
+        let req = Request::get("/metrics").body(Body::empty()).unwrap();
+        body_string(app.oneshot(req).await.unwrap()).await
+    };
+    let plain = shown(config_for(&[d.path()])).await;
+    assert!(!plain.contains(name), "{plain}");
+
+    let d = tempfile::tempdir().unwrap();
+    format_disk(d.path(), ClusterId::generate());
+    let files = tempfile::tempdir().unwrap();
+    let (cert, key) = (files.path().join("crt"), files.path().join("key"));
+    let pair = rcgen::KeyPair::generate().unwrap();
+    let mut p = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+    p.not_after = rcgen::date_time_ymd(2030, 1, 1);
+    std::fs::write(&cert, p.self_signed(&pair).unwrap().pem()).unwrap();
+    std::fs::write(&key, pair.serialize_pem()).unwrap();
+    let mut config = config_for(&[d.path()]);
+    config.s3.tls_cert_file = Some(cert);
+    config.s3.tls_key_file = Some(key);
+    let text = shown(config).await;
+    assert!(text.contains(&format!("\n{name} 1893456000\n")), "{text}");
 }
 
 #[tokio::test]

@@ -50,7 +50,13 @@ docker run --rm -v "$PWD:/src:ro" -v "$PWD/$out:/out" -v noglobe-release:/target
       cargo build --release --locked --target "$t" -p noglobe-server -p noglobe-cli
       cargo metadata --format-version 1 --locked --filter-platform "$t" > "/target/$arch.json"
       install -Dt "/out/linux-$arch" "/target/$t/release/noglobed" "/target/$t/release/noglobe"
-    done' build "${archs[@]}"
+    done
+    # The manual pages, made by the program itself: the one this machine can run.
+    case $own in amd64) t=x86_64-unknown-linux-gnu ;; *) t=aarch64-unknown-linux-gnu ;; esac
+    cargo build --release --locked --target "$t" -p noglobe-cli
+    rm -rf /out/man
+    "/target/$t/release/noglobe" man /out/man
+    gzip -9n /out/man/*.1' build "${archs[@]}"
 
 # The licences of everything inside.
 docker run --rm -v "$PWD:/src:ro" -v "$PWD/$out:/out" -v noglobe-release:/target:ro \
@@ -69,7 +75,7 @@ for arch in "${archs[@]}"; do
   tar -C "$bin" "${plain[@]}" --owner=0 --group=0 -czf "$out/noglobe-$version-linux-$arch.tar.gz" noglobed noglobe noglobed.service \
     LICENSE THIRD-PARTY-LICENSES.txt
   for kind in deb rpm; do
-    docker run --rm -v "$PWD:/src" -w /src -e ARCH="$arch" -e VERSION="$version" -e BIN="$bin" \
+    docker run --rm -v "$PWD:/src" -w /src -e ARCH="$arch" -e VERSION="$version" -e BIN="$bin" -e MAN="$out/man" \
       goreleaser/nfpm:latest package -f packaging/nfpm.yaml -p "$kind" \
       -t "$out/noglobe-$version-linux-$arch.$kind" >/dev/null
   done

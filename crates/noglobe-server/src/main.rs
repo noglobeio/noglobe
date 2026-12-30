@@ -52,6 +52,9 @@ fn main() -> ExitCode {
         Ok(c) => c,
         Err(e) => {
             eprintln!("noglobed: {e}");
+            if e.is_missing() {
+                eprintln!("Run \"noglobe setup\" first: https://noglobe.io/docs/quick-start.html");
+            }
             return ExitCode::from(2);
         }
     };

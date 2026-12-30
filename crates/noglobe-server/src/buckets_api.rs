@@ -69,6 +69,7 @@ pub(crate) struct Call {
     pub who: Authed,
     context: Context,
     pub query: Query,
+    ip: Option<IpAddr>,
 }
 
 impl Call {
@@ -92,6 +93,7 @@ impl Call {
                 query: Query::parse(&query)?,
                 state,
                 who,
+                ip,
             })
         }
     }
@@ -119,7 +121,8 @@ impl Call {
         if self.may(b, action, arn).await? {
             return Ok(());
         }
-        tracing::info!(target: "audit", event = "s3.denied", user = %self.who.user.name, action, resource = arn, via = "console");
+        self.state.metrics.denied(crate::metrics::Service::S3);
+        tracing::info!(target: "audit", event = "s3.denied", user = %self.who.user.name, action, resource = arn, ip = ?self.ip, via = "console");
         Err(ApiError::forbidden(format!(
             "s3:{action} is not allowed on {arn}"
         )))

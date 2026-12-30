@@ -5,7 +5,7 @@ import { ApiError, buckets, errorText, type BucketDetail, type ObjectEntry } fro
 import { bytes, count, dateTime, relative } from "../format";
 import { useAction, useData } from "../hooks";
 import { Icon } from "../icons";
-import { Alert, Art, Badge, Button, Card, Checkbox, ConfirmDialog, DownloadLink, DropZone, Empty, FileButton, KeyValue, LifetimeSelect, Loader, Modal, PathBar, Progress, Segmented, Table, TextButton, Tile, Tiles, Toolbar } from "../ui";
+import { Alert, Art, Badge, Button, Card, Checkbox, ConfirmDialog, DownloadLink, DropZone, Empty, FileButton, KeyValue, LifetimeSelect, Loader, Modal, PathBar, Progress, SearchField, Segmented, Table, TextButton, Tile, Tiles, Toolbar } from "../ui";
 import { FileIcon, ObjectPanel } from "./Preview";
 import { PublishDialog, ShareDialog } from "./Sharing";
 
@@ -17,11 +17,15 @@ const nameOf = (e: Entry, prefix: string) => ("prefix" in e ? e.prefix : e.key).
 
 export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged: () => void }) {
   const [prefix, setPrefix] = useState("");
+  // Beginning of a name in this folder. The server looks for it, because the
+  // list here may be only the first page.
+  const [q, setQ] = useState("");
+  const from = prefix + q;
   // Kept together with its folder: entries of another folder must never be
   // shown (or selected for deletion) under the current path.
   const [listing, setListing] = useState<{ of: string; entries: Entry[] } | null>(null);
   // Folders first; S3 lists them mixed with the objects by name.
-  const entries = useMemo(() => (listing?.of === prefix ? [...listing.entries].sort((a, b) => Number("key" in a) - Number("key" in b)) : null), [listing, prefix]);
+  const entries = useMemo(() => (listing?.of === from ? [...listing.entries].sort((a, b) => Number("key" in a) - Number("key" in b)) : null), [listing, from]);
   const [next, setNext] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [picked, setPicked] = useState<string[]>([]);
@@ -50,13 +54,20 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
   }
   useEffect(() => {
     setPicked([]);
-    void load(prefix);
+    // Not for every letter while somebody types.
+    const t = setTimeout(() => void load(from), q ? 250 : 0);
+    return () => clearTimeout(t);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [name, prefix]);
+  }, [name, from]);
+
+  function openFolder(p: string) {
+    setQ("");
+    setPrefix(p);
+  }
 
   function changed() {
     setPicked([]);
-    void load(prefix);
+    void load(from);
     onChanged();
   }
 
@@ -92,7 +103,7 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
     <DropZone disabled={!can.upload} onFiles={setFiles} hint={`Drop files to upload to ${prefix || name}`}>
       <div className="stack">
         <Toolbar>
-          <PathBar root={name} path={prefix} onOpen={setPrefix} />
+          <PathBar root={name} path={prefix} onOpen={openFolder} />
           <div className="row">
             {folder && "prefix" in folder && bucket.sharing && can.write_policy ? (
               <Button variant="secondary" icon={<Icon.Unlock />} onClick={() => setPublishing(folder.prefix)}>
@@ -125,6 +136,9 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
             ) : null}
           </div>
         </Toolbar>
+        <Toolbar>
+          <SearchField value={q} onChange={setQ} placeholder="Name begins with" />
+        </Toolbar>
         {error ? <Alert>{error}</Alert> : null}
         <Card flush>
           <Loader data={error ? [] : entries} error={null}>
@@ -146,7 +160,7 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
                             icon={"prefix" in e ? <Icon.Folder /> : <FileIcon kind={e.preview} />}
                             selected={can.delete_objects ? picked.includes(id) : undefined}
                             onSelect={(on) => toggle(id, on)}
-                            onOpen={() => ("prefix" in e ? setPrefix(e.prefix) : setOpen(e))}
+                            onOpen={() => ("prefix" in e ? openFolder(e.prefix) : setOpen(e))}
                           />
                         );
                       })}
@@ -162,7 +176,7 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
                         cells: [
                           ...(can.delete_objects ? [<Checkbox hideLabel label={`Select ${label}`} checked={picked.includes(id)} onChange={(on) => toggle(id, on)} />] : []),
                           <div className="row">
-                            <TextButton icon={"prefix" in e ? <Icon.Folder /> : <FileIcon kind={e.preview} />} onClick={() => ("prefix" in e ? setPrefix(e.prefix) : setOpen(e))}>
+                            <TextButton icon={"prefix" in e ? <Icon.Folder /> : <FileIcon kind={e.preview} />} onClick={() => ("prefix" in e ? openFolder(e.prefix) : setOpen(e))}>
                               {label}
                             </TextButton>
                             {e.public ? <Badge tone="warning">Public</Badge> : null}
@@ -189,7 +203,7 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
                   )}
                   {next ? (
                     <div className="load-more">
-                      <Button variant="secondary" size="sm" onClick={() => void load(prefix, next)}>
+                      <Button variant="secondary" size="sm" onClick={() => void load(from, next)}>
                         Load more
                       </Button>
                     </div>
@@ -198,8 +212,8 @@ export function Browser({ bucket, onChanged }: { bucket: BucketDetail; onChanged
               ) : (
                 <div className="empty-art">
                   <Art name="empty-buckets" />
-                  <h2 className="subhead">{prefix ? "This folder is empty" : "This bucket is empty"}</h2>
-                  <p className="muted">{can.upload ? "Drop files here, use the Upload button, or send them with any S3 client." : "Nothing has been stored here yet."}</p>
+                  <h2 className="subhead">{q ? "Nothing here begins like that" : prefix ? "This folder is empty" : "This bucket is empty"}</h2>
+                  <p className="muted">{q ? "Capital and small letters are different. The search looks in this folder only." : can.upload ? "Drop files here, use the Upload button, or send them with any S3 client." : "Nothing has been stored here yet."}</p>
                 </div>
               )
             }

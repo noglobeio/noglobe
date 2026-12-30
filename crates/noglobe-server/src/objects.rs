@@ -405,8 +405,9 @@ pub struct Payload {
     seen: u64,
     pub verifier: Verifier,
     /// Set for an upload whose length is not known up front (a browser POST):
-    /// the stream runs until it ends, refused only if it passes this many bytes.
-    limit: Option<u64>,
+    /// the stream runs until it ends, refused only if it ends before the first
+    /// or passes the second number of bytes.
+    range: Option<(u64, u64)>,
 }
 
 impl Payload {
@@ -417,21 +418,21 @@ impl Payload {
             len,
             seen: 0,
             verifier,
-            limit: None,
+            range: None,
         }
     }
 
     /// A source whose length is not declared. `hint` sizes the storage (use
-    /// `MIN_CHUNK` to keep memory bounded and force chunked storage); `max`
-    /// bounds how much is accepted.
-    pub fn streaming(body: Body, hint: u64, max: u64, verifier: Verifier) -> Self {
+    /// `MIN_CHUNK` to keep memory bounded and force chunked storage); `range`
+    /// is the least and the most that is accepted.
+    pub fn streaming(body: Body, hint: u64, range: (u64, u64), verifier: Verifier) -> Self {
         Self {
             body: body.into_data_stream(),
             decoder: None,
             len: hint,
             seen: 0,
             verifier,
-            limit: Some(max),
+            range: Some(range),
         }
     }
 
@@ -456,8 +457,8 @@ impl Payload {
             None => out.push(frame),
         }
         self.seen += out[start..].iter().map(|b| b.len() as u64).sum::<u64>();
-        match self.limit {
-            Some(max) if self.seen > max => return Err(Code::EntityTooLarge.into()),
+        match self.range {
+            Some((_, max)) if self.seen > max => return Err(Code::EntityTooLarge.into()),
             None if self.seen > self.len => return Err(Code::IncompleteBody.into()),
             _ => {}
         }
@@ -467,8 +468,12 @@ impl Payload {
     fn trailers(&mut self) -> Result<Vec<(String, String)>, S3Error> {
         // A declared-length upload must arrive in full; a streaming one ends
         // when it ends.
-        if self.limit.is_none() && self.seen != self.len {
-            return Err(Code::IncompleteBody.into());
+        match self.range {
+            None if self.seen != self.len => return Err(Code::IncompleteBody.into()),
+            Some((min, _)) if self.seen < min => {
+                return Err(noglobe_s3::post_policy::too_small());
+            }
+            _ => {}
         }
         self.decoder.take().map_or(Ok(Vec::new()), Decoder::finish)
     }
