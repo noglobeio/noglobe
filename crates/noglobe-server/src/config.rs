@@ -279,6 +279,9 @@ pub struct DiskConfig {
 pub struct LogConfig {
     #[serde(default)]
     pub format: LogFormat,
+    /// Write one line for every S3 request, with the target `access`.
+    #[serde(default)]
+    pub access: bool,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -297,6 +300,14 @@ pub enum ConfigError {
     Parse(PathBuf, toml::de::Error),
     #[error("invalid configuration: {0}")]
     Invalid(String),
+}
+
+impl ConfigError {
+    /// There is no such file, so probably nobody has set this server up yet.
+    #[must_use]
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Self::Read(_, e) if e.kind() == std::io::ErrorKind::NotFound)
+    }
 }
 
 impl ClusterConfig {

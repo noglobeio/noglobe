@@ -142,9 +142,12 @@ impl Server {
         let admin = TcpListener::bind(config.admin.listen)
             .await
             .with_context(|| format!("binding admin listener {}", config.admin.listen))?;
-        let tls = match (&config.s3.tls_cert_file, &config.s3.tls_key_file) {
-            (Some(c), Some(k)) => Some(net::public_tls(c, k).context("S3 listener TLS")?),
-            _ => None,
+        let (tls, certificate) = match (&config.s3.tls_cert_file, &config.s3.tls_key_file) {
+            (Some(c), Some(k)) => {
+                let (tls, end) = net::public_tls(c, k).context("S3 listener TLS")?;
+                (Some(tls), Some(end))
+            }
+            _ => (None, None),
         };
         let stores = Arc::new(stores);
         let space = space::Meter::new(stores.len(), config.storage.keep_free_gib);
@@ -164,9 +167,9 @@ impl Server {
                 return Err(e);
             }
         };
-        let state = Arc::new(AppState::with_cluster(
-            config, stores, meta, ident, cluster, space,
-        ));
+        let mut state = AppState::with_cluster(config, stores, meta, ident, cluster, space);
+        state.certificate = certificate;
+        let state = Arc::new(state);
         if tls.is_none() && !state.config.s3.listen.ip().is_loopback() {
             tracing::warn!(
                 "the S3 API is served without TLS on a network address; object data is not encrypted in transit"

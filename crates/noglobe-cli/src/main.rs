@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::Context;
-use clap::{Parser, Subcommand};
+use clap::{CommandFactory, Parser, Subcommand, ValueEnum};
 use noglobe_core::id::ClusterId;
 use noglobe_disk::{FormatOptions, SlotStatus};
 
@@ -45,6 +45,20 @@ enum Command {
     /// Cluster setup.
     #[command(subcommand)]
     Cluster(ClusterCommand),
+    /// Print a script that completes commands and options in your shell.
+    ///
+    /// For bash, add this line to ~/.bashrc: source <(noglobe completions bash)
+    Completions { shell: Shell },
+    /// Write the manual pages into DIR; packaging/build.sh does this.
+    #[command(hide = true)]
+    Man { dir: PathBuf },
+}
+
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum Shell {
+    Bash,
+    Zsh,
+    Fish,
 }
 
 #[derive(Debug, Subcommand)]
@@ -196,6 +210,23 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
     match cli.command {
         Command::Version => {
             println!("noglobe {}", noglobe_core::VERSION);
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Completions { shell } => {
+            let shell = match shell {
+                Shell::Bash => clap_complete::Shell::Bash,
+                Shell::Zsh => clap_complete::Shell::Zsh,
+                Shell::Fish => clap_complete::Shell::Fish,
+            };
+            let mut script = Vec::new();
+            clap_complete::generate(shell, &mut Cli::command(), "noglobe", &mut script);
+            std::io::Write::write_all(&mut std::io::stdout(), &script)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Command::Man { dir } => {
+            std::fs::create_dir_all(&dir)?;
+            clap_mangen::generate_to(Cli::command(), &dir)
+                .with_context(|| format!("writing manual pages to {}", dir.display()))?;
             Ok(ExitCode::SUCCESS)
         }
         Command::Setup(a) => {

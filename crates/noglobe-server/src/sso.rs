@@ -272,6 +272,7 @@ async fn callback(
             } else {
                 "?"
             };
+            state.metrics.sign_in(crate::metrics::SignIn::Failure);
             tracing::info!(target: "audit", event = "auth.sso.failure", provider, reason = e.code, detail = %e.detail, ip = ?ip);
             (format!("/_noglobe/console/?sso_error={}", e.code), None)
         }

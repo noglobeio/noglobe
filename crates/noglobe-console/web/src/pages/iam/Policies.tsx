@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { iam, type PolicyCheck, type PolicyDetail } from "../../api";
-import { dateTime, prettyJson, relative } from "../../format";
+import { dateTime, plural, prettyJson, relative } from "../../format";
 import { useCan } from "../../can";
 import { useAction, useData } from "../../hooks";
 import { Icon } from "../../icons";
@@ -38,7 +38,7 @@ export function Policies() {
                     </Link>
                   </div>,
                   p.builtin ? <Badge tone="info">Built-in</Badge> : <Badge tone="neutral">Custom</Badge>,
-                  p.attached_users + p.attached_groups ? `${p.attached_users} user(s), ${p.attached_groups} group(s)` : <span className="muted">Not attached</span>,
+                  p.attached_users + p.attached_groups ? `${plural(p.attached_users, "user")}, ${plural(p.attached_groups, "group")}` : <span className="muted">Not attached</span>,
                   String(p.versions),
                   p.updated_at ? <span title={dateTime(p.updated_at)}>{relative(p.updated_at)}</span> : "—",
                 ],
@@ -153,7 +153,7 @@ function EditorBody({ policy, onSaved }: { policy: PolicyDetail | null; onSaved:
         icon={<Icon.Policies />}
         title={policy?.name ?? "New policy"}
         badges={policy ? policy.builtin ? <Badge tone="info">Built-in</Badge> : <Badge tone="neutral">Custom</Badge> : null}
-        meta={policy ? `Created ${relative(policy.created_at)} · ${policy.versions.length} version(s)` : "Identity policy in the AWS IAM JSON format"}
+        meta={policy ? `Created ${relative(policy.created_at)} · ${plural(policy.versions.length, "version")}` : "Identity policy in the AWS IAM JSON format"}
         actions={
           policy && !policy.builtin && can("iam:DeletePolicy") ? (
             <Button variant="danger" icon={<Icon.Delete />} onClick={() => setDeleting(true)}>
@@ -303,7 +303,7 @@ function EditorBody({ policy, onSaved }: { policy: PolicyDetail | null; onSaved:
           onClose={() => (setDeleting(false), act.setError(null))}
           onConfirm={() => void act.run(() => iam.deletePolicy(policy.name)).then((ok) => ok && navigate("/iam/policies"))}
         >
-          {attached ? `It is attached to ${attached} user(s)/group(s); detach it first.` : "The policy and its version history are removed permanently."}
+          {attached ? `It is attached to ${plural(attached, "user or group", "users and groups")}; detach it first.` : "The policy and its version history are removed permanently."}
         </ConfirmDialog>
       ) : null}
     </div>

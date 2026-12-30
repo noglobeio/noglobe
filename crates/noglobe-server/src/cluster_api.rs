@@ -90,6 +90,7 @@ pub fn gauges(state: &AppState) -> ClusterGauges {
         scrub_lost: usize::try_from(lost).unwrap_or(usize::MAX),
         scrub_stopped: checks.iter().filter(|(_, p)| p.stopped.is_some()).count(),
         space: state.space.all(&state.stores),
+        certificate_end: state.certificate.as_ref().map(|c| c.get()),
     }
 }
 

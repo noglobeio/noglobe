@@ -2,7 +2,9 @@
 # writes.sh <image> <size> <connections>
 # Which files one node of noglobe writes, in KiB per uploaded object. Slows the
 # server down (every system call is traced), so only the proportions count.
-cd "$(dirname "$0")"; export LIB=1 NOGLOBE_IMAGE=$1
+cd "$(dirname "$0")" || exit; export LIB=1 NOGLOBE_IMAGE=$1
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=run.sh
 . ./run.sh; set +e
 start noglobe
 docker run -d --rm --name ng-strace --privileged --pid=host -v "$PWD/tmp/prof:/out" ng-perf sh -c '

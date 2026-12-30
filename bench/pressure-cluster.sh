@@ -1,8 +1,10 @@
 #!/bin/bash
 # pressure-cluster.sh: many large and very many small uploads to four nodes of
 # noglobe with 1 GiB each; shows memory, restarts and warnings.
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit
 set --
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=cluster.sh
 . ./cluster.sh
 start_cluster noglobe || exit 1
 set +e

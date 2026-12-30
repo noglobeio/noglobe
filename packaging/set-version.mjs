@@ -16,16 +16,27 @@ const places = [
   ["deploy/helm/noglobe/Chart.yaml", chart],
   ...["README.md", "docs/docker-hub.md", ...inDir("docs/wiki", ".md"), ...inDir("deploy/compose", ".yaml"), ...inDir("deploy/kubernetes", ".yaml")].map((f) => [f, named]),
 ];
+// The crates of the workspace are those in Cargo.lock without a source.
+const locked = () => read("Cargo.lock").split("[[package]]").slice(1).filter((p) => !/^source = /m.test(p))
+  .map((p) => ({ name: p.match(/^name = "(.*)"/m)[1], version: p.match(/^version = "(.*)"/m)[1] }));
 const now = read("Cargo.toml").match(crate)[2];
 const want = process.argv[2];
 if (want === "--check") {
   const wrong = places.flatMap(([f, re]) => [...read(f).matchAll(new RegExp(re, "gm"))].filter((m) => m[2] !== now).map((m) => `${f}: ${m[0]}`));
+  wrong.push(...locked().filter((p) => p.version !== now).map((p) => `Cargo.lock: ${p.name} ${p.version}`));
   if (wrong.length) {
     console.log(`::error::These do not name version ${now}; use packaging/set-version.mjs\n${wrong.join("\n")}`);
     process.exit(1);
   }
   console.log(`${now} everywhere`);
 } else if (new RegExp(`^${V}$`).test(want ?? "")) {
+  // Needed at the end. Without it the files would name different versions.
+  try {
+    execFileSync("cargo", ["--version"], { stdio: "ignore" });
+  } catch {
+    console.error("cargo is needed to update Cargo.lock and was not found; nothing was changed");
+    process.exit(1);
+  }
   for (const [f, re] of places) writeFileSync(f, read(f).replace(re, (_, before) => before + want));
   execFileSync("node", ["docs/api/generate.mjs"], { stdio: "inherit" });
   execFileSync("cargo", ["update", "--workspace", "--quiet"], { stdio: "inherit" });

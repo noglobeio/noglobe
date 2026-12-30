@@ -4,8 +4,10 @@
 # Writes tmp/prof/cluster-self.txt and cluster-children.txt; needs the image
 # ng-perf (perf in Debian). DELAY: seconds before it starts; reads begin after
 # their objects are uploaded. See profile.sh for a single node.
-cd "$(dirname "$0")"
+cd "$(dirname "$0")" || exit
 set -- "$1" "$2" "$3"; ARGS=("$@"); set --
+# shellcheck source-path=SCRIPTDIR
+# shellcheck source=cluster.sh
 . ./cluster.sh
 start_cluster noglobe || exit 1
 mkdir -p tmp/prof

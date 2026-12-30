@@ -62,13 +62,15 @@ pub fn check(
                         let max = a.get(2).and_then(Value::as_u64).ok_or_else(malformed)?;
                         // When the size is not known yet (a streaming upload) the
                         // range is enforced as the stream is read instead.
-                        if let Some(size) = file_size
-                            && (size < min || size > max)
-                        {
-                            return Err(S3Error::new(
-                                Code::EntityTooLarge,
-                                "the file size is outside the range the policy allows",
-                            ));
+                        match file_size {
+                            Some(size) if size < min => return Err(too_small()),
+                            Some(size) if size > max => {
+                                return Err(S3Error::new(
+                                    Code::EntityTooLarge,
+                                    "the file is larger than the policy allows",
+                                ));
+                            }
+                            _ => {}
                         }
                     }
                     "eq" | "starts-with" => {
@@ -92,6 +94,16 @@ pub fn check(
         }
     }
     Ok(())
+}
+
+/// The answer to a file below the lower bound of `content-length-range`. The
+/// usual message of the code speaks of parts, which a form does not have.
+#[must_use]
+pub fn too_small() -> S3Error {
+    S3Error::new(
+        Code::EntityTooSmall,
+        "the file is smaller than the policy allows",
+    )
 }
 
 /// The `content-length-range` `(min, max)` of a policy, or the widest range if
@@ -188,6 +200,10 @@ mod tests {
                 .code,
             Code::EntityTooLarge
         );
+        // Too small.
+        let e = check(POLICY.as_bytes(), &good, Some(0), 1_700_000_000).unwrap_err();
+        assert_eq!(e.code, Code::EntityTooSmall);
+        assert!(!e.message.contains("part"), "{}", e.message);
         // Expired.
         assert_eq!(
             check(POLICY.as_bytes(), &good, Some(10), 2_000_000_000)

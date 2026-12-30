@@ -98,6 +98,9 @@ journalctl -u noglobed -f        # its log
 
 Open <http://localhost:9000> and sign in as `root`.
 
+To complete commands with the Tab key, add `source <(noglobe completions bash)` to `~/.bashrc`, or with `zsh` instead of `bash` to the end of `~/.zshrc`, after `compinit`.
+For fish, run `noglobe completions fish > ~/.config/fish/completions/noglobe.fish` once.
+
 ### Ports
 
 | Port | |

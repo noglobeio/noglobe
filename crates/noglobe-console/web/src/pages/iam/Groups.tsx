@@ -1,6 +1,6 @@
 import { useMemo, useState } from "react";
 import { iam, type GroupDetail } from "../../api";
-import { dateTime, relative } from "../../format";
+import { dateTime, plural, relative } from "../../format";
 import { useCan } from "../../can";
 import { useAction, useData } from "../../hooks";
 import { Icon } from "../../icons";
@@ -115,7 +115,7 @@ export function GroupDetailPage({ name }: { name: string }) {
             <EntityHeader
               icon={<Icon.Groups />}
               title={g.name}
-              meta={`Created ${relative(g.created_at)} · ${g.members.length} member(s)`}
+              meta={`Created ${relative(g.created_at)} · ${plural(g.members.length, "member")}`}
               actions={
                 can("iam:DeleteGroup") ? (
                   <Button variant="danger" icon={<Icon.Delete />} onClick={() => setDeleting(true)}>

@@ -1,6 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { iam, type UserDetail as Detail } from "../../api";
-import { dateTime, generatePassword, relative } from "../../format";
+import { dateTime, generatePassword, plural, relative } from "../../format";
 import { useCan } from "../../can";
 import { useAction, useData } from "../../hooks";
 import { Icon } from "../../icons";
@@ -174,7 +174,7 @@ export function UserDetail({ name }: { name: string }) {
               onClose={close}
               onConfirm={() => go(() => iam.deleteUser(u.name), () => navigate("/iam/users"))}
             >
-              The user, their {u.access_keys.length} access key(s) and all sessions are permanently removed. Objects they wrote are kept.
+              The user, their {plural(u.access_keys.length, "access key")} and all sessions are permanently removed. Objects they wrote are kept.
             </ConfirmDialog>
           </>
         )}
