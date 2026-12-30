@@ -28,6 +28,7 @@ Keep this port private. The two health paths also exist on the S3 port under
 | `noglobe_requests_denied_total{service}` | requests without the permission they need: `s3` for buckets and objects, `iam` for users and administration |
 | `noglobe_cluster_nodes_online`, `noglobe_cluster_voters` | reachable members, all members |
 | `noglobe_cluster_has_leader` | 1 if this node knows a leader |
+| `noglobe_tls_certificate_not_after_seconds` | when the TLS certificate that is served now ends, as Unix time; missing without TLS |
 | `noglobe_repair_queue_chunks` | chunks with fewer copies than wanted (counted up to 1000) |
 | `noglobe_events_waiting`, `noglobe_events_lost` | notifications and replication events not sent yet; events dropped because a queue was full |
 | `noglobe_scrub_lost_chunks`, `noglobe_scrub_stopped_disks` | result of the last [check of all data](Backup-and-recovery.md): damage without a good copy, disks it gave up on |
@@ -43,6 +44,14 @@ Worth an alert: `noglobe_cluster_nodes_online < noglobe_cluster_voters` for
 five minutes, `noglobe_repair_queue_chunks > 0` for an hour, `noglobe_events_waiting` that keeps
 growing, any `noglobe_scrub_lost_chunks` or `noglobe_scrub_stopped_disks`, a rising share of
 `status=~"5.."`, and `noglobe_disk_free_bytes / noglobe_disk_size_bytes < 0.2`.
+
+Less than 14 days until the certificate ends. Tools like certbot renew it earlier, so this means
+that something is wrong with them:
+
+```yaml
+- alert: NoglobeCertificateEnds
+  expr: noglobe_tls_certificate_not_after_seconds - time() < 14 * 86400
+```
 
 Somebody may be guessing passwords, or an application lost its rights:
 

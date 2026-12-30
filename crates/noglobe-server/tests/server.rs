@@ -285,6 +285,36 @@ async fn http_get(addr: std::net::SocketAddr, path: &str) -> String {
 }
 
 #[tokio::test]
+async fn metrics_say_when_the_certificate_ends() {
+    let d = tempfile::tempdir().unwrap();
+    format_disk(d.path(), ClusterId::generate());
+    let name = "noglobe_tls_certificate_not_after_seconds";
+    let shown = async |config| {
+        let server = Server::bind(config).await.unwrap();
+        let app = admin::router(server.state().clone());
+        let req = Request::get("/metrics").body(Body::empty()).unwrap();
+        body_string(app.oneshot(req).await.unwrap()).await
+    };
+    let plain = shown(config_for(&[d.path()])).await;
+    assert!(!plain.contains(name), "{plain}");
+
+    let d = tempfile::tempdir().unwrap();
+    format_disk(d.path(), ClusterId::generate());
+    let files = tempfile::tempdir().unwrap();
+    let (cert, key) = (files.path().join("crt"), files.path().join("key"));
+    let pair = rcgen::KeyPair::generate().unwrap();
+    let mut p = rcgen::CertificateParams::new(vec!["localhost".into()]).unwrap();
+    p.not_after = rcgen::date_time_ymd(2030, 1, 1);
+    std::fs::write(&cert, p.self_signed(&pair).unwrap().pem()).unwrap();
+    std::fs::write(&key, pair.serialize_pem()).unwrap();
+    let mut config = config_for(&[d.path()]);
+    config.s3.tls_cert_file = Some(cert);
+    config.s3.tls_key_file = Some(key);
+    let text = shown(config).await;
+    assert!(text.contains(&format!("\n{name} 1893456000\n")), "{text}");
+}
+
+#[tokio::test]
 async fn end_to_end_serve_and_graceful_shutdown() {
     let d = tempfile::tempdir().unwrap();
     format_disk(d.path(), ClusterId::generate());

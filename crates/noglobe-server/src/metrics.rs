@@ -58,6 +58,8 @@ pub struct ClusterGauges {
     pub scrub_stopped: usize,
     /// Of the disks of this node, in their order.
     pub space: Vec<Space>,
+    /// Of the certificate for S3 and the console; None without TLS.
+    pub certificate_end: Option<i64>,
 }
 
 #[derive(Debug)]
@@ -72,6 +74,8 @@ pub struct Metrics {
     pub s3_received: Counter,
     pub s3_sent: Counter,
     cluster: [Gauge; 8],
+    /// Has no value until there is a certificate, and is then not shown.
+    certificate_end: Family<Labels, Gauge>,
     /// Free bytes, size, and whether it takes new data, of each disk.
     space: Vec<[Gauge; 3]>,
 }
@@ -221,6 +225,13 @@ impl Metrics {
             g
         });
 
+        let certificate_end = Family::<Labels, Gauge>::default();
+        registry.register(
+            "tls_certificate_not_after_seconds",
+            "When the TLS certificate ends, in seconds since 1970",
+            certificate_end.clone(),
+        );
+
         Self {
             registry,
             s3_requests,
@@ -231,6 +242,7 @@ impl Metrics {
             s3_received,
             s3_sent,
             cluster,
+            certificate_end,
             space,
         }
     }
@@ -274,6 +286,9 @@ impl Metrics {
             free.set(i64::try_from(s.free).unwrap_or(i64::MAX));
             size.set(i64::try_from(s.size).unwrap_or(i64::MAX));
             accepts.set(i64::from(!s.tight));
+        }
+        if let Some(end) = c.certificate_end {
+            self.certificate_end.get_or_create(&Vec::new()).set(end);
         }
         let mut out = String::new();
         encode(&mut out, &self.registry)?;

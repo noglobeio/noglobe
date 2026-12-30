@@ -54,6 +54,7 @@ ipnet.workspace = true
 multer.workspace = true
 reqwest.workspace = true
 jsonwebtoken.workspace = true
+x509-parser.workspace = true
 
 # The allocator of glibc makes reads of many small objects a third slower. On
 # ARM systems with pages of 64 KiB, build with JEMALLOC_SYS_WITH_LG_PAGE=16.

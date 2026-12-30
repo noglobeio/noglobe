@@ -47,6 +47,8 @@ tokio-rustls = { version = "0.26", default-features = false, features = ["aws_lc
 rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "prefer-post-quantum", "std", "tls12"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "pem", "x509-parser"] }
 http-body-util = "0.1"
+# When a certificate ends. rcgen brings it along anyway.
+x509-parser = { version = "0.18", default-features = false }
 
 # serialization / config
 serde = { version = "1", features = ["derive"] }
