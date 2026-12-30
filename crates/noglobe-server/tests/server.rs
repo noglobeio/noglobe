@@ -49,6 +49,33 @@ async fn body_string(resp: axum::response::Response) -> String {
     .unwrap()
 }
 
+/// What `noglobed` says when it cannot start with this configuration file.
+fn complaint(config: &Path) -> String {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_noglobed"))
+        .arg("--config")
+        .arg(config)
+        .output()
+        .unwrap();
+    assert_eq!(out.status.code(), Some(2));
+    String::from_utf8(out.stderr).unwrap()
+}
+
+#[test]
+fn points_to_the_setup_only_if_there_is_no_configuration() {
+    let d = tempfile::tempdir().unwrap();
+    let file = d.path().join("noglobe.toml");
+    let said = complaint(&file);
+    let lines: Vec<_> = said.lines().collect();
+    assert_eq!(lines.len(), 2, "{said}");
+    assert!(lines[0].contains("noglobe.toml"), "{said}");
+    assert!(lines[1].contains("noglobe setup"), "{said}");
+
+    // It exists but is wrong, or cannot be read: a setup would not help.
+    std::fs::write(&file, "nonsense = ").unwrap();
+    assert!(!complaint(&file).contains("noglobe setup"));
+    assert!(!complaint(d.path()).contains("noglobe setup"));
+}
+
 #[test]
 fn refuses_unformatted_disk_and_does_not_format_it() {
     let d = tempfile::tempdir().unwrap();

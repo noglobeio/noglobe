@@ -299,6 +299,14 @@ pub enum ConfigError {
     Invalid(String),
 }
 
+impl ConfigError {
+    /// There is no such file, so probably nobody has set this server up yet.
+    #[must_use]
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Self::Read(_, e) if e.kind() == std::io::ErrorKind::NotFound)
+    }
+}
+
 impl ClusterConfig {
     fn validate(&self) -> Result<(), String> {
         let mut ids = HashSet::new();
