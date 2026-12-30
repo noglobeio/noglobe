@@ -21,6 +21,7 @@ use noglobe_s3::uri::Query;
 use noglobe_s3::{Code, S3Error as Failure, post_policy};
 
 use super::sharing::By;
+use super::trace::Trace;
 use super::{Call, Outcome, xml_response};
 use crate::objects::{self, Payload, Source, Verifier, internal, meta_error};
 use crate::state::AppState;
@@ -40,6 +41,7 @@ pub(super) async fn handle(
     headers: HeaderMap,
     body: Body,
     ip: Option<IpAddr>,
+    trace: &Arc<Trace>,
 ) -> Outcome {
     let malformed = || Failure::from(Code::MalformedPOSTRequest);
     let folder = super::hosts::address(&state.config.s3.domains, &headers, &bucket, "");
@@ -187,6 +189,7 @@ pub(super) async fn handle(
         signer: None,
         by: By::Signature,
         private: super::is_private(state, ip),
+        trace: trace.clone(),
     };
     let rec = c.on_object(&bucket, &okey, "PutObject").await?;
     let mut attributes = c.attributes()?;

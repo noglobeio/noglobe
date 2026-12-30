@@ -1,24 +1,34 @@
-//! What is known about one S3 request, for metrics.
+//! What is known about one S3 request, for metrics
+//! and the log.
 
+use std::net::IpAddr;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll, ready};
 
 use axum::body::{Body, Bytes, HttpBody};
+use axum::extract::Request;
 use hyper::body::{Frame, SizeHint};
 use prometheus_client::metrics::counter::Counter;
+use uuid::Uuid;
 
 use crate::state::AppState;
 
 #[derive(Debug)]
 pub(super) struct Trace {
+    pub id: String,
+    /// Of the client, also behind a proxy of `s3.trusted_proxies`. For the log
+    /// only: policies look at the other end of the connection.
+    pub ip: Option<IpAddr>,
     received: Counter,
     sent: Counter,
 }
 
 impl Trace {
-    pub fn new(state: &AppState) -> Arc<Self> {
+    pub fn new(state: &AppState, req: &Request) -> Arc<Self> {
         Arc::new(Self {
+            id: Uuid::now_v7().simple().to_string(),
+            ip: crate::auth::client_ip(state, req),
             received: state.metrics.s3_received.clone(),
             sent: state.metrics.s3_sent.clone(),
         })

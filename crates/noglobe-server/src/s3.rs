@@ -49,7 +49,6 @@ use noglobe_s3::uri::{self, Query, Target};
 use noglobe_s3::xml::{self, Writer, escape as xml_escape};
 use noglobe_s3::{Code, checksum, tagging};
 use tower::ServiceExt;
-use uuid::Uuid;
 
 use crate::admin;
 use crate::objects::{
@@ -132,14 +131,14 @@ async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
         // the same address.
         return axum::response::Redirect::temporary(noglobe_console::BASE_PATH).into_response();
     }
-    let request_id = Uuid::now_v7().simple().to_string();
-    let trace = Trace::new(&state);
+    let trace = Trace::new(&state, &req);
+    let request_id = &trace.id;
     let req = req.map(|body| trace.request(body));
     let origin = req.headers().get(header::ORIGIN).cloned();
     let visitor = is_visitor(&method, req.headers());
     let work = async {
         if req.method() != Method::OPTIONS {
-            return dispatch(&state, req).await;
+            return dispatch(&state, req, &trace).await;
         }
         let (parts, _) = req.into_parts();
         tags::preflight(&state, &parts.uri, &parts.headers).await
@@ -176,7 +175,7 @@ async fn entry(State(state): State<Arc<AppState>>, req: Request) -> Response {
         tags::answer_page(&state, (method.as_str(), &uri, o), &mut resp).await;
     }
     let h = resp.headers_mut();
-    if let Ok(v) = HeaderValue::from_str(&request_id) {
+    if let Ok(v) = HeaderValue::from_str(request_id) {
         h.insert("x-amz-request-id", v);
     }
     h.insert(header::SERVER, HeaderValue::from_static("Noglobe"));
@@ -222,6 +221,7 @@ struct Call {
     by: By,
     /// Is the connection encrypted, or does it stay on this machine?
     private: bool,
+    trace: Arc<Trace>,
 }
 
 /// An object to be read.
@@ -323,10 +323,11 @@ async fn authenticate(
     target: &Uri,
     headers: HeaderMap,
     ip: Option<IpAddr>,
+    trace: &Arc<Trace>,
 ) -> Outcome<Call> {
     let query = Query::parse(target.query().unwrap_or(""))?;
     let Some(by) = signer(state, method, target, &headers, &query).await? else {
-        return sharing::visitor(state, method, target, headers, query, ip).await;
+        return sharing::visitor(state, method, target, headers, query, (ip, trace)).await;
     };
     let user = by.user;
     let mut context = describe_client(state, &user.name, ip, &headers);
@@ -344,6 +345,7 @@ async fn authenticate(
         signer: Some(by.chunks),
         by: By::Signature,
         private: is_private(state, ip),
+        trace: trace.clone(),
     })
 }
 
@@ -409,7 +411,7 @@ impl Call {
         if self.may(bucket, action, arn).await? {
             return Ok(());
         }
-        tracing::info!(target: "audit", event = "s3.denied", user = %self.user.name, action, resource = arn);
+        tracing::info!(target: "audit", event = "s3.denied", user = %self.user.name, action, resource = arn, ip = ?self.trace.ip, request_id = self.trace.id);
         Err(Code::AccessDenied.into())
     }
 
@@ -507,6 +509,7 @@ impl Call {
             signer: self.signer.clone(),
             by: self.by,
             private: false,
+            trace: self.trace.clone(),
         }
     }
 
@@ -868,7 +871,7 @@ const UNSUPPORTED: &[&str] = &[
     "website",
 ];
 
-async fn dispatch(state: &Arc<AppState>, req: Request) -> Outcome {
+async fn dispatch(state: &Arc<AppState>, req: Request, trace: &Arc<Trace>) -> Outcome {
     let ip = req
         .extensions()
         .get::<ConnectInfo<SocketAddr>>()
@@ -885,9 +888,9 @@ async fn dispatch(state: &Arc<AppState>, req: Request) -> Outcome {
             .is_some_and(|ct| ct.starts_with("multipart/form-data"))
         && let Ok(Target::Bucket(b)) = Target::parse(parts.uri.path())
     {
-        return post_upload::handle(state, b, parts.headers, body, ip).await;
+        return post_upload::handle(state, b, parts.headers, body, ip, trace).await;
     }
-    let c = authenticate(state, &parts.method, &parts.uri, parts.headers, ip).await?;
+    let c = authenticate(state, &parts.method, &parts.uri, parts.headers, ip, trace).await?;
     let target = Target::parse(parts.uri.path())?;
     if let Some(q) = UNSUPPORTED.iter().find(|q| c.query.has(q)) {
         return Err(unsupported(format!(

@@ -3,19 +3,95 @@
 
 mod common;
 
+use std::net::SocketAddr;
+use std::sync::{Arc, Mutex};
+
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{Request, StatusCode};
 use common::client::*;
 use common::*;
 use http_body_util::BodyExt;
 use noglobe_server::metrics::ClusterGauges;
 use noglobe_server::s3;
+use serde_json::Value;
 use tower::ServiceExt;
+
+/// The lines of the log, as text or JSON, while this is alive. Only of this
+/// thread, on which all of a test runs.
+struct Log {
+    lines: Arc<Mutex<Vec<u8>>>,
+    _guard: tracing::subscriber::DefaultGuard,
+}
+
+struct Lines(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for Lines {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl Log {
+    fn begin(json: bool) -> Self {
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let to = lines.clone();
+        let log = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(move || Lines(to.clone()));
+        let guard = if json {
+            tracing::subscriber::set_default(log.json().finish())
+        } else {
+            tracing::subscriber::set_default(log.finish())
+        };
+        Self {
+            lines,
+            _guard: guard,
+        }
+    }
+
+    fn text(&self) -> String {
+        String::from_utf8(self.lines.lock().unwrap().clone()).unwrap()
+    }
+
+    /// The fields of all entries of a target, from a log in JSON.
+    fn of(&self, target: &str) -> Vec<Value> {
+        let all = self.text();
+        let all = all
+            .lines()
+            .map(|l| serde_json::from_str::<Value>(l).unwrap());
+        all.filter(|v| v["target"] == target)
+            .map(|v| v["fields"].clone())
+            .collect()
+    }
+}
+
+/// Opens a presigned address from `peer`.
+async fn open(e: &Env, c: &Client, address: &str, peer: &str, forwarded: &str) -> StatusCode {
+    let mut req = Request::get(address)
+        .header("host", &c.host)
+        .header("x-forwarded-for", forwarded)
+        .body(Body::empty())
+        .unwrap();
+    let peer: SocketAddr = format!("{peer}:5555").parse().unwrap();
+    req.extensions_mut().insert(ConnectInfo(peer));
+    let r = s3::router(e.state.clone()).oneshot(req).await.unwrap();
+    let status = r.status();
+    r.into_body().collect().await.unwrap();
+    status
+}
 
 /// The value of a metric with these labels, if there is one.
 fn metric(e: &Env, name: &str) -> Option<i64> {
     let text = e.state.metrics.render(&ClusterGauges::default()).unwrap();
-    let line = text.lines().find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))?;
+    let line = text
+        .lines()
+        .find_map(|l| l.strip_prefix(name)?.strip_prefix(' '))?;
     Some(line.parse().unwrap())
 }
 
@@ -50,4 +126,31 @@ async fn bytes_are_counted_as_they_pass() {
     let took = i64::try_from(first.len()).unwrap();
     assert!(took < len, "{took}");
     assert_eq!(sent() - before, took);
+}
+
+#[tokio::test]
+async fn a_refused_request_can_be_traced_to_its_client() {
+    let proxies = "trusted_proxies = [\"10.0.0.1/32\"]";
+    let e = env_s3("127.0.0.1:0", proxies, "", true).await;
+    let root = key(&e.state, "root", None).await;
+    root.put("/bkt", b"").await;
+    create_user(&e, "ann", "a long enough password", None).await;
+    let ann = key(&e.state, "ann", None).await;
+    let address = ann.presign("GET", "/bkt/k", 60, "");
+
+    let log = Log::begin(true);
+    // Through the proxy, and from somebody who only claims to be one.
+    for (peer, ip) in [("10.0.0.1", "203.0.113.9"), ("192.0.2.7", "192.0.2.7")] {
+        let status = open(&e, &ann, &address, peer, "203.0.113.9").await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let denied = log.of("audit").pop().unwrap();
+        assert_eq!(denied["event"], "s3.denied");
+        assert_eq!(denied["user"], "ann");
+        assert_eq!(denied["ip"], format!("Some({ip})"));
+        assert_eq!(denied["request_id"].as_str().unwrap().len(), 32);
+    }
+    // The id is the one the client was told.
+    let r = ann.get("/bkt/k").await;
+    let denied = log.of("audit").pop().unwrap();
+    assert_eq!(denied["request_id"], r.h("x-amz-request-id"));
 }
