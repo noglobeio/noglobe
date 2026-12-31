@@ -219,10 +219,12 @@ length ‖ crc32c ‖ payload up to the end of the file) is read, not appended t
 
 **Recovery rules.**
 - The log ends at the first incomplete or damaged record of the **last** segment
-  if neither a later record nor `flushed` says that this place had been flushed.
-  Such a write was never confirmed; a power failure may have kept any part of it.
-  What follows is cut off. `flushed` is written when no write follows for a second,
-  so damage to a write in the last second before a crash is not told apart.
+  if neither a later record nor `flushed` says that this place had been flushed,
+  and at least one of the 512-byte parts of the record holds only zeros (ADR-030).
+  Such a write was never confirmed; a power failure may have kept any of its sectors,
+  and the others still hold the zeros from before. What follows is cut off.
+  `flushed` is written when no write follows for a second, so a sector that turned
+  into zeros in the last second before a crash is not told apart.
 - A last segment shorter than its header (crash during creation) is removed.
 - Anything else (bad CRC followed by more data, damage in a non-final
   segment, an index gap, a missing leading segment detected through

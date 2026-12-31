@@ -1,0 +1,44 @@
+# One server with Podman, started by systemd (Quadlet). Needs Podman 4.4 or newer.
+#
+#   sudo install -d -o 10001 -g 10001 -m 0700 /etc/noglobe-container /srv/noglobe
+#   sudo podman run --rm -v /etc/noglobe-container:/etc/noglobe:Z -v /srv/noglobe:/data:Z \
+#     --entrypoint noglobe docker.io/noglobe/noglobe:0.10.0 \
+#     setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls     # once; prints the password of root
+#   sudo cp noglobe.container /etc/containers/systemd/
+#   sudo systemctl daemon-reload
+#   sudo systemctl start noglobe          # http://localhost:9000; starts by itself after a reboot
+#
+# Logs: journalctl -u noglobe
+[Unit]
+Description=noglobe object storage
+Documentation=https://noglobe.io/docs/
+Wants=network-online.target
+After=network-online.target
+# The disk must be there first. Otherwise the server finds an empty directory and refuses to start.
+RequiresMountsFor=/srv/noglobe
+
+[Container]
+Image=docker.io/noglobe/noglobe:0.10.0
+ContainerName=noglobe
+# This machine only. For others, put a proxy with TLS in front.
+PublishPort=127.0.0.1:9000:9000
+# Z: a label of SELinux for this container alone. Never use it for a directory such as /home,
+# because it replaces the labels of everything below.
+Volume=/etc/noglobe-container:/etc/noglobe:ro,Z
+Volume=/srv/noglobe:/data:Z
+ReadOnly=true
+DropCapability=all
+NoNewPrivileges=true
+# Running requests are finished first, for up to 30 seconds.
+PodmanArgs=--stop-timeout=40
+
+[Service]
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=60
+# The first start may have to fetch the image.
+TimeoutStartSec=300
+LimitNOFILE=1048576
+
+[Install]
+WantedBy=multi-user.target

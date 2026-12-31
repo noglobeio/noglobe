@@ -1,0 +1,25 @@
+# New weaknesses are found in software that has not changed. So the published image is
+# scanned every week, without any secret. It fails for a high or critical one that has a fix.
+#
+# When it fails, the log names the package:
+# - deb: the base image. The next build takes the newest one, so release a new patch version.
+#   If the fix is not in gcr.io/distroless/cc-debian13 yet, wait a day or two and start this again.
+# - rust-crate: `cargo update -p NAME`, then release a new patch version.
+# If noglobe is affected in a way that others could use, follow docs/SECURITY_PROCESS.md first.
+name: Published image
+on:
+  schedule: [{ cron: "17 6 * * 3" }]
+  workflow_dispatch:
+permissions: {}
+jobs:
+  scan:
+    if: github.repository == 'noglobeio/noglobe' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6 # v7.4.3
+        with:
+          image: noglobe/noglobe:latest
+          only-fixed: true
+          severity-cutoff: high
+          output-format: table

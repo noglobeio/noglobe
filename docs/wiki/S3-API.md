@@ -24,7 +24,7 @@ accepts a setting and then ignores it.
 | Operation | Request | Permission |
 |---|---|---|
 | ListBuckets | `GET /` | `s3:ListAllMyBuckets`; without it, only buckets the caller may list |
-| CreateBucket | `PUT /B` | `s3:CreateBucket` |
+| CreateBucket | `PUT /B` | `s3:CreateBucket`, with tags also `s3:PutBucketTagging` |
 | HeadBucket | `HEAD /B` | `s3:ListBucket` |
 | DeleteBucket (must be empty) | `DELETE /B` | `s3:DeleteBucket` |
 | GetBucketLocation | `GET /B?location` | `s3:GetBucketLocation` |

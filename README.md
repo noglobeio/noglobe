@@ -10,6 +10,7 @@
 [![CI](https://github.com/noglobeio/noglobe/actions/workflows/ci.yml/badge.svg)](https://github.com/noglobeio/noglobe/actions/workflows/ci.yml)
 [![Release](https://img.shields.io/github/v/release/noglobeio/noglobe?color=2B7259)](https://github.com/noglobeio/noglobe/releases/latest)
 [![Docker](https://img.shields.io/docker/v/noglobe/noglobe?label=docker&sort=semver&color=2B7259)](https://hub.docker.com/r/noglobe/noglobe)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/noglobeio/noglobe/badge)](https://scorecard.dev/viewer/?uri=github.com/noglobeio/noglobe)
 [![Licence: AGPL-3.0](https://img.shields.io/badge/licence-AGPL--3.0-2B7259)](LICENSING.md)
 
 [Website](https://noglobe.io) · [Documentation](https://noglobe.io/docs/) ·

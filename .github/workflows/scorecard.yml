@@ -1,0 +1,28 @@
+# OpenSSF Scorecard looks at how this repository is run: pinned actions, permissions of
+# workflows, branch rules. The result is public: https://scorecard.dev/viewer/?uri=github.com/noglobeio/noglobe
+# It accepts results only from a workflow without variables of its own and with no other
+# steps than these.
+name: Scorecard
+on:
+  push: { branches: [main] }
+  schedule: [{ cron: "41 5 * * 2" }]
+permissions: { contents: read }
+concurrency: { group: scorecard, cancel-in-progress: true }
+jobs:
+  scorecard:
+    if: github.repository == 'noglobeio/noglobe'
+    permissions:
+      contents: read
+      id-token: write # signs the result that is published
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: { persist-credentials: false }
+      - uses: ossf/scorecard-action@23f22cd43608bae7a1f1fa2603d7314dee9538a5 # v2.6.0
+        with:
+          results_file: scorecard.json
+          results_format: json
+          publish_results: true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: { name: scorecard, path: scorecard.json, retention-days: 30 }

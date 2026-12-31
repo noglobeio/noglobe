@@ -15,6 +15,19 @@ service:
   type: ClusterIP
   port: 9000
 
+# Access from outside the cluster. The controller must pass on the Host header and
+# may not limit the size of a request; see the README of the chart.
+ingress:
+  enabled: false
+  # Empty means the default class of the cluster.
+  className: ""
+  # Needed when enabled, for example s3.example.com.
+  host: ""
+  annotations: {}
+  # - secretName: noglobe-tls
+  #   hosts: [s3.example.com]
+  tls: []
+
 persistence:
   # The objects. Use a local or block volume, never a network file system.
   data:

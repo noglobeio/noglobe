@@ -218,6 +218,44 @@ server {
 }
 ```
 
+### Traefik
+
+A complete example, which also gets the certificate, is
+[`deploy/compose/traefik.yaml`](https://github.com/noglobeio/noglobe/blob/main/deploy/compose/traefik.yaml).
+Traefik passes on the `Host` header, does not limit the size of a request and does not buffer
+unless the `buffering` middleware is added. Two of its defaults have to be changed for the entry
+point:
+
+```yaml
+# traefik.yaml, the static configuration
+entryPoints:
+  https:
+    address: ":443"
+    transport:
+      respondingTimeouts:
+        readTimeout: 0        # the default ends every upload that takes more than a minute
+    http:
+      sanitizePath: false     # names of objects may contain // or /../, and the path is signed
+```
+
+```yaml
+# a file of the file provider
+http:
+  routers:
+    noglobe:
+      rule: Host(`storage.example.com`)
+      entryPoints: [https]
+      service: noglobe
+      tls: {}
+  services:
+    noglobe:
+      loadBalancer:
+        servers: [{ url: "http://127.0.0.1:9000" }]
+```
+
+`sanitizePath` is for all routers of the entry point. If others rely on rules for paths, give
+noglobe an entry point of its own.
+
 ### The API and the console under different names
 
 Everything of the console, its pages and its API, is below `/_noglobe/`, and no S3 request
@@ -257,5 +295,5 @@ server {                                   # the web console and its API
 In `noglobe.toml`, set `public_url = "https://console.example.com"` under `[auth]` for single
 sign-on, and `public_url = "https://s3.example.com"` under `[s3]` for links to files. For several nodes, name them in an `upstream` block and use that in `proxy_pass`.
 
-noglobe does not trust `X-Forwarded-For`. Behind a proxy, `aws:SourceIp` in
-policies and the per-address sign-in limit see the proxy's address.
+Without `trusted_proxies`, `aws:SourceIp` in policies and the per-address sign-in limit see
+the proxy's address.
