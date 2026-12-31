@@ -11,7 +11,7 @@ Find your system, install, and run `noglobe setup` once. It takes a few minutes.
 | Alpine and others without glibc | [Docker](#docker) |
 | macOS 12 and newer, Apple silicon and Intel | [programs](#macos) or [Docker](#docker) |
 | Windows 10 and 11 | [WSL 2 or Docker Desktop](#windows) |
-| Any system with containers | [Docker](#docker), [Docker Compose](#docker-compose) |
+| Any system with containers | [Docker](#docker), [Docker Compose](#docker-compose), [Podman](#podman-and-systemd) |
 | Kubernetes | [one server](#kubernetes) |
 
 Before a release, the packages are installed, set up, started, replaced and removed on
@@ -199,8 +199,37 @@ More files, ready to use, are in [deploy/compose](https://github.com/noglobeio/n
 | `single.yaml` | One server, one disk, as above |
 | `disks.yaml` | One server with several disks: survives a failed disk |
 | `https.yaml` | One server on the internet; Caddy gets the certificate |
+| `traefik.yaml` | The same with Traefik |
 | `compose.yaml` | Three nodes on one computer, to [try a cluster](Cluster.md#try-it-with-docker-compose) |
 | `node.yaml` | One node of a [cluster in production](Cluster.md#docker-on-several-machines) |
+
+## Podman and systemd
+
+On Fedora, RHEL and others with Podman 4.4 or newer, systemd runs the container from a
+[`.container` file](https://github.com/noglobeio/noglobe/blob/main/deploy/podman/noglobe.container)
+(Quadlet). Make two directories for the user of the image, and set the server up once, which
+prints the password of `root`:
+
+```sh
+sudo install -d -o 10001 -g 10001 -m 0700 /etc/noglobe-container /srv/noglobe
+sudo podman run --rm -v /etc/noglobe-container:/etc/noglobe:Z -v /srv/noglobe:/data:Z \
+  --entrypoint noglobe docker.io/noglobe/noglobe:0.10.0 \
+  setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls
+```
+
+`:Z` gives the directories a label of SELinux that only this container may use. Then start it:
+
+```sh
+sudo curl -fsSo /etc/containers/systemd/noglobe.container \
+  https://raw.githubusercontent.com/noglobeio/noglobe/main/deploy/podman/noglobe.container
+sudo systemctl daemon-reload
+sudo systemctl start noglobe
+```
+
+Open <http://localhost:9000>. The file system of the container is read-only, it has no
+capabilities, and it starts again after a failure and after a reboot. For a new version,
+change the number in the file, then `sudo systemctl daemon-reload` and
+`sudo systemctl restart noglobe`.
 
 ## By hand
 
@@ -272,7 +301,9 @@ Set volume sizes and the storage class with `--set persistence.data.size=200Gi`,
 
 Open <http://localhost:9000>. In the cluster the address is
 `http://noglobe.noglobe.svc:9000`. For access from outside, put an ingress or gateway with
-TLS in front that does not limit the size of requests. The volume must be a local or block
+TLS in front that does not limit the size of requests; the Helm chart makes an Ingress with
+[`ingress.enabled`](https://github.com/noglobeio/noglobe/tree/main/deploy/helm/noglobe#ingress).
+The volume must be a local or block
 volume, not NFS. When its pod moves to another machine, Kubernetes starts it again there,
 which interrupts the service for that time. Do not raise `replicas`: each pod would be a
 server of its own. A noglobe cluster on Kubernetes is [not supported yet](Limits.md).

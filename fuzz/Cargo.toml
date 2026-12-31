@@ -1,0 +1,46 @@
+[package]
+name = "noglobe-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "AGPL-3.0-only"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+arbitrary = { version = "1", features = ["derive"] }
+bytes = "1"
+libfuzzer-sys = "0.4"
+noglobe-s3 = { path = "../crates/noglobe-s3" }
+
+[[bin]]
+name = "signature"
+path = "fuzz_targets/signature.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "chunked"
+path = "fuzz_targets/chunked.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "documents"
+path = "fuzz_targets/documents.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "post_policy"
+path = "fuzz_targets/post_policy.rs"
+test = false
+doc = false
+bench = false
+
+# Not part of the workspace: it needs a nightly compiler.
+[workspace]

@@ -3,11 +3,12 @@ name: Wiki
 on:
   push: { branches: [main], paths: [docs/wiki/**, .github/wiki.py, .github/workflows/wiki.yml] }
   workflow_dispatch:
-permissions: { contents: write }
+permissions: { contents: read }
 concurrency: { group: wiki }
 jobs:
   wiki:
     if: github.ref == 'refs/heads/main'
+    permissions: { contents: write } # the wiki counts as contents
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

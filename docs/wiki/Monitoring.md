@@ -40,6 +40,12 @@ scrape_configs:
       - targets: ["storage1:9001", "storage2:9001", "storage3:9001"]
 ```
 
+A dashboard for Grafana is in
+[`deploy/grafana/noglobe.json`](https://github.com/noglobeio/noglobe/blob/main/deploy/grafana/noglobe.json):
+requests and errors, response times, space on each disk, nodes and leader, repairs, events and
+sign-ins. In Grafana, choose **Dashboards → New → Import**, upload the file and pick your
+Prometheus at the top.
+
 Worth an alert, and ready to use in
 [`deploy/prometheus/alerts.yaml`](https://github.com/noglobeio/noglobe/blob/main/deploy/prometheus/alerts.yaml)
 together with what to do:

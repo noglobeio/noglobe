@@ -78,6 +78,11 @@ pub fn from_xml(body: &[u8], max: usize) -> Result<Tags, S3Error> {
         .all("TagSet")
         .next()
         .ok_or_else(|| S3Error::new(Code::MalformedXML, "TagSet is missing"))?;
+    from_set(set, max)
+}
+
+/// The tags in an element that holds nothing but them.
+pub(crate) fn from_set(set: &Node, max: usize) -> Result<Tags, S3Error> {
     let tags = set.all("Tag").map(one).collect::<Result<Vec<_>, _>>()?;
     collect(tags.into_iter(), max)
 }

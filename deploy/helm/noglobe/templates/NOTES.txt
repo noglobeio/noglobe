@@ -1,7 +1,14 @@
 noglobe is starting as a single server in namespace {{ .Release.Namespace }}.
 
+{{ if .Values.ingress.enabled -}}
+From outside the cluster: http{{ if .Values.ingress.tls }}s{{ end }}://{{ .Values.ingress.host }}
+The ingress controller must not limit the size of requests; see the README of
+the chart.
+{{- else -}}
 The service speaks plain HTTP on port {{ .Values.service.port }}. Put an ingress
-or gateway with TLS in front for access from outside the cluster.
+or gateway with TLS in front for access from outside the cluster; the chart can
+make one (ingress.enabled).
+{{- end }}
 
 Reach it from your machine:
   kubectl -n {{ .Release.Namespace }} port-forward svc/{{ include "noglobe.fullname" . }} {{ .Values.service.port }}

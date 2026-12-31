@@ -311,6 +311,65 @@ restic forget --keep-daily 7 --keep-weekly 4 --prune
 
 Try a restore before you need one, and keep the password somewhere else than on this computer.
 
+### Terraform
+
+The [AWS provider](https://registry.terraform.io/providers/hashicorp/aws/latest) manages buckets
+on noglobe with these settings. The access key comes from the environment, so it does not end up in
+a file:
+
+```hcl
+terraform {
+  required_providers {
+    aws = {
+      source  = "hashicorp/aws"
+      version = "~> 6.0"
+    }
+  }
+}
+
+provider "aws" {
+  region = "us-east-1"
+  endpoints {
+    s3 = "https://storage.example.com"
+  }
+  s3_use_path_style           = true
+  skip_credentials_validation = true # there is no STS
+  skip_metadata_api_check     = true
+  skip_requesting_account_id  = true # and no IAM of AWS
+}
+
+resource "aws_s3_bucket" "photos" {
+  bucket = "photos"
+}
+
+resource "aws_s3_bucket_versioning" "photos" {
+  bucket = aws_s3_bucket.photos.id
+  versioning_configuration {
+    status = "Enabled"
+  }
+}
+```
+
+```sh
+export AWS_ACCESS_KEY_ID=NK...
+export AWS_SECRET_ACCESS_KEY=...
+terraform init
+terraform apply
+```
+
+| Works | Refused with `NotImplemented` |
+|---|---|
+| `aws_s3_bucket`, also with tags (from noglobe 0.10.1) and object lock | `aws_s3_bucket_acl`, `aws_s3_bucket_ownership_controls` |
+| `aws_s3_bucket_versioning` | `aws_s3_bucket_logging` |
+| `aws_s3_bucket_lifecycle_configuration`; the provider itself waits about a minute | `aws_s3_bucket_website_configuration` |
+| `aws_s3_bucket_policy`, `aws_s3_bucket_public_access_block` | `aws_s3_bucket_accelerate_configuration` |
+| `aws_s3_bucket_cors_configuration` | `aws_s3_bucket_request_payment_configuration` |
+| `aws_s3_bucket_server_side_encryption_configuration` with `AES256` | |
+| `aws_s3_bucket_object_lock_configuration`, `aws_s3_object` | |
+
+Users, access keys and policies of noglobe are not those of AWS: `aws_iam_*` does not reach them.
+Access to a bucket is given with a policy instead of an ACL.
+
 ## What has been tested
 
 The AWS CLI, boto3, the AWS SDKs for JavaScript and Go, and rclone were run with the
@@ -318,4 +377,6 @@ settings above against a real server: buckets, small and multipart uploads, rang
 copies, listings, batch deletes and awkward key names, and where the tool has them
 presigned addresses and conditional writes. The settings for Rust follow the
 documentation of its SDK and have not been run by us yet. All commands for restic were
-run with restic 0.18.0 and this policy, a restore included.
+run with restic 0.18.0 and this policy, a restore included. The table for Terraform is the result
+of version 1.17.3 with version 6 of the AWS provider: `apply`, a second `apply` without changes, and
+`destroy`.

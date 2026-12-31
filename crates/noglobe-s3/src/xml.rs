@@ -4,6 +4,9 @@
 use noglobe_core::checksum::{Checksum, ChecksumAlgorithm};
 use quick_xml::events::Event;
 
+use noglobe_core::bucket::Tags;
+
+use crate::tagging::{self, MAX_BUCKET_TAGS};
 use crate::{Code, S3Error, checksum};
 
 pub const NAMESPACE: &str = "http://s3.amazonaws.com/doc/2006-03-01/";
@@ -101,6 +104,10 @@ impl Node {
 pub(crate) fn parse(body: &[u8], root: &str) -> Result<Node, S3Error> {
     let bad = || S3Error::from(Code::MalformedXML);
     let text = std::str::from_utf8(body).map_err(|_| bad())?;
+    // Not even a reference can stand for it, so nothing could show it again.
+    if text.contains('\0') {
+        return Err(bad());
+    }
     let mut reader = quick_xml::Reader::from_str(text);
     let mut stack = vec![Node::default()];
     loop {
@@ -221,15 +228,27 @@ pub fn delete_objects(body: &[u8]) -> Result<DeleteRequest, S3Error> {
     })
 }
 
-/// The `LocationConstraint` of a CreateBucket request, if any.
-pub fn create_bucket(body: &[u8]) -> Result<Option<String>, S3Error> {
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct NewBucket {
+    /// The `LocationConstraint`, if any.
+    pub region: Option<String>,
+    pub tags: Tags,
+}
+
+/// The body of a CreateBucket request, which may be empty.
+pub fn create_bucket(body: &[u8]) -> Result<NewBucket, S3Error> {
     if body.is_empty() {
-        return Ok(None);
+        return Ok(NewBucket::default());
     }
-    Ok(parse(body, "CreateBucketConfiguration")?
-        .child("LocationConstraint")
-        .filter(|l| !l.is_empty())
-        .map(str::to_string))
+    let doc = parse(body, "CreateBucketConfiguration")?;
+    let region = doc.child("LocationConstraint").filter(|l| !l.is_empty());
+    Ok(NewBucket {
+        region: region.map(str::to_string),
+        tags: match doc.all("Tags").next() {
+            Some(set) => tagging::from_set(set, MAX_BUCKET_TAGS)?,
+            None => Tags::new(),
+        },
+    })
 }
 
 #[cfg(test)]
@@ -314,9 +333,14 @@ mod tests {
 
     #[test]
     fn create_bucket_documents() {
-        assert_eq!(create_bucket(b"").unwrap(), None);
+        assert_eq!(create_bucket(b"").unwrap(), NewBucket::default());
         let d = b"<CreateBucketConfiguration><LocationConstraint>eu-west-1</LocationConstraint></CreateBucketConfiguration>";
-        assert_eq!(create_bucket(d).unwrap().as_deref(), Some("eu-west-1"));
+        assert_eq!(
+            create_bucket(d).unwrap().region.as_deref(),
+            Some("eu-west-1")
+        );
         assert!(create_bucket(b"junk").is_err());
+        let d = b"<CreateBucketConfiguration>\0</CreateBucketConfiguration>";
+        assert!(create_bucket(d).is_err());
     }
 }

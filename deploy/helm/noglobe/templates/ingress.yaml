@@ -1,0 +1,33 @@
+{{- if .Values.ingress.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: {{ include "noglobe.fullname" . }}
+  labels:
+    {{- include "noglobe.labels" . | nindent 4 }}
+  {{- with .Values.ingress.annotations }}
+  annotations:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+spec:
+  {{- with .Values.ingress.className }}
+  ingressClassName: {{ . | quote }}
+  {{- end }}
+  {{- with .Values.ingress.tls }}
+  tls:
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
+  rules:
+    - host: {{ required "ingress.host is needed when ingress.enabled is true" .Values.ingress.host | quote }}
+      http:
+        paths:
+          # The S3 API and the console share one port, and signatures cover the
+          # path: always all of it, never rewritten.
+          - path: /
+            pathType: Prefix
+            backend:
+              service:
+                name: {{ include "noglobe.fullname" . }}
+                port:
+                  name: s3
+{{- end }}

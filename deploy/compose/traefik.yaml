@@ -1,0 +1,63 @@
+# One server on the internet with HTTPS, behind Traefik. It gets and renews the
+# certificate. The name must point to this machine; ports 80 and 443 must be open.
+#
+#   export DOMAIN=s3.example.com ACME_EMAIL=you@example.com
+#   docker compose -f traefik.yaml run --rm setup    # once; prints the password of root
+#   docker compose -f traefik.yaml up -d             # https://s3.example.com
+#
+# Traefik passes on the Host header, does not limit the size of a request and does not
+# buffer: do not add the `buffering` middleware.
+name: noglobe-traefik
+services:
+  noglobe:
+    image: noglobe/noglobe:0.10.0
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 40s
+    # No port is published: only the proxy reaches the server.
+    volumes: ["config:/etc/noglobe:ro", "data:/data"]
+  proxy:
+    image: traefik:v3
+    restart: unless-stopped
+    command:
+      - --providers.file.filename=/etc/traefik/noglobe.yaml
+      - --entrypoints.http.address=:80
+      - --entrypoints.http.http.redirections.entrypoint.to=https
+      - --entrypoints.https.address=:443
+      # Without this, Traefik cuts off every upload that takes more than a minute.
+      - --entrypoints.https.transport.respondingtimeouts.readtimeout=0
+      # Names of objects may contain // or /../, and signatures cover them as they are.
+      - --entrypoints.https.http.sanitizepath=false
+      - --certificatesresolvers.acme.acme.tlschallenge=true
+      - --certificatesresolvers.acme.acme.email=${ACME_EMAIL:?set ACME_EMAIL, for messages about the certificate}
+      - --certificatesresolvers.acme.acme.storage=/certificates/acme.json
+    ports: ["80:80", "443:443"]
+    # A file instead of labels: Traefik then needs no access to Docker, which is as
+    # good as being root on this machine.
+    configs: [{ source: traefik, target: /etc/traefik/noglobe.yaml }]
+    volumes: ["certificates:/certificates"]
+    depends_on:
+      noglobe: { condition: service_healthy }
+  setup:
+    image: noglobe/noglobe:0.10.0
+    profiles: ["setup"]
+    entrypoint: ["noglobe", "setup", "--disk", "/data/disk1", "--listen", "0.0.0.0:9000", "--without-tls"]
+    volumes: ["config:/etc/noglobe", "data:/data"]
+configs:
+  traefik:
+    content: |
+      http:
+        routers:
+          noglobe:
+            rule: Host(`${DOMAIN:?set DOMAIN to the name of this server}`)
+            entryPoints: [https]
+            service: noglobe
+            tls: { certResolver: acme }
+        services:
+          noglobe:
+            loadBalancer:
+              servers: [{ url: "http://noglobe:9000" }]
+volumes:
+  config:
+  data:
+  certificates:

@@ -144,7 +144,8 @@ jobs:
   # The page on Docker Hub is docs/docker-hub.md; after a release, or on any merge.
   page:
     needs: [version, release]
-    if: ${{ !cancelled() && !failure() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !inputs.try }}
+    # Not if a release was meant and did not come, for example without a macOS machine.
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.release.result == 'success' || needs.version.outputs.publish != 'true') && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !inputs.try }}
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
@@ -159,7 +160,8 @@ jobs:
   # What people get who ask for the latest version is this one; on every merge.
   latest:
     needs: [version, release]
-    if: ${{ !cancelled() && !failure() && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !inputs.try }}
+    # Not if a release was meant and did not come, for example without a macOS machine.
+    if: ${{ !cancelled() && needs.version.result == 'success' && (needs.release.result == 'success' || needs.version.outputs.publish != 'true') && github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && !inputs.try }}
     runs-on: ubuntu-latest
     timeout-minutes: 70
     steps:

@@ -234,10 +234,15 @@ pub(super) async fn put_bucket_tags(c: &Call, b: &BucketName, body: Body) -> Out
     c.on_bucket(b, "PutBucketTagging").await?;
     let doc = c.payload(body, MAX_DOCUMENT)?;
     let tags = tagging::from_xml(&doc.collect(MAX_DOCUMENT).await?, MAX_BUCKET_TAGS)?;
-    let tags = Some(&tags).filter(|t| !t.is_empty());
+    set_bucket_tags(c, b, &tags).await?;
+    Ok(StatusCode::NO_CONTENT.into_response())
+}
+
+pub(super) async fn set_bucket_tags(c: &Call, b: &BucketName, tags: &Tags) -> Outcome<()> {
+    let tags = Some(tags).filter(|t| !t.is_empty());
     set_setting(&c.state, b, Setting::Tags, tags, Vec::new()).await?;
     c.audit("s3.bucket.tags.put", b, None);
-    Ok(StatusCode::NO_CONTENT.into_response())
+    Ok(())
 }
 
 /// Remove a setting for which S3 has no answer but success.
