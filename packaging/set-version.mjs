@@ -14,7 +14,7 @@ const places = [
   ["Cargo.toml", crate],
   ["docs/api/generate.mjs", api],
   ["deploy/helm/noglobe/Chart.yaml", chart],
-  ...["README.md", "docs/docker-hub.md", ...inDir("docs/wiki", ".md"), ...inDir("deploy/compose", ".yaml"), ...inDir("deploy/kubernetes", ".yaml")].map((f) => [f, named]),
+  ...["README.md", "docs/docker-hub.md", ...inDir("docs/wiki", ".md"), ...inDir("deploy/compose", ".yaml"), ...inDir("deploy/kubernetes", ".yaml"), ...inDir("deploy/podman", ".container")].map((f) => [f, named]),
 ];
 // The crates of the workspace are those in Cargo.lock without a source.
 const locked = () => read("Cargo.lock").split("[[package]]").slice(1).filter((p) => !/^source = /m.test(p))

@@ -6,6 +6,11 @@ updates:
     schedule: { interval: weekly }
     groups: { rust: { update-types: [minor, patch] } }
     open-pull-requests-limit: 5
+  - package-ecosystem: cargo
+    directory: /fuzz
+    target-branch: develop
+    schedule: { interval: monthly }
+    groups: { fuzz: { patterns: ["*"] } }
   - package-ecosystem: npm
     directory: /crates/noglobe-console/web
     target-branch: develop

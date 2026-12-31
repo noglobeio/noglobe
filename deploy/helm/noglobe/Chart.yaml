@@ -3,7 +3,7 @@ name: noglobe
 description: Self-hosted, S3-compatible object storage in Rust — one server (a cluster of several nodes on Kubernetes is not supported yet)
 type: application
 # The chart's own version; bump it when the templates change.
-version: 0.1.0
+version: 0.2.0
 # The noglobe version deployed by default; kept in step by packaging/set-version.mjs.
 appVersion: "0.10.0"
 home: https://noglobe.io

@@ -1098,15 +1098,25 @@ async fn create_bucket(c: &Call, b: BucketName, body: Body) -> Outcome {
     let locked = c
         .header("x-amz-bucket-object-lock-enabled")
         .is_some_and(|v| v.eq_ignore_ascii_case("true"));
+    let mut wanted = xml::NewBucket::default();
     // Clients may omit the length of an empty body.
     if c.header("content-length").is_some_and(|l| l != "0") {
         let doc = c.payload(body, 64 * 1024)?.collect(64 * 1024).await?;
-        if xml::create_bucket(&doc)?.is_some_and(|l| l != region(c)) {
+        wanted = xml::create_bucket(&doc)?;
+        if wanted.region.is_some_and(|l| l != region(c)) {
             return Err(Code::InvalidLocationConstraint.into());
         }
     }
+    let tagged = !wanted.tags.is_empty();
+    if tagged {
+        c.require(None, "PutBucketTagging", &bucket_arn(&b)).await?;
+        versions::require_same_version(&c.state)?;
+    }
     let location = hosts::address(&c.state.config.s3.domains, &c.headers, &b, "");
-    new_bucket(&c.state, &c.user.name, b, locked).await?;
+    new_bucket(&c.state, &c.user.name, b.clone(), locked).await?;
+    if tagged {
+        tags::set_bucket_tags(c, &b, &wanted.tags).await?;
+    }
     Ok(([(header::LOCATION, location)], ()).into_response())
 }
 

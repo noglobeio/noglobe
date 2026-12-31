@@ -195,6 +195,33 @@ async fn tags_decide_about_access() {
     assert_eq!(r.code(), "AccessDenied");
 }
 
+/// Terraform and new SDKs send the tags along with CreateBucket.
+#[tokio::test]
+async fn a_bucket_can_be_made_with_tags() {
+    let e = env().await;
+    let c = key(&e.state, "root", None).await;
+    let doc = |tags: &str| {
+        format!("<CreateBucketConfiguration><Tags>{tags}</Tags></CreateBucketConfiguration>")
+    };
+    let team = doc("<Tag><Key>team</Key><Value>web</Value></Tag>");
+    let r = c.put("/tagged", team.as_bytes()).await;
+    assert_eq!(r.status, StatusCode::OK, "{}", r.text());
+    assert_eq!(c.get("/tagged?tagging").await.tag("Value"), "web");
+    // Wrong tags: no bucket either.
+    let r = c
+        .send("PUT", "/wrong", &[], doc("<Tag><Key/></Tag>").as_bytes())
+        .await;
+    assert_eq!(r.code(), "InvalidTag");
+    assert_eq!(c.get("/wrong").await.status, StatusCode::NOT_FOUND);
+    // Whoever may make buckets may not necessarily tag them.
+    let make = json!([{"Effect": "Allow", "Action": ["s3:CreateBucket", "s3:ListBucket"], "Resource": "*"}]);
+    let maker = allow(&e, "maker", make).await;
+    let r = maker.send("PUT", "/refused", &[], team.as_bytes()).await;
+    assert_eq!(r.status, StatusCode::FORBIDDEN);
+    assert_eq!(c.get("/refused").await.status, StatusCode::NOT_FOUND);
+    assert_eq!(maker.put("/plain", b"").await.status, StatusCode::OK);
+}
+
 #[tokio::test]
 async fn bucket_tags_and_rules_by_tag() {
     let e = env().await;

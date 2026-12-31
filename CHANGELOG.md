@@ -6,8 +6,28 @@ can always be read by a newer one, not the other way round.
 
 ## Next version
 
+**Added**
+
+- **Grafana dashboard** in `deploy/grafana/noglobe.json`: requests, errors, response times, disks,
+  nodes, repairs, events and sign-ins.
+- **Podman with systemd** (Quadlet) in `deploy/podman`, and **Traefik** with a certificate in
+  `deploy/compose/traefik.yaml`.
+- **Helm chart:** an optional Ingress with `ingress.enabled`.
+- The documentation shows how to manage buckets with Terraform, and which resources work.
+- Fuzzing of the parsers that read requests, in `fuzz/`.
+
+**Changed**
+
+- **The systemd service of the packages is shut in more tightly:** system calls that a server does
+  not need are refused, and it can no longer see other processes, the kernel log or the clock.
+  `systemd-analyze security` now gives 1.5 instead of 3.6. Data directories can still be anywhere.
+
 **Fixed**
 
+- **Tags sent along with CreateBucket are kept.** Terraform and new SDKs do that; the tags were
+  dropped without a word. They need the permission `s3:PutBucketTagging`.
+- An XML document with a zero byte in it is refused. It was accepted, for example in the prefix of a
+  lifecycle rule, and could not be read back.
 - **Damage to a write in the last second before a crash is noticed too.** A write that a power
   failure cut short leaves sectors of zeros. When the end of the metadata log is damaged and has
   none, the server now refuses to start instead of dropping the record with a warning. Writing is
