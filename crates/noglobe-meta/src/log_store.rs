@@ -48,11 +48,16 @@
 //!   **last** segment, unless a later record proves (`synced`) that the damaged
 //!   one had been flushed. That, and any other damage, is reported as
 //!   corruption; nothing is guessed.
+//! * A disk writes a sector completely or not at all, and where a record goes
+//!   there were zeros. So a write that was cut short leaves zeros in at least
+//!   one sector. A damaged record without any was written completely: that is
+//!   corruption as well ([`written_completely`], ADR-030).
 //! * No later record speaks for the last write. If no other follows within
 //!   [`QUIET`], the IO thread notes in `flushed` how far the segment is flushed,
 //!   and a log that ends before that place is corrupt as well. Truncation
-//!   removes the note before it shortens the log. Only a write in the last
-//!   moment before a crash can still be mistaken for one that was cut short.
+//!   removes the note before it shortens the log. Only when a whole sector of
+//!   a write in the last moment before a crash turns into zeros, it can still
+//!   be mistaken for one that was cut short.
 
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
@@ -76,6 +81,9 @@ const SEG_MAGIC: &[u8; 8] = b"NOGLOBLG";
 const SEG_VERSION: u16 = 2;
 /// Length of a record header since version 2.
 const HEADER: usize = 20;
+/// The least that a disk writes completely or not at all. Larger sectors
+/// consist of several of these.
+const SECTOR: u64 = 512;
 /// Space prepared at a time: as much as is in use, within these limits.
 const PREPARE: std::ops::RangeInclusive<u64> = 256 * 1024..=4 * 1024 * 1024;
 /// Mean size of a batch from which on no space is prepared.
@@ -312,6 +320,37 @@ fn proves_flushed(rest: &[u8], mark: u32, offset: u64) -> bool {
         .filter(|&i| rest[i] == first[0] && rest[i..i + 4] == first)
         .filter_map(|i| parse_record(&rest[i..], mark))
         .any(|(synced, ..)| u64::from(synced) > offset)
+}
+
+/// Was the damaged record at the start of `rest`, which begins at `offset`,
+/// written completely? The space was zero before, so every sector that a crash
+/// kept from being written still is. A sector of a sound record may also hold
+/// nothing but zeros, therefore `false` proves nothing.
+fn written_completely(rest: &[u8], mark: u32, offset: u64) -> bool {
+    let Some(header) = rest.get(..HEADER) else {
+        return false;
+    };
+    let len = match parse_record(header, mark) {
+        Some((_, len, _)) => HEADER + len as usize,
+        // No field of a header is zero, but for a rare checksum. A changed bit
+        // in space that was never used is no record.
+        None if (0..HEADER).step_by(4).all(|i| u32_at(header, i) != 0) => HEADER,
+        None => return false,
+    };
+    let Some(mut record) = rest.get(..len) else {
+        return false;
+    };
+    let mut at = offset;
+    while !record.is_empty() {
+        let n = usize::try_from(SECTOR - at % SECTOR).unwrap_or(1);
+        let (sector, more) = record.split_at(n.min(record.len()));
+        if sector.iter().all(|b| *b == 0) {
+            return false;
+        }
+        at += sector.len() as u64;
+        record = more;
+    }
+    true
 }
 
 fn sync_dir(dir: &Path) -> io::Result<()> {
@@ -577,6 +616,11 @@ impl Inner {
             if mark.is_some_and(|m| proves_flushed(&rest, m, at)) {
                 return Err(corrupt(format!(
                     "record at offset {at} is damaged, although it had been flushed"
+                )));
+            }
+            if mark.is_some_and(|m| written_completely(&rest, m, at)) {
+                return Err(corrupt(format!(
+                    "record at offset {at} is damaged, and not by a write that was cut short"
                 )));
             }
             tracing::warn!(path = %path.display(), offset = at, "truncating torn tail of raft log");

@@ -10,7 +10,7 @@ on uncommitted data) or reversible (moves to quarantine, delayed GC);
 | Failure | Detection | Automatic action | Operator action |
 |---|---|---|---|
 | Process crash | Restart | Startup recovery (§2) | None |
-| Power loss | Restart | Same as crash; torn log tail truncated (ADR-029: not if it had been flushed) | None, if storage honours flushes |
+| Power loss | Restart | Same as crash; torn log tail truncated (not if it had been flushed, ADR-029, or was written completely, ADR-030) | None, if storage honours flushes |
 | Disk unreadable / missing | Open failure, I/O errors | Startup fails (standalone, M1). Later: disk marked `Offline`, reads served by other replicas, repair queued after `offline_grace` (default 15 min) | Replace: format new disk, `noglobe disk replace OLD NEW` (planned) |
 | Disk returns corrupt data | Block CRC / BLAKE3 mismatch | Read served from another replica; bad chunk moved to `quarantine/`; repair queued | Inspect SMART; replace if recurring |
 | Superblock copy corrupt | Open | Opens degraded, warns | `noglobe disk repair-superblock` (planned) |

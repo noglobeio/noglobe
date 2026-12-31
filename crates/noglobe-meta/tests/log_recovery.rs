@@ -2,6 +2,8 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
+mod common;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -19,11 +21,12 @@ fn ent(i: u64) -> Entry {
 }
 
 async fn append(store: &mut LogStore, range: std::ops::Range<u64>) {
+    append_all(store, range.map(ent).collect()).await;
+}
+
+async fn append_all(store: &mut LogStore, entries: Vec<Entry>) {
     let (tx, rx) = TypeConfig::oneshot();
-    store
-        .append(range.map(ent), IOFlushed::signal(tx))
-        .await
-        .unwrap();
+    store.append(entries, IOFlushed::signal(tx)).await.unwrap();
     rx.await.unwrap().unwrap();
 }
 
@@ -127,15 +130,139 @@ async fn torn_tail_short_record_is_truncated() {
 }
 
 #[tokio::test]
-async fn torn_tail_bad_checksum_on_final_record_is_truncated() {
+async fn damage_to_the_final_record_is_fatal() {
     let d = tempfile::tempdir().unwrap();
     {
         let mut s = LogStore::open(d.path()).unwrap();
         append(&mut s, 0..10).await;
     }
-    flip(&segments(d.path()).pop().unwrap(), 9);
+    let seg = segments(d.path()).pop().unwrap();
+    let good = fs::read(&seg).unwrap();
+    let at = records(&good);
+    // A sector that was not written holds zeros. This one holds the record.
+    for byte in at[9]..at[10] {
+        fs::write(&seg, &good).unwrap();
+        change(&seg, |b, _| b[byte] ^= 0x40);
+        let err = LogStore::open(d.path()).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
+    }
+    // A changed bit in unused space is no lost record.
+    fs::write(&seg, &good).unwrap();
+    change(&seg, |b, at| b[at[10] + 5] ^= 0x40);
     let mut s = LogStore::open(d.path()).unwrap();
-    assert_eq!(indexes(&mut s).await, (0..9).collect::<Vec<_>>());
+    assert_eq!(indexes(&mut s).await, (0..10).collect::<Vec<_>>());
+}
+
+/// An entry of about `len` bytes, none of them zero.
+fn large(i: u64, len: usize) -> Entry {
+    use noglobe_core::manifest::ChunkLayout;
+    let mut data = common::object_data(len as u64, &i.to_string());
+    data.manifest.parts[0].chunks[0].layout = ChunkLayout::Inline {
+        payload: (0..len)
+            .map(|n| (n * 7) as u8 | 1)
+            .collect::<Vec<_>>()
+            .into(),
+    };
+    let mut e = ent(i);
+    e.payload = openraft::EntryPayload::Normal(noglobe_meta::Command::PutInline {
+        bucket: common::bucket("bkt"),
+        key: common::key("k"),
+        created_at: common::ts(1),
+        data: Box::new(data),
+        condition: None,
+    });
+    e
+}
+
+/// A log whose last write is `last`, its contents, and where that write begins.
+async fn log_with(dir: &Path, last: Vec<Entry>) -> (PathBuf, Vec<u8>, usize) {
+    let mut s = LogStore::open(dir).unwrap();
+    append(&mut s, 0..3).await;
+    append_all(&mut s, last).await;
+    drop(s);
+    let seg = segments(dir).pop().unwrap();
+    let good = fs::read(&seg).unwrap();
+    let from = records(&good)[3];
+    (seg, good, from)
+}
+
+fn random(seed: &mut u64) -> usize {
+    // SplitMix64
+    *seed = seed.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    let mut z = *seed;
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    (z ^ (z >> 31)) as usize >> 1
+}
+
+const SECTOR: usize = 512;
+
+/// The server must start whatever sectors of the last write a crash has kept.
+#[tokio::test]
+async fn any_sectors_of_the_last_write_may_be_missing() {
+    let mut seed = 66;
+    for round in 0..12 {
+        let d = tempfile::tempdir().unwrap();
+        let last = (3..9).map(|i| match random(&mut seed) % 3 {
+            0 => ent(i),
+            _ => large(i, random(&mut seed) % 5000),
+        });
+        let (seg, good, from) = log_with(d.path(), last.collect()).await;
+        let at = records(&good);
+        let end = at[9];
+        for _ in 0..25 {
+            let mut b = good.clone();
+            let mut lost = end;
+            let one_in = 1 + random(&mut seed) % 12;
+            for sector in from / SECTOR..=(end - 1) / SECTOR {
+                if random(&mut seed).is_multiple_of(one_in) {
+                    // What an earlier write put into the sector stays.
+                    let start = (sector * SECTOR).max(from);
+                    let part = start..((sector + 1) * SECTOR).min(end);
+                    if b[part.clone()].iter().any(|x| *x != 0) {
+                        lost = lost.min(start);
+                    }
+                    b[part].fill(0);
+                }
+            }
+            fs::write(&seg, &b).unwrap();
+            let mut s = LogStore::open(d.path()).unwrap_or_else(|e| panic!("{round}: {e}"));
+            let whole = at[1..].iter().filter(|e| **e <= lost).count() as u64;
+            assert_eq!(indexes(&mut s).await, (0..whole).collect::<Vec<_>>());
+        }
+    }
+}
+
+/// Damage to the last write is noticed, unless it leaves a sector of zeros.
+#[tokio::test]
+async fn damage_to_a_large_last_write_is_fatal() {
+    let d = tempfile::tempdir().unwrap();
+    let last = vec![large(3, 3000), ent(4), large(5, 1700)];
+    let (seg, good, from) = log_with(d.path(), last).await;
+    let at = records(&good);
+    let mut seed = 7;
+    let mut fatal = 0;
+    for _ in 0..200 {
+        let byte = from + random(&mut seed) % (at[6] - from);
+        let mut b = good.clone();
+        b[byte] ^= 1 << (random(&mut seed) % 8);
+        fs::write(&seg, &b).unwrap();
+        match LogStore::open(d.path()) {
+            Err(e) => {
+                assert_eq!(e.kind(), std::io::ErrorKind::InvalidData, "{e}");
+                fatal += 1;
+            }
+            Ok(_) => {
+                let n = at.iter().rposition(|a| *a <= byte).unwrap();
+                let zeros = (at[n]..at[n + 1])
+                    .collect::<Vec<_>>()
+                    .chunk_by(|a, b| a / SECTOR == b / SECTOR)
+                    .any(|s| s.iter().all(|i| b[*i] == 0));
+                assert!(zeros, "damage at {byte} went unnoticed");
+            }
+        }
+    }
+    assert!(fatal > 190, "{fatal}");
 }
 
 #[tokio::test]
@@ -208,7 +335,7 @@ async fn damage_to_the_last_write_is_fatal_after_a_pause() {
     let mut s = LogStore::open(d.path()).unwrap();
     append(&mut s, 10..12).await;
     drop(s);
-    flip(&seg, 11);
+    change(&seg, |b, at| b[at[11]..].fill(0));
     let mut s = LogStore::open(d.path()).unwrap();
     assert_eq!(indexes(&mut s).await, (0..11).collect::<Vec<_>>());
     drop(s);
@@ -258,7 +385,7 @@ async fn the_note_survives_rotation_and_purge() {
 #[tokio::test]
 async fn holes_in_the_last_write_end_the_log() {
     for damaged in 5..10 {
-        for zero in [false, true] {
+        for lost in [HEADER, usize::MAX] {
             let d = tempfile::tempdir().unwrap();
             {
                 let mut s = LogStore::open(d.path()).unwrap();
@@ -267,12 +394,9 @@ async fn holes_in_the_last_write_end_the_log() {
             }
             let seg = segments(d.path()).pop().unwrap();
             change(&seg, |b, at| {
-                let lost = &mut b[at[damaged]..at[damaged + 1]];
-                if zero {
-                    lost.fill(0);
-                } else {
-                    lost[HEADER + 1] ^= 1;
-                }
+                let record = &mut b[at[damaged]..at[damaged + 1]];
+                let lost = lost.min(record.len());
+                record[..lost].fill(0);
             });
             let mut s = LogStore::open(d.path()).unwrap();
             let end = damaged as u64;
