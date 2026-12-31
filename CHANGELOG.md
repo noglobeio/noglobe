@@ -4,6 +4,15 @@ Versions follow [semantic versioning](https://semver.org). While they start with
 minor version may change behaviour; this file says so. Disks written by an older version
 can always be read by a newer one, not the other way round.
 
+## Next version
+
+**Fixed**
+
+- **Damage to a write in the last second before a crash is noticed too.** A write that a power
+  failure cut short leaves sectors of zeros. When the end of the metadata log is damaged and has
+  none, the server now refuses to start instead of dropping the record with a warning. Writing is
+  as fast as before.
+
 ## 0.10.0, January 2027
 
 **Added**
