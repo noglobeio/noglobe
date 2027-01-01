@@ -111,16 +111,7 @@ fn verify_detects_and_quarantines_corruption() {
     .unwrap();
     let path = {
         let store = noglobe_chunk::ChunkStore::new(noglobe_disk::open(d.path()).unwrap()).unwrap();
-        let mut w = store
-            .create(
-                noglobe_core::id::ChunkId::generate(),
-                noglobe_core::id::ObjectId::generate(),
-                noglobe_core::id::IntentId::generate(),
-                1 << 20,
-            )
-            .unwrap();
-        w.write(&[7u8; 100_000]).unwrap();
-        w.finish().unwrap().path
+        write_test_chunk(&store, noglobe_core::id::ChunkId::generate())
     };
 
     let out = noglobe()
@@ -132,6 +123,11 @@ fn verify_detects_and_quarantines_corruption() {
         out.status.success(),
         "{}",
         String::from_utf8_lossy(&out.stdout)
+    );
+
+    assert_eq!(
+        out.stdout,
+        b"verified 1 chunk(s), 100000 bytes OK; 0 corrupt\n"
     );
 
     let mut bytes = std::fs::read(&path).unwrap();
@@ -162,6 +158,92 @@ fn verify_detects_and_quarantines_corruption() {
             .count(),
         1
     );
+}
+
+fn write_test_chunk(
+    store: &noglobe_chunk::ChunkStore,
+    id: noglobe_core::id::ChunkId,
+) -> std::path::PathBuf {
+    let mut w = store
+        .create(
+            id,
+            noglobe_core::id::ObjectId::generate(),
+            noglobe_core::id::IntentId::generate(),
+            1 << 20,
+        )
+        .unwrap();
+    w.write(&[7u8; 100_000]).unwrap();
+    w.finish().unwrap().path
+}
+
+#[test]
+fn verify_json_reports_damage_and_quarantine() {
+    use noglobe_core::id::ChunkId;
+    use serde_json::{Value, json};
+
+    let d = tempfile::tempdir().unwrap();
+    let disk = d.path();
+    let format = noglobe()
+        .args(["disk", "format"])
+        .arg(disk)
+        .arg("--confirm")
+        .arg(disk)
+        .output()
+        .unwrap();
+    assert!(format.status.success());
+    let chunks = {
+        let store = noglobe_chunk::ChunkStore::new(noglobe_disk::open(disk).unwrap()).unwrap();
+        [1, 2, 3].map(|n| {
+            let id = ChunkId::from_bytes([n; 16]);
+            (id, write_test_chunk(&store, id))
+        })
+    };
+    let verify = |quarantine: bool, code| {
+        let mut cmd = noglobe();
+        cmd.args(["disk", "verify"]).arg(disk).arg("--json");
+        if quarantine {
+            cmd.arg("--quarantine");
+        }
+        let out = cmd.output().unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(verify(false, 0), json!({"checked": 3, "damaged": []}));
+
+    let mut damaged_bytes = Vec::new();
+    for (_, path) in &chunks[..2] {
+        let mut bytes = std::fs::read(path).unwrap();
+        bytes[5000] ^= 1;
+        std::fs::write(path, &bytes).unwrap();
+        damaged_bytes.push(bytes);
+    }
+    for quarantine in [false, true] {
+        let report = verify(quarantine, 4);
+        assert_eq!(report["checked"], 3);
+        let damaged = report["damaged"].as_array().unwrap();
+        assert_eq!(damaged.len(), 2);
+        for ((id, path), expected) in chunks.iter().zip(&damaged_bytes) {
+            let item = damaged.iter().find(|v| v["id"] == id.to_string()).unwrap();
+            assert!(!item["error"].as_str().unwrap().is_empty());
+            if quarantine {
+                let rel = std::path::Path::new(item["quarantined_to"].as_str().unwrap());
+                assert!(rel.is_relative());
+                let dst = disk.join(rel);
+                assert_eq!(dst.parent().unwrap(), disk.join("quarantine/corrupt"));
+                assert_eq!(&std::fs::read(dst).unwrap(), expected);
+                assert!(!path.exists());
+            } else {
+                assert!(item["quarantined_to"].is_null());
+                assert_eq!(&std::fs::read(path).unwrap(), expected);
+            }
+        }
+    }
+    assert_eq!(verify(false, 0), json!({"checked": 1, "damaged": []}));
 }
 
 #[test]

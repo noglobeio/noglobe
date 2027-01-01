@@ -20,7 +20,7 @@ seconds first.
 | `setup --disk DIR [--disk DIR] [--listen IP:PORT] [--tls-cert FILE --tls-key FILE] [--config FILE]` | Set up a new single server: configuration, disks and the root user. It takes only empty directories and replaces no file |
 | `disk format PATH --confirm PATH [--cluster-id ID]` | Prepare an empty directory. Refuses anything that is not empty |
 | `disk inspect PATH [--json]` | Show both copies of the superblock. Safe on a running server |
-| `disk verify PATH [--quarantine]` | Check every chunk on a disk; the server must be stopped. `--quarantine` moves damaged chunks aside, it never deletes. Exit code 4 means damage was found |
+| `disk verify PATH [--quarantine] [--json]` | Check every chunk on a disk; the server must be stopped. `--quarantine` moves damaged chunks aside, it never deletes. Exit code 4 means damage was found |
 | `admin bootstrap --config FILE (--generate-password \| --password-stdin) [--user NAME]` | Create the first user and the master key, once |
 | `admin master-key show --config FILE` | List the keys in the master key file, without the keys themselves |
 | `admin master-key add --config FILE` | Add a new key that is not used yet |
@@ -28,5 +28,11 @@ seconds first.
 | `admin master-key wrap --config FILE` | Let the [key management service](Configuration.md#securitykms) encrypt the keys in the file; `unwrap` reverses it |
 | `admin ready [--admin HOST:PORT]` | Exit code 0 if the server is ready; for health checks |
 | `cluster certs DIR --nodes 1,2,3 [--days N]` | Create the cluster's certificates; existing files are kept |
+
+With `disk verify --json`, exit code 0 (healthy) or 4 (damaged) yields one JSON
+report on stdout, for example `{"checked":3,"damaged":[]}`. `checked` includes
+damaged chunks. Each entry in `damaged` has an `id`, an `error` and
+`quarantined_to`: the path relative to the disk root if moved, otherwise `null`.
+For other exit codes, use stderr instead of treating stdout as a complete report.
 
 Every command explains itself with `--help`.
