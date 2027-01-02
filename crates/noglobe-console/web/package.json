@@ -11,7 +11,7 @@
     "check:ui": "node scripts/check-ui.mjs"
   },
   "dependencies": {
-    "@fontsource-variable/inter": "^6.0.0",
+    "@fontsource-variable/inter": "^6.0.1",
     "qrcode": "^1.5.4",
     "react": "^19.3.1",
     "react-dom": "^19.3.1"

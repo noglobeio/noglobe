@@ -167,7 +167,7 @@ for (const [tag, method, path, summary, body, response, query] of R) {
 }
 const spec = {
   openapi: "3.1.0",
-  info: { title: "noglobe management API", version: "0.10.0", description: "Buckets, people, keys and the cluster. The web console uses it with a session, programs with an access key whose own policy allows it. Applications store objects through the S3 API." },
+  info: { title: "noglobe management API", version: "0.10.1", description: "Buckets, people, keys and the cluster. The web console uses it with a session, programs with an access key whose own policy allows it. Applications store objects through the S3 API." },
   servers: [{ url: "/_noglobe/v1" }],
   security: [{ session: [] }, { accessKey: [] }],
   tags: [...new Set(R.map((r) => r[0]))].map((name) => ({ name })),

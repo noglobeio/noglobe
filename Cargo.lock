@@ -1601,7 +1601,7 @@ checksum = "743fb55ba31b18fb1ecef6bdc9aa2743314978ac084044301a7eee33fb99a20d"
 
 [[package]]
 name = "noglobe-chunk"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -1621,7 +1621,7 @@ dependencies = [
 
 [[package]]
 name = "noglobe-cli"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "clap",
@@ -1641,11 +1641,11 @@ dependencies = [
 
 [[package]]
 name = "noglobe-console"
-version = "0.10.0"
+version = "0.10.1"
 
 [[package]]
 name = "noglobe-core"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "bytes",
  "proptest",
@@ -1657,7 +1657,7 @@ dependencies = [
 
 [[package]]
 name = "noglobe-disk"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "bytes",
  "crc32c",
@@ -1673,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "noglobe-iam"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "aes-gcm",
  "argon2",
@@ -1696,7 +1696,7 @@ dependencies = [
 
 [[package]]
 name = "noglobe-meta"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "blake3",
  "bytes",
@@ -1719,7 +1719,7 @@ dependencies = [
 
 [[package]]
 name = "noglobe-s3"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "bytes",
  "crc32c",
@@ -1742,7 +1742,7 @@ dependencies = [
 
 [[package]]
 name = "noglobe-server"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "aws-lc-rs",
@@ -2537,7 +2537,7 @@ checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
 
 [[package]]
 name = "s3-load"
-version = "0.10.0"
+version = "0.10.1"
 dependencies = [
  "anyhow",
  "bytes",
