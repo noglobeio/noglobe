@@ -4,7 +4,7 @@ Versions follow [semantic versioning](https://semver.org). While they start with
 minor version may change behaviour; this file says so. Disks written by an older version
 can always be read by a newer one, not the other way round.
 
-## Next version
+## 0.10.1, January 2027
 
 **Added**
 
@@ -13,6 +13,8 @@ can always be read by a newer one, not the other way round.
 - **Podman with systemd** (Quadlet) in `deploy/podman`, and **Traefik** with a certificate in
   `deploy/compose/traefik.yaml`.
 - **Helm chart:** an optional Ingress with `ingress.enabled`.
+- **`noglobe disk verify --json`** prints the result as one JSON document, for scripts and
+  monitoring.
 - The documentation shows how to manage buckets with Terraform, and which resources work.
 - Fuzzing of the parsers that read requests, in `fuzz/`.
 

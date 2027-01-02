@@ -178,6 +178,9 @@ enum DiskCommand {
         /// Move corrupt chunks into quarantine/corrupt/.
         #[arg(long)]
         quarantine: bool,
+        /// Emit JSON instead of text.
+        #[arg(long)]
+        json: bool,
     },
     /// Show both superblock copies of a disk. Read-only; safe on a disk in use.
     Inspect {
@@ -279,7 +282,11 @@ fn run(cli: Cli) -> anyhow::Result<ExitCode> {
             certs::create(&dir, &nodes, days)?;
             Ok(ExitCode::SUCCESS)
         }
-        Command::Disk(DiskCommand::Verify { path, quarantine }) => verify(&path, quarantine),
+        Command::Disk(DiskCommand::Verify {
+            path,
+            quarantine,
+            json,
+        }) => verify(&path, quarantine, json),
         Command::Admin(AdminCommand::Bootstrap {
             config,
             user,
@@ -338,11 +345,18 @@ fn ready(admin: &str) -> anyhow::Result<ExitCode> {
     })
 }
 
-fn verify(path: &std::path::Path, quarantine: bool) -> anyhow::Result<ExitCode> {
+fn verify(path: &std::path::Path, quarantine: bool, json: bool) -> anyhow::Result<ExitCode> {
+    use std::io::Write;
+
     let disk = noglobe_disk::open(path).with_context(|| format!("opening {}", path.display()))?;
     let store = noglobe_chunk::ChunkStore::new(disk)?;
     let ids = store.list()?;
     let (mut ok, mut corrupt, mut bytes) = (0u64, 0u64, 0u64);
+    let mut out = std::io::stdout().lock();
+    if json {
+        // Stream the entries rather than keeping a second list proportional to the disk.
+        write!(out, "{{\"checked\":{},\"damaged\":[", ids.len())?;
+    }
     for id in ids {
         let result = store
             .open(id)
@@ -354,16 +368,42 @@ fn verify(path: &std::path::Path, quarantine: bool) -> anyhow::Result<ExitCode> 
             }
             Err(e) if e.is_corruption() => {
                 corrupt += 1;
-                println!("CORRUPT {id}: {e}");
-                if quarantine {
-                    let to = store.quarantine(id, &e.to_string())?;
-                    println!("  quarantined to {}", to.display());
+                if !json {
+                    writeln!(out, "CORRUPT {id}: {e}")?;
+                }
+                let reason = e.to_string();
+                let moved = quarantine
+                    .then(|| store.quarantine(id, &reason))
+                    .transpose()?;
+                if json {
+                    if corrupt > 1 {
+                        write!(out, ",")?;
+                    }
+                    let relative = moved
+                        .as_ref()
+                        .map(|p| p.strip_prefix(store.disk().layout().root()))
+                        .transpose()?;
+                    serde_json::to_writer(
+                        &mut out,
+                        &serde_json::json!({
+                            "id": id, "error": reason, "quarantined_to": relative
+                        }),
+                    )?;
+                } else if let Some(to) = moved {
+                    writeln!(out, "  quarantined to {}", to.display())?;
                 }
             }
             Err(e) => return Err(e).with_context(|| format!("reading chunk {id}")),
         }
     }
-    println!("verified {ok} chunk(s), {bytes} bytes OK; {corrupt} corrupt");
+    if json {
+        writeln!(out, "]}}")?;
+    } else {
+        writeln!(
+            out,
+            "verified {ok} chunk(s), {bytes} bytes OK; {corrupt} corrupt"
+        )?;
+    }
     Ok(if corrupt == 0 {
         ExitCode::SUCCESS
     } else {

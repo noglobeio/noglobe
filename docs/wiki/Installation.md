@@ -55,13 +55,13 @@ curl -fsSL https://noglobe.io/install.sh | sudo sh
 ```
 
 You can [read the script](https://noglobe.io/install.sh) first, or download the package
-yourself from `https://noglobe.io/download/0.10.0/`:
+yourself from `https://noglobe.io/download/0.10.1/`:
 
 | | x86-64 | ARM64 |
 |---|---|---|
-| Debian, Ubuntu | `noglobe-0.10.0-linux-amd64.deb` | `noglobe-0.10.0-linux-arm64.deb` |
-| RHEL, Fedora, SUSE | `noglobe-0.10.0-linux-amd64.rpm` | `noglobe-0.10.0-linux-arm64.rpm` |
-| Others | `noglobe-0.10.0-linux-amd64.tar.gz` | `noglobe-0.10.0-linux-arm64.tar.gz` |
+| Debian, Ubuntu | `noglobe-0.10.1-linux-amd64.deb` | `noglobe-0.10.1-linux-arm64.deb` |
+| RHEL, Fedora, SUSE | `noglobe-0.10.1-linux-amd64.rpm` | `noglobe-0.10.1-linux-arm64.rpm` |
+| Others | `noglobe-0.10.1-linux-amd64.tar.gz` | `noglobe-0.10.1-linux-arm64.tar.gz` |
 
 `SHA256SUMS` in the same place has the checksums. Install with
 `sudo apt install ./FILE.deb` or `sudo dnf install ./FILE.rpm`.
@@ -133,7 +133,7 @@ and ARM64. Set it up once, which prints the password of `root`:
 
 ```sh
 docker run --rm -v noglobe-config:/etc/noglobe -v noglobe-data:/data \
-  --entrypoint noglobe noglobe/noglobe:0.10.0 \
+  --entrypoint noglobe noglobe/noglobe:0.10.1 \
   setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls
 ```
 
@@ -142,7 +142,7 @@ Then start it:
 ```sh
 docker run -d --name noglobe --init --restart unless-stopped --stop-timeout 40 \
   -p 127.0.0.1:9000:9000 \
-  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.10.0
+  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.10.1
 ```
 
 Open <http://localhost:9000>. The port is published on this computer only, which is why
@@ -159,14 +159,14 @@ and the signature is recorded in a public transparency log. Check that an image 
 from this project's release workflow before you run it:
 
 ```sh
-cosign verify noglobe/noglobe:0.10.0 \
+cosign verify noglobe/noglobe:0.10.1 \
   --certificate-oidc-issuer=https://token.actions.githubusercontent.com \
   --certificate-identity-regexp='^https://github.com/noglobeio/noglobe/\.github/workflows/release\.yml@'
 ```
 
 The image also carries a signed SBOM (software bill of materials) and build provenance. See
 them with `cosign verify-attestation --type spdxjson ...` and
-`docker buildx imagetools inspect noglobe/noglobe:0.10.0`. The same SBOM is attached to each
+`docker buildx imagetools inspect noglobe/noglobe:0.10.1`. The same SBOM is attached to each
 [GitHub release](https://github.com/noglobeio/noglobe/releases) as a file.
 
 ## Docker Compose
@@ -175,7 +175,7 @@ them with `cosign verify-attestation --type spdxjson ...` and
 # compose.yaml
 services:
   noglobe:
-    image: noglobe/noglobe:0.10.0
+    image: noglobe/noglobe:0.10.1
     init: true
     restart: unless-stopped
     stop_grace_period: 40s
@@ -213,7 +213,7 @@ prints the password of `root`:
 ```sh
 sudo install -d -o 10001 -g 10001 -m 0700 /etc/noglobe-container /srv/noglobe
 sudo podman run --rm -v /etc/noglobe-container:/etc/noglobe:Z -v /srv/noglobe:/data:Z \
-  --entrypoint noglobe docker.io/noglobe/noglobe:0.10.0 \
+  --entrypoint noglobe docker.io/noglobe/noglobe:0.10.1 \
   setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls
 ```
 
@@ -236,7 +236,7 @@ change the number in the file, then `sudo systemctl daemon-reload` and
 The archive has both programs and the service:
 
 ```sh
-tar -xzf noglobe-0.10.0-linux-amd64.tar.gz
+tar -xzf noglobe-0.10.1-linux-amd64.tar.gz
 sudo install -m 0755 noglobed noglobe /usr/bin/
 sudo install -m 0644 noglobed.service /etc/systemd/system/
 sudo useradd --system --home-dir /var/lib/noglobe --shell /usr/sbin/nologin noglobe
@@ -272,8 +272,8 @@ There is no program for Windows itself, but two good ways to run the one for Lin
 - **Docker Desktop.** In PowerShell, each command on one line:
 
 ```powershell
-docker run --rm -v noglobe-config:/etc/noglobe -v noglobe-data:/data --entrypoint noglobe noglobe/noglobe:0.10.0 setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls
-docker run -d --name noglobe --init --restart unless-stopped --stop-timeout 40 -p 127.0.0.1:9000:9000 -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.10.0
+docker run --rm -v noglobe-config:/etc/noglobe -v noglobe-data:/data --entrypoint noglobe noglobe/noglobe:0.10.1 setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls
+docker run -d --name noglobe --init --restart unless-stopped --stop-timeout 40 -p 127.0.0.1:9000:9000 -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.10.1
 ```
 
 Open <http://localhost:9000> in Windows, either way.
