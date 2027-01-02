@@ -5,7 +5,7 @@ plugins {
 }
 
 group = "io.noglobe"
-version = "0.5.2"
+version = "0.5.3"
 
 repositories { mavenCentral() }
 
@@ -29,6 +29,9 @@ tasks.withType<JavaCompile> {
 tasks.javadoc { (options as StandardJavadocDocletOptions).addStringOption("Xdoclint:all,-missing", "-quiet") }
 
 tasks.test { useJUnitPlatform() }
+
+// A stable name for programs that use the Java module system.
+tasks.jar { manifest { attributes("Automatic-Module-Name" to "io.noglobe.client") } }
 
 publishing {
     // Maven Central takes a zip of this folder; see .github/workflows/publish.yml.
