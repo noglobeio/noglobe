@@ -2,7 +2,7 @@
 #
 #   sudo install -d -o 10001 -g 10001 -m 0700 /etc/noglobe-container /srv/noglobe
 #   sudo podman run --rm -v /etc/noglobe-container:/etc/noglobe:Z -v /srv/noglobe:/data:Z \
-#     --entrypoint noglobe docker.io/noglobe/noglobe:0.10.0 \
+#     --entrypoint noglobe docker.io/noglobe/noglobe:0.10.1 \
 #     setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls     # once; prints the password of root
 #   sudo cp noglobe.container /etc/containers/systemd/
 #   sudo systemctl daemon-reload
@@ -18,7 +18,7 @@ After=network-online.target
 RequiresMountsFor=/srv/noglobe
 
 [Container]
-Image=docker.io/noglobe/noglobe:0.10.0
+Image=docker.io/noglobe/noglobe:0.10.1
 ContainerName=noglobe
 # This machine only. For others, put a proxy with TLS in front.
 PublishPort=127.0.0.1:9000:9000

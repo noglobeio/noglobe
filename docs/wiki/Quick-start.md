@@ -7,7 +7,7 @@ One server on your own computer, in about two minutes. It listens on localhost o
 One command starts a server to try out:
 
 ```sh
-docker run --rm -p 127.0.0.1:9000:9000 noglobe/noglobe:0.10.0 --try
+docker run --rm -p 127.0.0.1:9000:9000 noglobe/noglobe:0.10.1 --try
 ```
 
 or, with the program installed, `noglobed --try`. It prints an address and a password; there
@@ -20,11 +20,11 @@ keep, go on with step 1.
 
 ```sh
 docker run --rm -v noglobe-config:/etc/noglobe -v noglobe-data:/data \
-  --entrypoint noglobe noglobe/noglobe:0.10.0 \
+  --entrypoint noglobe noglobe/noglobe:0.10.1 \
   setup --disk /data/disk1 --listen 0.0.0.0:9000 --without-tls
 
 docker run -d --name noglobe --init --stop-timeout 40 -p 127.0.0.1:9000:9000 \
-  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.10.0
+  -v noglobe-config:/etc/noglobe:ro -v noglobe-data:/data noglobe/noglobe:0.10.1
 ```
 
 **Or on Linux**, as a service:

@@ -40,6 +40,8 @@ if (want === "--check") {
   for (const [f, re] of places) writeFileSync(f, read(f).replace(re, (_, before) => before + want));
   execFileSync("node", ["docs/api/generate.mjs"], { stdio: "inherit" });
   execFileSync("cargo", ["update", "--workspace", "--quiet"], { stdio: "inherit" });
+  // The fuzz targets have a lock file of their own, which names the crates of the workspace.
+  execFileSync("cargo", ["update", "--workspace", "--quiet", "--manifest-path", "fuzz/Cargo.toml"], { stdio: "inherit" });
   console.log(`${now} -> ${want}. Now say in CHANGELOG.md what changed.`);
 } else {
   console.error("usage: set-version.mjs X.Y.Z | --check");
